@@ -7554,7 +7554,7 @@ mod tests {
         let evs1 = link.handle_rx(VipMessage::new(MSG_AMP_STATUS_1, &live_bose), 900);
         let out1 = eng.on_bus_events(&evs1, 900);
         assert!(
-            out1.persist_hw_prefs,
+            out1.persistence.hw_prefs,
             "changed EQ from 0x019C must trigger hw-prefs persist"
         );
         assert_eq!(eng.audio.eq_values().get(&AudioEqParam::Treble), Some(&-1));
@@ -7583,7 +7583,7 @@ mod tests {
         let evs2 = link.handle_rx(VipMessage::new(MSG_AMP_STATUS_1, &live_bose), 1_200);
         let out2 = eng.on_bus_events(&evs2, 1_200);
         assert!(
-            !out2.persist_hw_prefs,
+            !out2.persistence.hw_prefs,
             "identical repeat 0x019C echo must NOT rewrite hw-prefs"
         );
 
@@ -7603,7 +7603,7 @@ mod tests {
         let evs3 = link.handle_rx(VipMessage::new(MSG_AMP_STATUS_1, &std_frame), 1_500);
         let out3 = eng.on_bus_events(&evs3, 1_500);
         assert!(!eng.audio.is_bose());
-        assert!(out3.persist_hw_prefs);
+        assert!(out3.persistence.hw_prefs);
         assert_eq!(eng.audio.eq_values().get(&AudioEqParam::Bass), Some(&2));
         assert_eq!(eng.audio.eq_values().get(&AudioEqParam::Treble), Some(&-2));
         assert_eq!(eng.audio.eq_values().get(&AudioEqParam::Balance), Some(&3));
@@ -7713,7 +7713,7 @@ mod tests {
         assert_eq!(eng.audio.ringtone_volume(), 16);
         assert_eq!(eng.audio.nav_volume(), 17);
         assert!(hyd.bus_tx.is_empty(), "RX 0x0245 must NOT echo 0x0243");
-        assert!(hyd.persist_hw_prefs);
+        assert!(hyd.persistence.hw_prefs);
         assert!(hyd.hal_events.iter().any(|e| matches!(
             e,
             HalEvent::Audio {
@@ -7730,7 +7730,7 @@ mod tests {
 
         // Identical repeat 0x0245 echo produces ZERO hw-prefs write and ZERO 0x0243 TX!
         let hyd_dup = eng.on_bus_events(&rx_245, 900);
-        assert!(!hyd_dup.persist_hw_prefs);
+        assert!(!hyd_dup.persistence.hw_prefs);
         assert!(hyd_dup.bus_tx.is_empty());
 
         // P1-2: Initial cold-boot 0x019B settles at t=950ms (`in_boot_burst` for <1_450ms).
@@ -9164,7 +9164,7 @@ mod tests {
         assert_ne!(e1.valid_mask & (EEM_VALID_DCDC | EEM_VALID_REGEN_EQUIP), 0);
         assert_eq!(e1.dcdc_out_u_rq, 107);
         assert_eq!(e1.ieloop_equipped(), Some(true));
-        assert!(out1.persist_hw_prefs);
+        assert!(out1.persistence.hw_prefs);
 
         // Discrete flags edge (p_off -> p_run1) 40 ms later emits immediately!
         let evs2 = link.handle_rx(VipMessage::new(MSG_DCDC_CONTROL, &p_run1), 1_040);

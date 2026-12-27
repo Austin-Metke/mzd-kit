@@ -483,7 +483,7 @@ const EV_VIP_POWERTRAIN_RX: VerificationEvidence = VerificationEvidence {
 };
 
 const EV_CAM_TEST_PATTERN: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzdd-core/src/engine.rs",
+    file: "mzdd/crates/mzdd-core/src/engine/commands.rs",
     symbol: "HalCommand::CameraTestPattern",
 };
 

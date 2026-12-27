@@ -14,7 +14,7 @@ use mzd_protocol::{
     IgnitionState, RadioBand, ReverseSource, SimInject, VehicleGear, VehicleRegion, VideoStandard,
     ENV_GUEST_DIR,
 };
-use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
+use mzdd_core::engine::{BootLifecycleConfig, EngineConfig, EngineHardwareCaps, MzdCoreEngine};
 use mzdd_core::power::{PowerConfig, PREWAKE_DEFAULT_HOLD_MS};
 use mzdd_core::reverse::DualSourceReverse;
 use mzdd_core::server::MzdRuntimeServer;
@@ -182,8 +182,11 @@ fn main() {
     let cfg = EngineConfig {
         board_id: "mazda-gen1-sim".to_string(),
         bose_amp: args.bose_amp,
-        has_backup_camera: true,
-        has_hud: args.hud_verified,
+        hw: EngineHardwareCaps {
+            has_backup_camera: true,
+            has_hud: args.hud_verified,
+            hud_live_tx_forced: false,
+        },
         region: VehicleRegion::NorthAmerica,
         boot1_bytes: 16 * 1024 * 1024,
         allow_sim_inject: true,
@@ -206,9 +209,12 @@ fn main() {
             bcm_live_tx: true,
         },
         stock_backup_verified: true,
-        can_reboot_stock: true,
-        live_usb: false,
-        boot_menu_already_ran: false,
+        boot: BootLifecycleConfig {
+            can_reboot_stock: true,
+            live_usb: false,
+            two_stage_installed: None,
+            boot_menu_already_ran: false,
+        },
         ..EngineConfig::default()
     };
 
@@ -263,8 +269,7 @@ fn main() {
             || tick.drm_failover_changed.is_some()
             || tick.drm_failover_mode.is_some()
             || tick.healthy_file_state.is_some()
-            || tick.persist_hw_prefs
-            || tick.sync_guest_storage
+            || tick.persistence.any()
         {
             server.dispatch_outputs(&mut tick);
         }

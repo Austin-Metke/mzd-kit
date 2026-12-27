@@ -12,7 +12,7 @@
 //! - Dead clients evicted during `broadcast_event()` cleanly unregister from `epoll` and notify
 //!   `engine.on_guest_count_changed(...)` so FMVSS 111 DRM failover NEVER misses a crashed Guest!
 
-use crate::engine::{EngineStepOutput, MzdCoreEngine};
+use crate::engine::{EngineStepOutput, LifecycleRequest, MzdCoreEngine};
 use crate::prefs::AsyncHwPrefsWriter;
 use mzd_protocol::{
     AckStatus, HalAck, HalCommand, HalConn, HalEvent, HalFrame, HalServer, InputServer,
@@ -623,8 +623,8 @@ impl MzdRuntimeServer {
     /// is enabled (Path A RO early boot), latches `pending_deferred_hw_prefs` in RAM instead of
     /// issuing an `EROFS` write.
     pub fn submit_hw_prefs_async(&mut self, out: &mut EngineStepOutput) {
-        if out.persist_hw_prefs {
-            out.persist_hw_prefs = false;
+        if out.persistence.hw_prefs {
+            out.persistence.hw_prefs = false;
             if self.defer_hw_prefs {
                 self.pending_deferred_hw_prefs = true;
             } else {
@@ -643,15 +643,15 @@ impl MzdRuntimeServer {
     /// writer to finish, and runs `sync_guest_directory` (`fsync` + Linux `syncfs(2)`), logging any
     /// I/O error loudly.
     pub fn flush_persistence(&mut self, out: &mut EngineStepOutput) {
-        let had_pending = out.persist_hw_prefs || self.pending_deferred_hw_prefs;
-        out.persist_hw_prefs = false;
+        let had_pending = out.persistence.hw_prefs || self.pending_deferred_hw_prefs;
+        out.persistence.hw_prefs = false;
         self.pending_deferred_hw_prefs = false;
         if had_pending {
             self.submit_hw_prefs_now();
         }
         self.prefs_writer.flush_blocking();
-        if out.sync_guest_storage {
-            out.sync_guest_storage = false;
+        if out.persistence.guest_storage_sync {
+            out.persistence.guest_storage_sync = false;
             if let Err(e) = sync_guest_directory(&self.guest_dir) {
                 eprintln!(
                     "mzdd: failed to sync guest directory {}: {e}",
@@ -694,7 +694,7 @@ impl MzdRuntimeServer {
                 );
             }
         }
-        if out.sync_guest_storage {
+        if out.persistence.guest_storage_sync {
             self.flush_persistence(out);
         } else {
             self.submit_hw_prefs_async(out);
@@ -829,11 +829,11 @@ impl MzdRuntimeServer {
                         // Execute `sync_guest_directory` (+ pending `hw-prefs` barrier) strictly
                         // BEFORE sending the client ACK so `CmdSyncGuestStorage` never falsely
                         // confirms `AckStatus::Ok, persisted: true` before flush or on I/O error!
-                        if step.sync_guest_storage {
-                            step.sync_guest_storage = false;
+                        if step.persistence.guest_storage_sync {
+                            step.persistence.guest_storage_sync = false;
                             let had_pending =
-                                step.persist_hw_prefs || self.pending_deferred_hw_prefs;
-                            step.persist_hw_prefs = false;
+                                step.persistence.hw_prefs || self.pending_deferred_hw_prefs;
+                            step.persistence.hw_prefs = false;
                             self.pending_deferred_hw_prefs = false;
                             if had_pending {
                                 self.submit_hw_prefs_now();
@@ -1013,8 +1013,8 @@ pub fn merge_step(dst: &mut EngineStepOutput, mut src: EngineStepOutput) {
         dst.desired_pwm = src.desired_pwm;
     }
     dst.lvds_wake_requested |= src.lvds_wake_requested;
-    dst.sync_guest_storage |= src.sync_guest_storage;
-    dst.persist_hw_prefs |= src.persist_hw_prefs;
+    dst.persistence.guest_storage_sync |= src.persistence.guest_storage_sync;
+    dst.persistence.hw_prefs |= src.persistence.hw_prefs;
     if src.healthy_file_state.is_some() {
         dst.healthy_file_state = src.healthy_file_state;
     }
@@ -1024,12 +1024,7 @@ pub fn merge_step(dst: &mut EngineStepOutput, mut src: EngineStepOutput) {
     if src.evict_guest_pid.is_some() {
         dst.evict_guest_pid = src.evict_guest_pid;
     }
-    dst.request_boot_menu |= src.request_boot_menu;
-    dst.request_reboot_stock |= src.request_reboot_stock;
-    dst.request_uninstall |= src.request_uninstall;
-    if src.request_usb_update.is_some() {
-        dst.request_usb_update = src.request_usb_update;
-    }
+    LifecycleRequest::merge_into(&mut dst.lifecycle_request, src.lifecycle_request);
     dst.boot_prompt_keys.append(&mut src.boot_prompt_keys);
     if src.drm_failover_changed.is_some() {
         dst.drm_failover_changed = src.drm_failover_changed;
@@ -1498,14 +1493,12 @@ mod tests {
         };
         let eng = MzdCoreEngine::new(cfg, rev);
         let mut srv = MzdRuntimeServer::bind(&run_dir, guest_dir.clone(), eng).unwrap();
-        let mut out = EngineStepOutput {
-            persist_hw_prefs: true,
-            sync_guest_storage: true,
-            ..Default::default()
-        };
+        let mut out = EngineStepOutput::default();
+        out.persistence.hw_prefs = true;
+        out.persistence.guest_storage_sync = true;
         srv.flush_persistence(&mut out);
-        assert!(!out.persist_hw_prefs);
-        assert!(!out.sync_guest_storage);
+        assert!(!out.persistence.hw_prefs);
+        assert!(!out.persistence.guest_storage_sync);
         assert!(
             prefs_path.is_file(),
             "hw-prefs.cfg must be persisted on flush"
@@ -1608,12 +1601,12 @@ mod tests {
         // 3. Volatile Live-USB Try (`Memory` / `live_usb=true`) -> honest persisted=false, 0 writes!
         let run3 = base.join("run-try");
         let guest3 = base.join("guest-try-untouched");
-        let cfg3 = EngineConfig {
+        let mut cfg3 = EngineConfig {
             guest_storage_backing: GuestStorageBacking::Memory,
-            live_usb: true,
             guest_storage_path: guest3.to_string_lossy().into_owned(),
             ..Default::default()
         };
+        cfg3.boot.live_usb = true;
         let mut srv3 = MzdRuntimeServer::bind(
             &run3,
             guest3.clone(),

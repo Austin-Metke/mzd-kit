@@ -182,8 +182,6 @@ impl RealMzddBackend {
         let cfg = EngineConfig {
             board_id: "mazda-gen1-trace".to_string(),
             bose_amp: true,
-            has_backup_camera: true,
-            has_hud: false,
             region: VehicleRegion::NorthAmerica,
             allow_sim_inject: false, // STRICT real-car hardware mode!
             guest_storage_path: guest_dir.to_string_lossy().into_owned(),
