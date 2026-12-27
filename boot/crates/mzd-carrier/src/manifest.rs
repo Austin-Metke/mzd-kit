@@ -390,6 +390,7 @@ impl BootManifest {
     }
 
     /// Parse and strictly validate a `cmu-boot.toml` document.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(input: &str) -> Result<Self, ManifestError> {
         let input = input.strip_prefix('\u{feff}').unwrap_or(input);
         let mut section = Section::Root;

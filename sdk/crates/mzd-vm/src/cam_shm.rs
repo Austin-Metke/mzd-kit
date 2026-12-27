@@ -323,6 +323,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn camera_shm_publisher_layout_ping_pong_and_no_signal_match_abi() {
         let dir = temp_cam_dir("abi");
         let path = endpoint_path(&dir, CAM_SHM_FILE);

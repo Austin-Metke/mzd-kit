@@ -180,6 +180,7 @@ mod tests {
     use super::*;
 
     /// Independent PNG + stored-DEFLATE verifier proving byte-exact RGB pixel fidelity and valid CRCs.
+    #[allow(clippy::cognitive_complexity)]
     pub fn verify_and_decode_stored_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
         assert!(bytes.len() > 8 + 25 + 12, "PNG too short");
         assert_eq!(&bytes[0..8], &PNG_SIG, "invalid PNG signature");

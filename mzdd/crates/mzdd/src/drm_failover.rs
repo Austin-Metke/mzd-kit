@@ -1338,6 +1338,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn cam_demand_driver_tracks_reverse_independent_of_drm_failover_and_hardens_shm() {
         use mzd_protocol::{HalCommand, GUEST_CAP_REVERSE_RENDER};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};

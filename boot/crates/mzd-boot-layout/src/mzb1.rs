@@ -813,6 +813,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn golden_v2_crc_and_validation_matrix_match_c11_header() {
         let block = Mzb1ControlBlock {
             schema_ver: MZB1_SCHEMA_VER,
@@ -1039,6 +1040,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn twelve_case_state_machine_truth_table_matches_c11_verbatim() {
         // Case 1: Settled steady-state Custom OS -> zero-write fast path (attempt=0, next_block=None)
         let b = Mzb1ControlBlock::default();

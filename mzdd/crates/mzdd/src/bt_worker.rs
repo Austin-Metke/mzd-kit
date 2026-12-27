@@ -359,6 +359,7 @@ pub mod linux {
             .any(|p| Path::new(p).exists())
     }
 
+    #[allow(clippy::struct_excessive_bools)]
     struct DbusWorker<F: Fn(BtBackendUpdate), T: DbusTransport = UnixDbusTransport> {
         adapter_name: String,
         sync_on_pair_change: bool,

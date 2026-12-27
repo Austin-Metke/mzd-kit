@@ -118,6 +118,7 @@ pub const MAX_INSTALL_TIPS_FILE_BYTES: u64 = 4096;
 /// fallback `<bundle_dir>/install-tips.txt`). Strictly rejects symlinks / non-regular files,
 /// enforces a 4 KiB bounded read, trims each line, skips blank lines, rejects non-printable-ASCII
 /// lines loudly, and caps at 8 lines × 72 bytes. Returns an empty `Vec` when omitted.
+#[allow(clippy::too_many_lines)]
 pub fn load_optional_install_tips(bundle_dir: &Path) -> Vec<String> {
     use std::io::Read;
     #[cfg(unix)]
@@ -1426,6 +1427,7 @@ const MAX_USB_STOCK_TOOB_BYTES: u64 = 4 * 1024 * 1024;
 /// `/run/mzd-boot/ffx00-stock.bin`) when no on-board `/lib/stock/ffx00-stock.bin` exists yet.
 /// Rejects symlinks, invalid sizes, and non-`TOOB` payloads (logging loudly when a present
 /// snapshot is rejected or fails I/O).
+#[allow(clippy::too_many_lines)]
 pub fn stage_usb_stock_toob_fallback(bundle_dir: &Path, dst: &Path) -> Option<PathBuf> {
     let rec_dir = bundle_dir.join("MZD_RECOVERY");
     let rec_meta = match std::fs::symlink_metadata(&rec_dir) {
@@ -2570,6 +2572,7 @@ mod linux_hw {
     }
 
     impl DrmDumbDisplay {
+        #[allow(clippy::too_many_lines)]
         fn open(preferred: Option<&Path>) -> Result<Self, String> {
             let mut candidates: Vec<PathBuf> = Vec::new();
             if let Some(p) = preferred {
@@ -3428,6 +3431,7 @@ mod linux_hw {
             &self.mount_dir
         }
 
+        #[allow(clippy::too_many_lines)]
         fn probe_usb_partition_blocking(
             worker: KeepaliveWorkerToken,
             dev: &str,
@@ -4683,6 +4687,7 @@ mod linux_hw {
         }
     }
 
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub(super) fn run_standalone_menu_linux<F>(
         state: &mut MenuState,
         cfg: &StandaloneMenuConfig,
@@ -5569,6 +5574,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn linux_bench_stdin_guard_tty_disables_icrnl_dedups_crlf_and_restores_termios() {
         use std::ffi::{c_char, c_int, c_void, CStr};
         use std::os::unix::fs::OpenOptionsExt;
@@ -5904,6 +5910,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn stock_3035_fake_sysfs_devtmpfs_contract_block_and_char_nodes() {
         #[cfg(unix)]
         use std::os::unix::fs::symlink;
@@ -6269,6 +6276,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn sysfs_lvds_pwrdwn_resolves_stock_space_alias_after_export_and_fails_loudly() {
         assert_eq!(LVDS_PWRDWN_GPIO, 148);
         assert_eq!(
@@ -6798,6 +6806,7 @@ Wireless CarPlay on stock hardware. No dongles or hub swap.
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn pump_vip_burst_drains_20_frame_can_flood_and_commander_rotate_with_immediate_acks() {
         // Simulate a real stop-and-wait Renesas VIP MCU on Stock 3.0.35 (`VIP_IRQ` unexported ->
         // `irq == false`): VIP returns `VIP_FRAME_IDLE` while clocking in our `VIP_FRAME_ACK` and
@@ -7134,6 +7143,7 @@ Wireless CarPlay on stock hardware. No dongles or hub swap.
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn non_blocking_job_try_take_never_stalls_and_cooperatively_cancels() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;

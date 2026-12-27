@@ -2281,6 +2281,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[allow(clippy::struct_excessive_bools)]
     pub(crate) struct MockDbusTransport {
         sasl_done: bool,
         in_buf: Vec<u8>,
@@ -2419,6 +2420,7 @@ pub(crate) mod tests {
             DbusValue::Dict("o".into(), "a{sa{sv}}".into(), objs)
         }
 
+        #[allow(clippy::too_many_lines)]
         fn process(&mut self) {
             while let Ok(Some(total)) = peek_message_len(&self.in_buf) {
                 let frame: Vec<u8> = self.in_buf.drain(..total).collect();
@@ -3035,6 +3037,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn dbus_inbound_bonded_trusts_and_autocloses_pairing_without_waiting_for_sdp() {
         let existing = dev_info("02:00:00:00:00:11", "Test Phone A", true, true);
         let mut client =
@@ -3185,6 +3188,7 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn dbus_two_client_boot_order_bonded_and_paired_handoff() {
         if !require_or_skip_real_dbus_daemon() {
             return;

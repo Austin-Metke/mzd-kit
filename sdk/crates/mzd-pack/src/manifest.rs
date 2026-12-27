@@ -934,6 +934,7 @@ struct PendingLockedLayer {
 }
 
 /// Parse and strictly validate `mzd-guest.toml` with explicit bench-cmdline policy.
+#[allow(clippy::too_many_lines)]
 pub fn parse_guest_manifest_with_options(
     text: &str,
     allow_bench_cmdline: bool,
@@ -1298,6 +1299,7 @@ pub fn parse_guest_manifest_with_options(
 }
 
 /// Parse and strictly validate `mzd-kit.lock`.
+#[allow(clippy::too_many_lines)]
 pub fn parse_kit_lock(text: &str) -> Result<KitLock, PackManifestError> {
     if text.len() as u64 > MAX_TOML_BYTES {
         return Err(PackManifestError(format!(

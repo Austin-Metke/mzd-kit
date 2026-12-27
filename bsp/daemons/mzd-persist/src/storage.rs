@@ -150,6 +150,7 @@ pub struct SysBlockInfo {
 
 /// Mount flags preserved across `MS_REMOUNT` transitions (both RO and RW).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct PreservedMountFlags {
     pub noatime: bool,
     pub nodiratime: bool,
@@ -950,6 +951,7 @@ fn ensure_data_subdir_on_mount(
 }
 
 /// Discover and validate the active storage backend (gracefully falling back to `InMemory`).
+#[allow(clippy::too_many_lines)]
 pub fn discover_storage(cfg: &DiscoveryConfig, platform: &mut dyn StoragePlatform) -> StorageMode {
     if let Some(ref explicit) = cfg.explicit_dir {
         match cfg.policy {

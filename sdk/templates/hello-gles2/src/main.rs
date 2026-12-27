@@ -639,6 +639,7 @@ impl DrmMasterControl for ActiveGl {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_guest_with_display(run_dir: &Path, display: GlDisplay) -> Result<(), String> {
     let shm = StateShmReader::open(&endpoint_path(run_dir, STATE_SHM_FILE))
         .map_err(|e| format!("open state.shm failed: {e}"))?;

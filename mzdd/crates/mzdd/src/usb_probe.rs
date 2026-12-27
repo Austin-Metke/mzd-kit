@@ -383,6 +383,7 @@ pub fn verify_bundle_dir(
 }
 
 /// Parse `mzd-boot verify-bundle --boot-dir <DIR> --json` output without `serde`.
+#[allow(clippy::too_many_lines)]
 pub fn parse_verify_bundle_json(
     json_text: &str,
     bundle_dir: &Path,
@@ -1109,6 +1110,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn parse_verify_bundle_json_handles_frozen_schema_and_rejects_traversal() {
         let sha_k = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let sha_i = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";

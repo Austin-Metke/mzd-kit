@@ -141,6 +141,7 @@ pub fn discover_artifacts(
 /// - `omit_initramfs == true`: skips initramfs discovery entirely (`initramfs = None`).
 /// - `allow_missing_initramfs == true`: returns `initramfs = None` if no standalone initramfs
 ///   archive is present in `artifact_dir` (still rejects ambiguous multiple matches).
+#[allow(clippy::too_many_lines)]
 pub fn discover_artifacts_optional(
     artifact_dir: &Path,
     kexec_override: Option<PathBuf>,
@@ -373,6 +374,7 @@ pub fn pack_boot_dir(opts: &PackOptions) -> Result<PackResult, PackError> {
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn stage_payload(
     opts: &PackOptions,
     kind: PayloadKind,

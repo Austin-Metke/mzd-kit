@@ -563,6 +563,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn cli_parses_all_commands_and_negative_values() {
         let p = parse_args(&svec(&["vol", "42", "--stream", "nav"])).unwrap();
         assert_eq!(
@@ -1083,6 +1084,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn json_formatter_escapes_special_chars_and_covers_all_events() {
         assert_eq!(
             fmt::json_escape("a\"b\\c\n\t\x07"),
@@ -1688,6 +1690,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn diag_skips_unknown_or_incompatible_connect_burst_frames_and_aborts_on_bad_magic() {
         use mzd_protocol::{HalFlags, MzdHalHdr, MZD_HAL_HDR_SIZE};
 

@@ -92,6 +92,10 @@ pub struct PackOptions {
     pub slot_initramfs: Option<PathBuf>,
     pub allow_host_binary: bool,
     pub allow_bench_cmdline: bool,
+    /// Explicit opt-in to pack a Two-Stage (`stage1_bin` / `stage2_overlay`) Live-USB bundle
+    /// without `rootfs.tar` (live-only test bundles that cannot run Mazda Boot OS install/update).
+    /// Defaults to `false` (fail-closed).
+    pub allow_live_only_no_rootfs: bool,
 }
 
 /// Summary returned after a successful pack run.
@@ -825,6 +829,7 @@ pub fn build_guest_overlay_cpio(
 
 /// Build the deterministic SVR4 `newc` CPIO overlay with an optional explicit `--binary <PATH>`
 /// override taking precedence over `[guest] binary`, `[guest] rootfs`, and default staging.
+#[allow(clippy::too_many_lines)]
 pub fn build_guest_overlay_cpio_with_binary(
     guest_root: &Path,
     guest: &GuestManifest,
@@ -1075,7 +1080,7 @@ fn stream_copy_regular_hashed(
 
 fn lookup_sha256sums_digest(dir: &Path, rel: &str) -> Result<Option<Digest>, PackError> {
     let sums_path = dir.join("SHA256SUMS");
-    if !sums_path.exists() {
+    if fs::symlink_metadata(&sums_path).is_err() {
         return Ok(None);
     }
     let raw = read_regular_no_symlink(&sums_path, 64 * 1024)?;
@@ -1101,6 +1106,7 @@ fn lookup_sha256sums_digest(dir: &Path, rel: &str) -> Result<Option<Digest>, Pac
 }
 
 /// Execute the full zero-kernel-compile guest pack pipeline.
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 pub fn pack_guest(opts: &PackOptions) -> Result<PackReport, PackError> {
     let t0 = Instant::now();
     if opts.rootfs_dir.is_some() && opts.rootfs_tar.is_some() {
@@ -1174,23 +1180,8 @@ pub fn pack_guest(opts: &PackOptions) -> Result<PackReport, PackError> {
         ));
     }
 
-    let usb_dir = opts.out_dir.clone();
-    fs::create_dir_all(&usb_dir)
-        .map_err(|e| PackError::Io(format!("mkdir {}: {e}", usb_dir.display())))?;
-
-    let initramfs_out_name = format!("guest-{}", base.initramfs_name);
-    write_file_strict(&usb_dir.join("zImage"), &base.zimage)?;
-    write_file_strict(&usb_dir.join(&base.dtb_name), &base.dtb)?;
-    write_file_strict(&usb_dir.join(&initramfs_out_name), &final_initramfs)?;
-
-    let kexec_staged = if let Some((ref ko_name, ref ko_bytes)) = base.kexec_ko {
-        write_file_strict(&usb_dir.join(ko_name), ko_bytes)?;
-        Some((ko_name.as_str(), sha256_bytes(ko_bytes)))
-    } else {
-        None
-    };
-
-    // Resolve optional Two-Stage (`#37 + #38`) payloads: CLI overrides base tarball entries.
+    // Resolve optional Two-Stage (`#37 + #38`) payloads BEFORE touching `opts.out_dir` so
+    // missing pairing or missing `rootfs.tar` fails closed without writing partial files.
     let stage1_raw: Option<(String, Vec<u8>)> = if let Some(ref s1_path) = opts.stage1_bin {
         let bytes = read_regular_no_symlink(s1_path, MZD1_MAX_BYTES)?;
         Some(("mzd-stage1.bin".to_string(), bytes))
@@ -1210,9 +1201,34 @@ pub fn pack_guest(opts: &PackOptions) -> Result<PackReport, PackError> {
     };
     if stage1_raw.is_some() != stage2_ov_raw.is_some() {
         return Err(PackError::Safety(
-                "stage1_bin and stage2_overlay must be supplied together (cannot pack only one half of Two-Stage mzd-boot)".to_string(),
-            ));
+            "stage1_bin and stage2_overlay must be supplied together (cannot pack only one half of Two-Stage mzd-boot)".to_string(),
+        ));
     }
+    if (stage1_raw.is_some() || stage2_ov_raw.is_some())
+        && opts.rootfs_dir.is_none()
+        && opts.rootfs_tar.is_none()
+        && !opts.allow_live_only_no_rootfs
+    {
+        return Err(PackError::Safety(
+            "Two-Stage bundle requires --rootfs-dir or --rootfs-tar so Mazda Boot install/update can extract rootfs.tar (pass --live-only-no-rootfs to opt out for live-only bundles)".to_string(),
+        ));
+    }
+
+    let usb_dir = opts.out_dir.clone();
+    fs::create_dir_all(&usb_dir)
+        .map_err(|e| PackError::Io(format!("mkdir {}: {e}", usb_dir.display())))?;
+
+    let initramfs_out_name = format!("guest-{}", base.initramfs_name);
+    write_file_strict(&usb_dir.join("zImage"), &base.zimage)?;
+    write_file_strict(&usb_dir.join(&base.dtb_name), &base.dtb)?;
+    write_file_strict(&usb_dir.join(&initramfs_out_name), &final_initramfs)?;
+
+    let kexec_staged = if let Some((ref ko_name, ref ko_bytes)) = base.kexec_ko {
+        write_file_strict(&usb_dir.join(ko_name), ko_bytes)?;
+        Some((ko_name.as_str(), sha256_bytes(ko_bytes)))
+    } else {
+        None
+    };
 
     let stage1_staged: Option<(String, Digest)> = if let Some((name, bytes)) = stage1_raw {
         let hdr = parse_and_verify_mzd1(&bytes).map_err(|e| {
@@ -1545,7 +1561,79 @@ pub fn write_lock_for_bundle_and_layers(
 }
 
 /// Verify an already-packed FAT32 Live-USB directory against `cmu-boot.toml` via `mzd-boot-kexec`.
+///
+/// For Two-Stage bundles (`stage1_bin` / `stage2_overlay`), fails closed unless `[sha256].rootfs_tar`
+/// is declared and matches a non-empty, valid, `SHA256SUMS`-covered `rootfs.tar` (or
+/// `boot/rootfs.tar`). Use [`verify_live_usb_dir_with_options`] with `allow_no_rootfs = true`
+/// only for legacy live-only bundles.
 pub fn verify_live_usb_dir(dir: &Path) -> Result<LiveUsbManifest, PackError> {
+    verify_live_usb_dir_with_options(dir, false)
+}
+
+fn verify_rootfs_tar_in_live_usb(
+    dir: &Path,
+    manifest: &LiveUsbManifest,
+    allow_no_rootfs: bool,
+) -> Result<(), PackError> {
+    let is_two_stage = manifest.stage1_bin.is_some() || manifest.stage2_overlay.is_some();
+    let require_rootfs = is_two_stage && !allow_no_rootfs;
+
+    if require_rootfs && manifest.rootfs_tar_sha256.is_none() {
+        return Err(PackError::Integrity(
+            "Two-Stage bundle cmu-boot.toml is missing required [sha256].rootfs_tar (pass --allow-no-rootfs for legacy live-only bundles)"
+                .to_string(),
+        ));
+    }
+
+    let mut found_rootfs = false;
+    for rel in ["rootfs.tar", "boot/rootfs.tar"] {
+        let tar_path = dir.join(rel);
+        if fs::symlink_metadata(&tar_path).is_ok() {
+            found_rootfs = true;
+            validate_tar_file_header(&tar_path)
+                .map_err(|e| PackError::Integrity(format!("invalid {rel}: {e}")))?;
+            let (tar_bytes, actual) = stream_sha256_file(&tar_path)?;
+            if tar_bytes == 0 {
+                return Err(PackError::Integrity(format!("{rel} is empty")));
+            }
+            if let Some(manifest_expected) = manifest.rootfs_tar_sha256
+                && actual != manifest_expected
+            {
+                return Err(PackError::Integrity(format!(
+                    "{rel} SHA-256 mismatch against cmu-boot.toml [sha256].rootfs_tar"
+                )));
+            }
+            match lookup_sha256sums_digest(dir, rel)? {
+                Some(expected) if actual != expected => {
+                    return Err(PackError::Integrity(format!(
+                        "{rel} SHA-256 mismatch against SHA256SUMS"
+                    )));
+                }
+                Some(_) => {}
+                None if require_rootfs => {
+                    return Err(PackError::Integrity(format!(
+                        "{rel} is missing from SHA256SUMS (required for Two-Stage bundles)"
+                    )));
+                }
+                None => {}
+            }
+        }
+    }
+
+    if (require_rootfs || manifest.rootfs_tar_sha256.is_some()) && !found_rootfs {
+        return Err(PackError::Integrity(
+            "Two-Stage or [sha256].rootfs_tar bundle is missing required non-empty rootfs.tar"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Verify an already-packed FAT32 Live-USB directory with explicit legacy live-only opt-in.
+pub fn verify_live_usb_dir_with_options(
+    dir: &Path,
+    allow_no_rootfs: bool,
+) -> Result<LiveUsbManifest, PackError> {
     let raw = read_regular_no_symlink(&dir.join("cmu-boot.toml"), 64 * 1024)?;
     let text = std::str::from_utf8(&raw)
         .map_err(|_| PackError::Integrity("cmu-boot.toml is not UTF-8".to_string()))?;
@@ -1619,19 +1707,7 @@ pub fn verify_live_usb_dir(dir: &Path) -> Result<LiveUsbManifest, PackError> {
             ));
         }
     }
-    for rel in ["rootfs.tar", "boot/rootfs.tar"] {
-        let tar_path = dir.join(rel);
-        if fs::symlink_metadata(&tar_path).is_ok() {
-            validate_tar_file_header(&tar_path)
-                .map_err(|e| PackError::Integrity(format!("invalid {rel}: {e}")))?;
-            if let Some(expected) = lookup_sha256sums_digest(dir, rel)? {
-                let (_, actual) = stream_sha256_file(&tar_path)?;
-                if actual != expected {
-                    return Err(PackError::Integrity(format!("{rel} SHA-256 mismatch")));
-                }
-            }
-        }
-    }
+    verify_rootfs_tar_in_live_usb(dir, &manifest, allow_no_rootfs)?;
     for rel in [INSTALL_TIPS_REL_PATH, "install-tips.txt"] {
         let tips_path = dir.join(rel);
         if fs::symlink_metadata(&tips_path).is_ok() {

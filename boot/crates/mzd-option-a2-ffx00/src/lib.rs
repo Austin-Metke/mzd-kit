@@ -1760,6 +1760,7 @@ pub struct Stage1InstallReport {
 /// check on fresh Stock, immutable `MZF1` anchor on `boot1`, Layer-6 Stage-0 Stock-first revert on
 /// upgrades, Stage-A SHA-256 readback before touching Sector 0, and Stage-B atomic 512 B Sector 0
 /// flip with `BLKFLSBUF` readback verification.
+#[allow(clippy::too_many_lines)]
 pub fn install_stage1_toob(
     target_path: &Path,
     stage1_bin_path: &Path,
@@ -2195,6 +2196,7 @@ mod stage1_tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn dynamic_ffx00_layout_parity_74_and_larger_stock_and_varied_ffx_sizes() {
         // 1. Exact 74.00.324A parity check
         let ref_layout = Ffx00Layout::reference_74();

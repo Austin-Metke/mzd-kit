@@ -174,6 +174,7 @@ struct RealMzddBackend {
 }
 
 impl RealMzddBackend {
+    #[allow(clippy::too_many_lines)]
     fn start() -> Self {
         let run_dir = unique_run_dir();
         let guest_dir = run_dir.join("guest");
@@ -380,6 +381,7 @@ impl ConformanceBackend for RealMzddBackend {
         &self.run_dir
     }
 
+    #[allow(clippy::too_many_lines)]
     fn stimulate(&mut self, stim: CarStimulus) {
         match stim {
             CarStimulus::VolumeKnob(delta) => {
@@ -831,6 +833,7 @@ impl ConformanceBackend for MzdVmBackend {
         &self.run_dir
     }
 
+    #[allow(clippy::too_many_lines)]
     fn stimulate(&mut self, stim: CarStimulus) {
         match stim {
             CarStimulus::VolumeKnob(delta) => {
@@ -1520,6 +1523,7 @@ fn scenario_swc_volume_and_music_only_mute_preserve_nav_latch_without_raw_input(
     );
 }
 
+#[allow(clippy::too_many_lines)]
 fn scenario_audio_eq_canonical_ranges_bose_gating_and_reverse_inhibit(
     b: &mut dyn ConformanceBackend,
 ) {
@@ -1664,6 +1668,7 @@ fn scenario_audio_eq_canonical_ranges_bose_gating_and_reverse_inhibit(
     );
 }
 
+#[allow(clippy::too_many_lines)]
 fn scenario_display_brightness_steps_night_trim_auto_mode_and_unbounded_timeout(
     b: &mut dyn ConformanceBackend,
 ) {
@@ -2401,6 +2406,7 @@ fn send_raw_legacy_0b_usb_update(cli: &mut HalClient, id: u32) -> HalAck {
     wait_for_ack(cli, id, Duration::from_secs(2))
 }
 
+#[allow(clippy::too_many_lines)]
 fn scenario_usb_bundle_default_non_lethal_yield_cooperative_prompt_and_preemption(
     b: &mut dyn ConformanceBackend,
 ) {
@@ -2580,6 +2586,7 @@ fn scenario_usb_bundle_default_non_lethal_yield_cooperative_prompt_and_preemptio
     );
 }
 
+#[allow(clippy::too_many_lines)]
 fn scenario_usb_bundle_opt_out_guest_cap_boot_ui_zero_interference_and_update_modes(
     b: &mut dyn ConformanceBackend,
 ) {
@@ -2919,6 +2926,7 @@ conformance_test!(
 /// `EvtBodyLightingWipers` `0x001A`, `EvtSafetyAndAdas` `0x001B`) strictly gated on
 /// `GUEST_CAP_EXTENDED_TELEMETRY`: legacy clients never receive them; opted-in clients receive
 /// live updates AND latched connect snapshots on `CmdGuestReady`.
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn scenario_extended_keyless_body_safety_gating_and_latched_replay<B: ConformanceBackend>(
     b: &mut B,
 ) {
@@ -3121,6 +3129,7 @@ conformance_test!(
 /// `GUEST_CAP_EXTENDED_TELEMETRY`: legacy clients never receive them; opted-in clients receive
 /// live calibrated parity (zone reordering, factory IMU/brake scaling, as-built blocks) AND
 /// latched pre-`Ack::Ok` replay on `CmdGuestReady`.
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn scenario_extended_capabilities_parking_dynamics_gating_and_replay<B: ConformanceBackend>(
     b: &mut B,
 ) {
@@ -3304,6 +3313,7 @@ conformance_test!(
 /// strictly gated on `GUEST_CAP_EXTENDED_TELEMETRY`: legacy clients never receive them; opted-in
 /// clients receive live HUD type/TSR/owner transitions + 5-source warning aggregation (with cold
 /// blue coolant distinct from overheat) AND latched pre-`Ack::Ok` replay on `CmdGuestReady`.
+#[allow(clippy::too_many_lines)]
 fn scenario_extended_hud_status_and_vehicle_warnings_gating_and_replay<B: ConformanceBackend>(
     b: &mut B,
 ) {

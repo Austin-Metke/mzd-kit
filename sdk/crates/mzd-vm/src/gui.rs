@@ -920,6 +920,7 @@ enum ToastTone {
     Alert,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct MzdVmGui {
     run_dir: PathBuf,
     guest_id: String,
@@ -2083,6 +2084,7 @@ impl MzdVmGui {
             .into()
     }
 
+    #[allow(clippy::too_many_lines)]
     fn view_vehicle_group(&self, tok: NativeTokens) -> Element<'_, Message> {
         let rev_on = self.snap.is_reverse();
         let night_on = self.snap.is_night_mode();

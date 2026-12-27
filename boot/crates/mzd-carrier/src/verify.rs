@@ -579,6 +579,7 @@ pub struct VerifiedBootPayloads {
 /// - When `manifest.initramfs` is declared (e.g. `--fastboot-emmc-boot1` bundles), verifies its
 ///   SHA-256 digest and keeps the verified bytes in RAM so `GLK2` can stage it alongside `zImage ||
 ///   patched_dtb` with `/chosen/linux,initrd-{start,end}` (Phase 5 P1).
+#[allow(clippy::too_many_lines)]
 pub fn verify_and_load_boot_payloads(
     boot_dir: &Path,
     manifest: &BootManifest,

@@ -231,6 +231,7 @@ fn rust_starter_renders_visual_dashboard_into_display_shm() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn rust_starter_yields_and_reclaims_mzd_display_master_across_reverse_failover() {
     use mzd_protocol::{DisplayShmHost, DISPLAY_SHM_FILE};
     let dir = temp_dir("rust-drm-yield");
@@ -411,6 +412,7 @@ fn rust_starter_yields_and_reclaims_mzd_display_master_across_reverse_failover()
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn c11_starter_compiles_strict_and_passes_e2e_against_mock_mzdd() {
     let dir = temp_dir("c11");
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

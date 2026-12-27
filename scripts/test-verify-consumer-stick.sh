@@ -960,6 +960,10 @@ def attach_two_stage_files(stick_dir, stage1_bytes, stage2_ov_bytes, slot_ir_byt
     if si_sha is not None:
         extra_root += f'slot_initramfs = "{si_rel}"\n'
         extra_sha += f'slot_initramfs = "{si_sha}"\n'
+    rf_p = os.path.join(stick_dir, "rootfs.tar")
+    if os.path.isfile(rf_p):
+        with open(rf_p, "rb") as fh:
+            extra_sha += f'rootfs_tar = "{sha256_bytes(fh.read())}"\n'
 
     toml_p = os.path.join(stick_dir, "cmu-boot.toml")
     with open(toml_p, "r", encoding="utf-8") as fh:

@@ -1058,6 +1058,7 @@ struct DashPalette {
     rev: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_page_media(
     pixels: &mut [u32],
     ox: i32,
@@ -1400,6 +1401,7 @@ fn render_page_media(
     );
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_page_vehicle(pixels: &mut [u32], ox: i32, snap: &MzdStateShm, pal: DashPalette) {
     // Left Card: Speed & Powertrain (x = 20..392, y = 76..376)
     fill_rounded_rect_i32(pixels, ox + 20, 76, 372, 300, 14.0, pal.card);
@@ -1656,6 +1658,7 @@ fn format_stage_axis(val: f32, neg_ch: char, pos_ch: char) -> String {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_page_sound_stage(
     pixels: &mut [u32],
     ox: i32,
@@ -2012,6 +2015,7 @@ fn render_dashboard_pixels(pixels: &mut [u32], snap: &MzdStateShm, ui: &mut Dash
 
 /// Pure gesture handler separated from socket I/O so slider drag, carousel swipe, spring settle,
 /// and 2D stage pad behavior are directly unit-testable without mocks.
+#[allow(clippy::too_many_lines)]
 fn apply_touch_event(
     ev: &MzdInputEvent,
     snap: &MzdStateShm,

@@ -385,6 +385,7 @@ fn state_shm_seqlock_roundtrip_is_consistent_and_fast() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn cli_package_binary_resolution_and_compat_warnings() {
     use std::process::Command;
 

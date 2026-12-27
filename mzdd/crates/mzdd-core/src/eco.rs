@@ -78,6 +78,7 @@ pub struct EcoStepOutput {
 /// Pure, board-agnostic state machine aggregating `EvtEnergyEconomy` (`0x001E`) and
 /// `EvtMaintenance` (`0x0021`) snapshots from normalized VIP/CAN deltas.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct EcoMaintenanceState {
     eco: EnergyEconomyEvent,
     maint: MaintenanceEvent,
@@ -191,6 +192,7 @@ impl EcoMaintenanceState {
     }
 
     /// Apply a decoded eco/i-ELOOP/i-stop/cylinder/equipment delta.
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn on_eco_delta(&mut self, delta: &EcoBusDelta, now_ms: u64) -> EcoStepOutput {
         let mut out = EcoStepOutput::default();
         let prev = self.eco;
@@ -892,6 +894,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn wave30_passive_ieloop_multi_evidence_promotion_negative_proof_and_istop_gating() {
         // Each of the 5 live i-ELOOP proofs independently promotes regen_type=2 + persist Some(true) once.
         let proof_deltas = [

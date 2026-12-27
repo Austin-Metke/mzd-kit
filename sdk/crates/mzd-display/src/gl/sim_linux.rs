@@ -598,6 +598,7 @@ impl SimLinuxGl {
     }
 
     #[allow(clippy::type_complexity)]
+    #[allow(clippy::too_many_lines)]
     unsafe fn try_surfaceless_fbo_context(
         libs: &SimEglLibs,
         egl_display: EglDisplay,

@@ -348,6 +348,7 @@ pub fn classify_ffx00_toob(
 }
 
 /// Strictly read-only upfront classifier for Mazda Gen-1 CMU internal storage.
+#[allow(clippy::too_many_lines)]
 pub fn classify_cmu_storage(snap: &CmuStorageSnapshot) -> CmuStorageState {
     // 1. Validate eMMC capacity & MBR presence/signature/GPT
     if snap.emmc_total_sectors < MIN_PLAUSIBLE_EMMC_SECTORS {
@@ -656,6 +657,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn classifies_all_five_canonical_storage_states() {
         let factory_mbr = make_factory_mbr();
         let factory = FactoryMbrLayout::hardware_factory();

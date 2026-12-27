@@ -78,6 +78,7 @@ fn settle_healthy_marker(run_dir: &Path) -> io::Result<()> {
 }
 
 /// Portable deterministic self-check exercising the complete `libmzd` stack with zero hardware I/O.
+#[allow(clippy::too_many_lines)]
 fn run_portable_self_test() {
     let dual_rev = Arc::new(DualSourceReverse::new());
     let mut engine = MzdCoreEngine::new(EngineConfig::default(), Arc::clone(&dual_rev));

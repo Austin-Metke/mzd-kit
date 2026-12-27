@@ -1,0 +1,779 @@
+{
+  "ceilings": {
+    "rs_inline_test_loc": 200,
+    "rs_prod_loc": 600,
+    "sh_loc": 600
+  },
+  "data_table_exemptions": {
+    "boot/crates/mzd-boot-menu/src/font_inter.rs": "Generated proportional Inter 4-bit antialiased glyph atlas (boot/scripts/gen-inter-atlas.sh)",
+    "mzdd/crates/mzd-hal-mazda-gen1/src/vip_catalog.rs": "Generated Mazda Gen-1 VIP frame catalog data tables (cargo xtask docs)",
+    "sdk/crates/mzd-protocol/src/catalog.rs": "Canonical PROTOCOL_V1 wire/HAL event & capability catalog tables"
+  },
+  "max_file_lint_suppressions": {
+    "boot/crates/mzd-boot-cli/src/main.rs": {
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 10
+    },
+    "boot/crates/mzd-boot-kexec/src/fdt.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-boot-kexec/src/kexec.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-boot-kexec/src/manifest.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-boot-layout/src/classifier.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 2
+    },
+    "boot/crates/mzd-boot-layout/src/mzb1.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 2
+    },
+    "boot/crates/mzd-boot-layout/src/mzb1_io.rs": {
+      "clippy::cognitive_complexity": 1
+    },
+    "boot/crates/mzd-boot-layout/src/two_stage_mbr.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-boot-menu/src/hw_linux.rs": {
+      "clippy::cognitive_complexity": 3,
+      "clippy::too_many_lines": 10
+    },
+    "boot/crates/mzd-boot-menu/src/render.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_arguments": 9,
+      "clippy::too_many_lines": 7
+    },
+    "boot/crates/mzd-boot-menu/src/state.rs": {
+      "clippy::cognitive_complexity": 3,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 5
+    },
+    "boot/crates/mzd-carrier/src/engine.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-carrier/src/flash_helper.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-carrier/src/main.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 3
+    },
+    "boot/crates/mzd-carrier/src/manifest.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-carrier/src/pack.rs": {
+      "clippy::too_many_lines": 2
+    },
+    "boot/crates/mzd-carrier/src/platform.rs": {
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 2
+    },
+    "boot/crates/mzd-carrier/src/sha256.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-carrier/src/stager.rs": {
+      "clippy::too_many_lines": 2
+    },
+    "boot/crates/mzd-carrier/src/verify.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-carrier/tests/chainloader_tests.rs": {
+      "clippy::cognitive_complexity": 9,
+      "clippy::too_many_lines": 16
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/fb_progress.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/gzip.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/lib.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 2
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/path_a.rs": {
+      "clippy::cognitive_complexity": 3,
+      "clippy::too_many_arguments": 3,
+      "clippy::too_many_lines": 7
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/pid1_helper.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_arguments": 2,
+      "clippy::too_many_lines": 8
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/stage2_menu.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 5
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/tar_stream.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 2
+    },
+    "boot/crates/mzd-option-a2-ffx00/tests/option_a2_tests.rs": {
+      "clippy::cognitive_complexity": 3,
+      "clippy::too_many_lines": 5
+    },
+    "bsp/daemons/mzd-persist/src/integrity.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "bsp/daemons/mzd-persist/src/live_usb.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 6
+    },
+    "bsp/daemons/mzd-persist/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "bsp/daemons/mzd-persist/src/manager.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 1
+    },
+    "bsp/daemons/mzd-persist/src/shader_archive.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "bsp/daemons/mzd-persist/src/storage.rs": {
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 1
+    },
+    "bsp/daemons/mzd-persist/tests/persistence_tests.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 3
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/examples/libmzd_direct.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/linux_hw.rs": {
+      "clippy::cognitive_complexity": 1
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/lvds_uart.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs": {
+      "clippy::cognitive_complexity": 21,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 21
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/vip_catalog.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzdd-core/src/audio.rs": {
+      "clippy::cognitive_complexity": 4,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzdd-core/src/backlight.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::struct_excessive_bools": 1
+    },
+    "mzdd/crates/mzdd-core/src/eco.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 2
+    },
+    "mzdd/crates/mzdd-core/src/engine.rs": {
+      "clippy::cognitive_complexity": 19,
+      "clippy::struct_excessive_bools": 3,
+      "clippy::too_many_lines": 24
+    },
+    "mzdd/crates/mzdd-core/src/hud.rs": {
+      "clippy::cognitive_complexity": 1
+    },
+    "mzdd/crates/mzdd-core/src/power.rs": {
+      "clippy::cognitive_complexity": 5,
+      "clippy::struct_excessive_bools": 2,
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzdd-core/src/rds.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzdd-core/src/server.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 3
+    },
+    "mzdd/crates/mzdd-core/src/settings.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_arguments": 1,
+      "clippy::too_many_lines": 3
+    },
+    "mzdd/crates/mzdd-core/src/time.rs": {
+      "clippy::cognitive_complexity": 1
+    },
+    "mzdd/crates/mzdd-core/src/tuner.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "mzdd/crates/mzdd-core/tests/below_api_policy.rs": {
+      "clippy::cognitive_complexity": 3,
+      "clippy::too_many_lines": 2
+    },
+    "mzdd/crates/mzdd-sim/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzdd/src/bluez_dbus.rs": {
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 3
+    },
+    "mzdd/crates/mzdd/src/bt_worker.rs": {
+      "clippy::struct_excessive_bools": 1
+    },
+    "mzdd/crates/mzdd/src/drm_failover.rs": {
+      "clippy::cognitive_complexity": 1
+    },
+    "mzdd/crates/mzdd/src/main.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 2
+    },
+    "mzdd/crates/mzdd/src/path_a.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzdd/src/usb_probe.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 1
+    },
+    "mzdd/crates/mzdd/src/workers.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-check/src/elf.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-check/src/glsl.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-check/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-check/src/runtime.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzd-check/tests/check_tests.rs": {
+      "clippy::too_many_arguments": 1,
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-conformance/tests/contract_conformance.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 10
+    },
+    "sdk/crates/mzd-display/src/gl/drm_egl.rs": {
+      "clippy::too_many_lines": 3
+    },
+    "sdk/crates/mzd-display/src/gl/sim_linux.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-display/src/gl/sim_macos.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-display/src/lib.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzd-dmabuf-egl/src/lib.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-pack/src/lib.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzd-pack/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-pack/src/manifest.rs": {
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzd-pack/tests/pack_tests.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 5
+    },
+    "sdk/crates/mzd-protocol/src/catalog.rs": {
+      "clippy::too_many_lines": 5
+    },
+    "sdk/crates/mzd-protocol/src/hal.rs": {
+      "clippy::cognitive_complexity": 12,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 12
+    },
+    "sdk/crates/mzd-protocol/tests/c_abi_golden.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-vm/src/cam_shm.rs": {
+      "clippy::cognitive_complexity": 1
+    },
+    "sdk/crates/mzd-vm/src/gui.rs": {
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-vm/src/inject.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzd-vm/src/lib.rs": {
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-vm/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/crates/mzd-vm/src/png.rs": {
+      "clippy::cognitive_complexity": 1
+    },
+    "sdk/crates/mzd-vm/src/render.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "sdk/crates/mzd-vm/src/sim_server.rs": {
+      "clippy::cognitive_complexity": 5,
+      "clippy::struct_excessive_bools": 1,
+      "clippy::too_many_lines": 6
+    },
+    "sdk/crates/mzd-vm/tests/vm_tests.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzdctl/src/cli.rs": {
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzdctl/src/fmt.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 2
+    },
+    "sdk/crates/mzdctl/src/lib.rs": {
+      "clippy::cognitive_complexity": 1,
+      "clippy::too_many_lines": 3
+    },
+    "sdk/templates/hello-cmu/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "sdk/templates/hello-cmu/src/tests.rs": {
+      "clippy::too_many_lines": 2
+    },
+    "sdk/templates/hello-cmu/src/ui.rs": {
+      "clippy::too_many_arguments": 3,
+      "clippy::too_many_lines": 4
+    },
+    "sdk/templates/hello-gles2/src/main.rs": {
+      "clippy::too_many_lines": 1
+    },
+    "xtask/src/main.rs": {
+      "clippy::too_many_lines": 2
+    },
+    "xtask/src/rust_sdk_doc.rs": {
+      "clippy::cognitive_complexity": 2,
+      "clippy::too_many_lines": 1
+    }
+  },
+  "max_lint_suppressions": {
+    "clippy::cognitive_complexity": 142,
+    "clippy::fn_params_excessive_bools": 0,
+    "clippy::large_enum_variant": 0,
+    "clippy::struct_excessive_bools": 21,
+    "clippy::too_many_arguments": 22,
+    "clippy::too_many_lines": 268
+  },
+  "rs_files": {
+    "boot/crates/mzd-boot-cli/src/main.rs": {
+      "max_inline_test_loc": 1058,
+      "max_prod_loc": 2372
+    },
+    "boot/crates/mzd-boot-kexec/src/kexec.rs": {
+      "max_inline_test_loc": 438,
+      "max_prod_loc": 2446
+    },
+    "boot/crates/mzd-boot-kexec/src/manifest.rs": {
+      "max_inline_test_loc": 219,
+      "max_prod_loc": 600
+    },
+    "boot/crates/mzd-boot-layout/src/classifier.rs": {
+      "max_inline_test_loc": 287,
+      "max_prod_loc": 600
+    },
+    "boot/crates/mzd-boot-layout/src/lib.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 806
+    },
+    "boot/crates/mzd-boot-layout/src/mzb1.rs": {
+      "max_inline_test_loc": 474,
+      "max_prod_loc": 804
+    },
+    "boot/crates/mzd-boot-layout/src/recovery.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 613
+    },
+    "boot/crates/mzd-boot-layout/src/two_stage_mbr.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 619
+    },
+    "boot/crates/mzd-boot-menu/src/diag_log.rs": {
+      "max_inline_test_loc": 210,
+      "max_prod_loc": 874
+    },
+    "boot/crates/mzd-boot-menu/src/hw_linux.rs": {
+      "max_inline_test_loc": 2094,
+      "max_prod_loc": 5242
+    },
+    "boot/crates/mzd-boot-menu/src/render.rs": {
+      "max_inline_test_loc": 1029,
+      "max_prod_loc": 1996
+    },
+    "boot/crates/mzd-boot-menu/src/state.rs": {
+      "max_inline_test_loc": 1209,
+      "max_prod_loc": 1830
+    },
+    "boot/crates/mzd-carrier/src/bt_mgmt.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 952
+    },
+    "boot/crates/mzd-carrier/src/kexec_stock.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1526
+    },
+    "boot/crates/mzd-carrier/src/main.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1816
+    },
+    "boot/crates/mzd-carrier/src/manifest.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1245
+    },
+    "boot/crates/mzd-carrier/src/platform.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 2705
+    },
+    "boot/crates/mzd-carrier/src/stager.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1484
+    },
+    "boot/crates/mzd-carrier/src/vault.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1629
+    },
+    "boot/crates/mzd-carrier/src/verify.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 754
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/cpio.rs": {
+      "max_inline_test_loc": 220,
+      "max_prod_loc": 600
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/gzip.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 646
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/lib.rs": {
+      "max_inline_test_loc": 473,
+      "max_prod_loc": 2016
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/main.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1403
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/mzf1.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 904
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/path_a.rs": {
+      "max_inline_test_loc": 2331,
+      "max_prod_loc": 2610
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/pid1_helper.rs": {
+      "max_inline_test_loc": 353,
+      "max_prod_loc": 4656
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/stage2_menu.rs": {
+      "max_inline_test_loc": 1195,
+      "max_prod_loc": 2793
+    },
+    "boot/crates/mzd-option-a2-ffx00/src/tar_stream.rs": {
+      "max_inline_test_loc": 612,
+      "max_prod_loc": 2156
+    },
+    "bsp/daemons/mzd-persist/src/integrity.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1029
+    },
+    "bsp/daemons/mzd-persist/src/live_usb.rs": {
+      "max_inline_test_loc": 703,
+      "max_prod_loc": 2211
+    },
+    "bsp/daemons/mzd-persist/src/main.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 773
+    },
+    "bsp/daemons/mzd-persist/src/manager.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1068
+    },
+    "bsp/daemons/mzd-persist/src/schema.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 742
+    },
+    "bsp/daemons/mzd-persist/src/storage.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1748
+    },
+    "bsp/daemons/mzd-persist/src/vault.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1238
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/linux_hw.rs": {
+      "max_inline_test_loc": 613,
+      "max_prod_loc": 1554
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/lvds_uart.rs": {
+      "max_inline_test_loc": 762,
+      "max_prod_loc": 956
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/sdlp.rs": {
+      "max_inline_test_loc": 393,
+      "max_prod_loc": 723
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs": {
+      "max_inline_test_loc": 5654,
+      "max_prod_loc": 4776
+    },
+    "mzdd/crates/mzd-hal-mazda-gen1/src/vip_catalog.rs": {
+      "max_inline_test_loc": 407,
+      "max_prod_loc": 3195
+    },
+    "mzdd/crates/mzdd-core/src/audio.rs": {
+      "max_inline_test_loc": 1074,
+      "max_prod_loc": 1790
+    },
+    "mzdd/crates/mzdd-core/src/backlight.rs": {
+      "max_inline_test_loc": 249,
+      "max_prod_loc": 844
+    },
+    "mzdd/crates/mzdd-core/src/bus.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 647
+    },
+    "mzdd/crates/mzdd-core/src/eco.rs": {
+      "max_inline_test_loc": 426,
+      "max_prod_loc": 695
+    },
+    "mzdd/crates/mzdd-core/src/engine.rs": {
+      "max_inline_test_loc": 7183,
+      "max_prod_loc": 6620
+    },
+    "mzdd/crates/mzdd-core/src/gnss.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 640
+    },
+    "mzdd/crates/mzdd-core/src/hud.rs": {
+      "max_inline_test_loc": 312,
+      "max_prod_loc": 600
+    },
+    "mzdd/crates/mzdd-core/src/power.rs": {
+      "max_inline_test_loc": 558,
+      "max_prod_loc": 1115
+    },
+    "mzdd/crates/mzdd-core/src/server.rs": {
+      "max_inline_test_loc": 1316,
+      "max_prod_loc": 1043
+    },
+    "mzdd/crates/mzdd-core/src/settings.rs": {
+      "max_inline_test_loc": 500,
+      "max_prod_loc": 1338
+    },
+    "mzdd/crates/mzdd/src/bluez_dbus.rs": {
+      "max_inline_test_loc": 1767,
+      "max_prod_loc": 2238
+    },
+    "mzdd/crates/mzdd/src/bt_worker.rs": {
+      "max_inline_test_loc": 333,
+      "max_prod_loc": 887
+    },
+    "mzdd/crates/mzdd/src/drm_failover.rs": {
+      "max_inline_test_loc": 222,
+      "max_prod_loc": 1239
+    },
+    "mzdd/crates/mzdd/src/main.rs": {
+      "max_inline_test_loc": 557,
+      "max_prod_loc": 1620
+    },
+    "mzdd/crates/mzdd/src/path_a.rs": {
+      "max_inline_test_loc": 527,
+      "max_prod_loc": 1779
+    },
+    "mzdd/crates/mzdd/src/usb_probe.rs": {
+      "max_inline_test_loc": 274,
+      "max_prod_loc": 1042
+    },
+    "mzdd/crates/mzdd/src/workers.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 628
+    },
+    "sdk/crates/mzd-check/src/main.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 609
+    },
+    "sdk/crates/mzd-check/src/runtime.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 703
+    },
+    "sdk/crates/mzd-display/src/display.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1022
+    },
+    "sdk/crates/mzd-display/src/gl/drm_egl.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 2365
+    },
+    "sdk/crates/mzd-display/src/gl/mod.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 657
+    },
+    "sdk/crates/mzd-display/src/gl/sim_linux.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 925
+    },
+    "sdk/crates/mzd-display/src/lib.rs": {
+      "max_inline_test_loc": 845,
+      "max_prod_loc": 600
+    },
+    "sdk/crates/mzd-display/src/yield_ctrl.rs": {
+      "max_inline_test_loc": 445,
+      "max_prod_loc": 600
+    },
+    "sdk/crates/mzd-dmabuf-egl/src/lib.rs": {
+      "max_inline_test_loc": 961,
+      "max_prod_loc": 600
+    },
+    "sdk/crates/mzd-pack/src/compat.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 705
+    },
+    "sdk/crates/mzd-pack/src/lib.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1747
+    },
+    "sdk/crates/mzd-pack/src/manifest.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1515
+    },
+    "sdk/crates/mzd-protocol/src/hal.rs": {
+      "max_inline_test_loc": 3164,
+      "max_prod_loc": 8172
+    },
+    "sdk/crates/mzd-protocol/src/input.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 613
+    },
+    "sdk/crates/mzd-protocol/src/shm.rs": {
+      "max_inline_test_loc": 215,
+      "max_prod_loc": 600
+    },
+    "sdk/crates/mzd-vm/src/gui.rs": {
+      "max_inline_test_loc": 268,
+      "max_prod_loc": 2527
+    },
+    "sdk/crates/mzd-vm/src/inject.rs": {
+      "max_inline_test_loc": 751,
+      "max_prod_loc": 2766
+    },
+    "sdk/crates/mzd-vm/src/lib.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1029
+    },
+    "sdk/crates/mzd-vm/src/render.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1059
+    },
+    "sdk/crates/mzd-vm/src/sim_server.rs": {
+      "max_inline_test_loc": 1468,
+      "max_prod_loc": 3190
+    },
+    "sdk/crates/mzdctl/src/cli.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1355
+    },
+    "sdk/crates/mzdctl/src/fmt.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1610
+    },
+    "sdk/crates/mzdctl/src/lib.rs": {
+      "max_inline_test_loc": 1299,
+      "max_prod_loc": 600
+    },
+    "sdk/templates/hello-cmu/src/ui.rs": {
+      "max_inline_test_loc": 370,
+      "max_prod_loc": 2299
+    },
+    "sdk/templates/hello-gles2/src/main.rs": {
+      "max_inline_test_loc": 494,
+      "max_prod_loc": 841
+    },
+    "xtask/src/main.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 2091
+    },
+    "xtask/src/rust_sdk_doc.rs": {
+      "max_inline_test_loc": 200,
+      "max_prod_loc": 1237
+    }
+  },
+  "schema_version": 1,
+  "sh_files": {
+    "boot/usb-bootstrapper/build-usb-bootstrapper.sh": {
+      "max_loc": 1189
+    },
+    "boot/usb-bootstrapper/mzd-bootstrap-hook.sh": {
+      "max_loc": 835
+    },
+    "boot/usb-bootstrapper/mzd-bootstrap.sh": {
+      "max_loc": 695
+    },
+    "boot/usb-bootstrapper/mzd-oem-prompt.sh": {
+      "max_loc": 1694
+    },
+    "boot/usb-bootstrapper/tests/test-bootstrap-reverse-retry.sh": {
+      "max_loc": 610
+    },
+    "boot/usb-bootstrapper/tests/test-mzd-bootstrap.sh": {
+      "max_loc": 2923
+    },
+    "bsp/mazda-gen1/init/drive-diag.sh": {
+      "max_loc": 2671
+    },
+    "bsp/mazda-gen1/init/init": {
+      "max_loc": 1361
+    },
+    "bsp/mazda-gen1/init/lib-boot-fast.sh": {
+      "max_loc": 2343
+    },
+    "bsp/mazda-gen1/init/lib-runtime.sh": {
+      "max_loc": 1645
+    },
+    "bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh": {
+      "max_loc": 849
+    },
+    "bsp/scripts/build-base-image.sh": {
+      "max_loc": 3784
+    },
+    "bsp/scripts/build-etnaviv-userspace.sh": {
+      "max_loc": 949
+    },
+    "scripts/check-safety-invariants.sh": {
+      "max_loc": 2133
+    },
+    "scripts/test-offline-init.sh": {
+      "max_loc": 7861
+    },
+    "scripts/test-verify-consumer-stick.sh": {
+      "max_loc": 1555
+    },
+    "scripts/verify-consumer-stick.sh": {
+      "max_loc": 2362
+    }
+  }
+}

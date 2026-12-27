@@ -435,6 +435,7 @@ pub fn patch_cmdline_for_stage2_menu(stock_cmdline: &str, bench_stdin: bool) -> 
 /// Ordering honors Linux `3.0.35` `init/initramfs.c::unpack_to_rootfs`: uncompressed `newc`
 /// segments precede gzip streams whenever possible, and gzipped `stage2-overlay.cpio.gz` follows
 /// `stock_initrd` with 4-byte zero padding (matching `#38` Stage 1's exact concatenation order).
+#[allow(clippy::too_many_lines)]
 pub fn build_stage2_overlay_initrd(
     inputs: &Stage2OverlayBuildInputs<'_>,
 ) -> Result<Stage2OverlayBuildResult, KexecStockError> {

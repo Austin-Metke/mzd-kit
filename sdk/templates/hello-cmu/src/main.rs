@@ -117,6 +117,7 @@ fn run_guest(run_dir: &Path, max_input_events: Option<usize>) -> Result<(), Stri
     run_guest_with_display(run_dir, None, true, max_input_events)
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_guest_with_display(
     run_dir: &Path,
     explicit_display: Option<GuestDisplay>,

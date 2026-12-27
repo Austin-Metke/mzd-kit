@@ -157,6 +157,7 @@ fn encode_mbr_entry(part: &MbrPartition) -> Result<[u8; MBR_ENTRY_SIZE], LayoutE
 /// - `p2`: byte-identical untouched factory `data_persist`
 /// - `p3`: fixed `16 MiB` (`32,768` sectors, `4 MiB` aligned) Stage 2 + factory store
 /// - `p4`: remainder (`4 MiB` aligned, `>= policy.min_p3_mib`) writable OS A/B + persist sandbox
+#[allow(clippy::too_many_lines)]
 pub fn plan_two_stage_install(
     factory: &FactoryMbrLayout,
     used_p1_bytes: u64,

@@ -28,7 +28,36 @@
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-MZD_KIT_VERSION="${MZD_KIT_VERSION:-0.2.0}"
+_mzd_workspace_version() {
+  awk '
+    /^\[workspace\.package\]/ { in_sec = 1; next }
+    /^\[/ { in_sec = 0 }
+    in_sec && /^[[:space:]]*version[[:space:]]*=/ {
+      sub(/^[^"]*"/, "")
+      sub(/".*$/, "")
+      print
+      exit
+    }
+  ' "$REPO_DIR/Cargo.toml" 2>/dev/null || true
+}
+_mzd_rust_armhf_default_image() {
+  local df="$REPO_DIR/bsp/docker/Dockerfile.rust-armhf"
+  local h=""
+  if [ -f "$df" ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      h="$(sha256sum "$df" | awk '{print substr($1,1,12)}')"
+    elif command -v shasum >/dev/null 2>&1; then
+      h="$(shasum -a 256 "$df" | awk '{print substr($1,1,12)}')"
+    fi
+  fi
+  if [ -n "$h" ]; then
+    printf 'mzd-kit-armhf:%s\n' "$h"
+  else
+    printf 'mzd-kit-armhf:local\n'
+  fi
+}
+MZD_KIT_VERSION="${MZD_KIT_VERSION:-$(_mzd_workspace_version)}"
+MZD_KIT_VERSION="${MZD_KIT_VERSION:-0.0.0-unknown}"
 MZD_MZDD_BIN="${MZD_MZDD_BIN:-}"
 MZD_GUEST_OVERLAY_DIR="${MZD_GUEST_OVERLAY_DIR:-}"
 MZD_EMIT_BASE_TARBALL="${MZD_EMIT_BASE_TARBALL:-}"
@@ -82,7 +111,7 @@ CHECK_MESA_OVERLAY_DIR=""
 INCLUDE_SLIM_RADIO="${INCLUDE_SLIM_RADIO:-1}"
 SLIM_RADIO_OVERLAY_DIR="${SLIM_RADIO_OVERLAY_DIR:-$REPO_DIR/build/slim-radio-overlay}"
 
-GREENLIGHT_RUST_IMAGE="${GREENLIGHT_RUST_IMAGE:-greenlight-rust-armhf:latest}"
+GREENLIGHT_RUST_IMAGE="${GREENLIGHT_RUST_IMAGE:-${RUST_ARMHF_IMAGE:-$(_mzd_rust_armhf_default_image)}}"
 GREENLIGHT_KERNEL_IMAGE="${GREENLIGHT_KERNEL_IMAGE:-mazda-linux6-builder:latest}"
 GREENLIGHT_KERNEL_VOL="${GREENLIGHT_KERNEL_VOL:-linux7-build}"
 GREENLIGHT_CARGO_REG_VOL="${GREENLIGHT_CARGO_REG_VOL:-greenlight-cargo-reg}"
@@ -385,7 +414,7 @@ Environment variables (defaults contain zero personal/scratch paths):
   ALLOW_STALE_MESA_NO_SHADER_CACHE  Debug-only override (0/1) to allow Mesa 22.3.x or shader_cache!=enabled (default: 0)
   INCLUDE_SLIM_RADIO       Stage slim dbus/bluez/hostapd (1/0)   (default: 1; drops systemd/gcrypt/dw/OpenSSL deps)
   SLIM_RADIO_OVERLAY_DIR   Cached slim radio/dbus overlay dir    (default: \$REPO_DIR/build/slim-radio-overlay)
-  GREENLIGHT_RUST_IMAGE    ARMv7 Rust builder image              (default: greenlight-rust-armhf:latest)
+  GREENLIGHT_RUST_IMAGE    ARMv7 Rust builder image              (default: mzd-kit-armhf:<sha256-of-Dockerfile.rust-armhf>)
   GREENLIGHT_KERNEL_IMAGE  ARMv7 Linux kernel builder image      (default: mazda-linux6-builder:latest)
   GREENLIGHT_KERNEL_VOL    Docker volume holding Linux 7 tree    (default: linux7-build)
   GREENLIGHT_CARGO_REG_VOL Docker volume for Cargo registry      (default: greenlight-cargo-reg)
@@ -1847,11 +1876,11 @@ docker run --rm \
   -w /work \
   "$GREENLIGHT_RUST_IMAGE" bash -c '
 set -euo pipefail
-export TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH=0
+export TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH=0 CARGO_INCREMENTAL=0
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
-export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="--remap-path-prefix=/work=/mzd-kit --remap-path-prefix=/usr/local/cargo=/cargo -C debuginfo=0"
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C target-cpu=cortex-a9 -C debuginfo=0 --remap-path-prefix=/work=/mzd-kit --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/local/rustup=/rustup"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
-export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUSTFLAGS="--remap-path-prefix=/work=/mzd-kit --remap-path-prefix=/usr/local/cargo=/cargo -C debuginfo=0 -C target-feature=+crt-static -C link-arg=-static"
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUSTFLAGS="-C target-cpu=cortex-a9 -C debuginfo=0 -C target-feature=+crt-static -C link-arg=-static --remap-path-prefix=/work=/mzd-kit --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/local/rustup=/rustup"
 
 TGT="${CARGO_TARGET_DIR:-target}"
 OFFLINE_FLAG=()

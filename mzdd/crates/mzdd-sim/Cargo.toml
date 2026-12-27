@@ -16,3 +16,6 @@ path = "src/main.rs"
 mzd-protocol = { path = "../../../sdk/crates/mzd-protocol" }
 mzdd-core = { path = "../mzdd-core" }
 libc.workspace = true
+
+[lints]
+workspace = true

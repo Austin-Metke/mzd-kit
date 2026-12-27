@@ -240,6 +240,7 @@ pub fn dry_run(
 }
 
 /// Execute the complete zero-brick chainload contract.
+#[allow(clippy::too_many_lines)]
 pub fn execute_boot(
     boot_dir: &Path,
     manifest_path: &Path,

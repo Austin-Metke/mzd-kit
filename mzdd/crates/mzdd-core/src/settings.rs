@@ -270,6 +270,7 @@ const fn make_ctrl3_cmd(msg_id: u16, item: [u8; 2], val: u8) -> HwBusCommand {
 
 /// Encode a canonical [`VehicleSettingKey`] + [`VehicleSettingValue`] into its exact verbatim
 /// Mazda Gen-1 VIP SPI TX command (`0x0129`, `0x0135`, `0x012F`, `0x0127`, `0x0133`, or `0x0131`).
+#[allow(clippy::too_many_lines)]
 pub fn encode_setting_tx(
     key: VehicleSettingKey,
     value: VehicleSettingValue,
@@ -950,6 +951,7 @@ impl VehicleSettingsController {
     /// Process a VIP RX [`VehicleSettingsBusDelta`] frame with strict `1..=254` availability
     /// discovery, `DoorLockMode` AT6 > AT5 > MT precedence, unit inhibit gating, and `450 ms`
     /// echo suppression.
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn on_rx(&mut self, delta: &VehicleSettingsBusDelta, now_ms: u64) -> VehicleSettingsStep {
         let mut out = VehicleSettingsStep::default();
 
@@ -1340,6 +1342,7 @@ mod tests {
     use mzd_protocol::VehicleSettingValue::{Bool, Int};
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn non_monotonic_luts_and_all_31_keys_round_trip_exact_wire_encodings() {
         // 1. RBCM DD 13 InteriorLightTimeoutSec NON-MONOTONIC LUT: 1<->15, 2<->7, 3<->30, 4<->60
         for (wire, val) in [(1u8, 15i32), (2, 7), (3, 30), (4, 60)] {

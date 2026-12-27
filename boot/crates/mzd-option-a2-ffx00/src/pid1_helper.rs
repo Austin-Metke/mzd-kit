@@ -154,6 +154,7 @@ fn validate_action_scratch_dev(raw: &str) -> Result<String, OptionA2Error> {
 }
 
 /// Strictly parse `action.env` text into a [`FlashHelperConfig`] without invoking any shell.
+#[allow(clippy::too_many_lines)]
 pub fn parse_action_env(raw: &str) -> Result<FlashHelperConfig, OptionA2Error> {
     let mut action: Option<String> = None;
     let mut factory_sector0: PathBuf = PathBuf::from(DEFAULT_FACTORY_SECTOR0_PATH);
@@ -1731,6 +1732,7 @@ pub fn sync_scratch_media_device(scratch_dev: Option<&Path>) -> Result<(), Strin
 
 /// Execute the full Stock 3.0.35 PID-1 clean-room Flash-Helper sequence on Linux.
 #[cfg(target_os = "linux")]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 pub fn run_as_pid1() -> ! {
     use std::os::unix::fs::FileTypeExt;
     use std::time::Duration;
@@ -2329,6 +2331,7 @@ pub(crate) mod linux_sys {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn load_stock_modules_and_start_vip(
         release: &str,
         need_mmc_mods: bool,
@@ -3584,6 +3587,7 @@ pub(crate) mod linux_sys {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn execute_pid1_path_a(
         cfg: &FlashHelperConfig,
         ffx_path: &Path,
@@ -3857,6 +3861,7 @@ pub(crate) mod linux_sys {
             self.ok_presses.load(Ordering::Acquire)
         }
 
+        #[allow(clippy::too_many_lines)]
         pub(crate) fn start() -> Result<Self, String> {
             validate_vip_spi_dev(VIP_SPI_DEV).map_err(|e| e.to_string())?;
             let sym = std::fs::symlink_metadata(VIP_SPI_DEV)
@@ -4288,6 +4293,7 @@ pub(crate) mod linux_sys {
     /// inside `stage2-overlay.cpio[.gz]`, stage it to `/tmp/mzd-boot-usb-exec` (`0700`), flush
     /// `mzd-boot.log`, stop VIP cleanly, write `/run/mzd-boot-reexeced`, and `execve` in-place as
     /// PID 1! Any absence, mismatch, or failure falls back seamlessly to `p3`'s proven `/mzd-boot`.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn try_usb_reexec_before_stage2_menu(
         fb_prog: Fb0ProgressPresenter,
         vip_guard: Option<VipKeepaliveGuard>,
@@ -4472,6 +4478,7 @@ pub(crate) mod linux_sys {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     pub(super) fn run_pid1_stage2_menu(
         fb_prog: Fb0ProgressPresenter,
         vip_guard: Option<VipKeepaliveGuard>,
@@ -4791,6 +4798,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn usb_reexec_staging_handles_identical_upgrade_loop_guard_and_corrupt_elf_failsafe() {
         let base = std::env::temp_dir().join(format!(
             "mzd-usb-reexec-stage-{}-{}",

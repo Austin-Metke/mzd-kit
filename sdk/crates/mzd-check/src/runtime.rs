@@ -226,6 +226,7 @@ fn is_unix_socket_non_symlink(path: &Path) -> bool {
 /// - If held by a live Guest, verifies fail-closed single-consumer rejection (immediate EOF/HUP).
 /// - If connected pre-stream (e.g. `mzd-vpu --no-prewarm`), passes as connected standby.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_lines)]
 fn probe_dmabuf_seqpacket_server(
     label: &str,
     sock_path: &Path,
@@ -438,6 +439,7 @@ fn probe_dmabuf_seqpacket_server(
 }
 
 /// Run the live 1:1 `PROTOCOL_V1` runtime conformance suite against `opts.run_dir`.
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 pub fn run_live_checks(opts: &LiveCheckOptions) -> LiveCheckReport {
     let mut rep = LiveCheckReport {
         shm_ns_per_read: 0.0,

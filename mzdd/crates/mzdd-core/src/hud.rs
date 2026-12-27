@@ -550,6 +550,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn maneuver_mapping_covers_all_standard_and_roundabout_clock_face_codes() {
         assert_eq!(map_maneuver_to_dir_icon(""), 0);
         assert_eq!(map_maneuver_to_dir_icon("NoTurn"), 0);

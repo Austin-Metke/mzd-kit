@@ -895,6 +895,7 @@ fn verify_doc_hygiene(root: &Path) -> Result<(), Vec<String>> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn verify_all_evidence_and_links(root: &Path) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     let mut file_cache: BTreeMap<PathBuf, String> = BTreeMap::new();
@@ -1854,6 +1855,7 @@ fn render_cap_card_html(e: &CapabilityEntry) -> String {
     )
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_site_capabilities_html() -> String {
     let mut out = String::new();
 

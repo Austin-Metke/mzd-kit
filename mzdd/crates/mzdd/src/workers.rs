@@ -131,6 +131,7 @@ pub(crate) struct LinuxWorkerArgs {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn spawn_linux_workers(args: LinuxWorkerArgs) -> Vec<std::thread::JoinHandle<()>> {
     let LinuxWorkerArgs {
         dual_rev,

@@ -837,6 +837,7 @@ fn load_vault_files_map(vaults_dir: &Path, kind: &VaultKind) -> BTreeMap<String,
     out
 }
 
+#[allow(clippy::too_many_lines)]
 fn refresh_glv1_vault_cache_on_dev(
     root_dir: &Path,
     data_dir: &Path,
@@ -1295,6 +1296,7 @@ impl LiveUsbStore {
     /// Read settings, pairings, Wi-Fi PSK, timezone, and last BT MAC — and optionally restore
     /// `<usb>/greenlight-data/mesa-shader-cache.glm1` — in ONE single strictly-RO burst (`<20 ms`,
     /// zero RW mount, zero extra mount cycles on steady-state paired Drive #2+ when `vault_complete=1`).
+    #[allow(clippy::too_many_lines)]
     pub fn load_state_and_shaders_ro(
         &self,
         platform: &mut dyn StoragePlatform,
@@ -1495,6 +1497,7 @@ impl LiveUsbStore {
     /// `vaults/carplay-homekit.vault` into volatile RAM runtime dirs (falling back to
     /// `mzd-vault.bin` (or legacy `greenlight-vault.bin`) if `greenlight-data/` is absent), writes optional `wifi_psk` /
     /// `timezone` / `last_bt_mac` files into RAM, and immediately unmounts!
+    #[allow(clippy::too_many_lines)]
     pub fn restore_runtime_ro(
         &self,
         platform: &mut dyn StoragePlatform,
@@ -1679,6 +1682,7 @@ impl LiveUsbStore {
     /// `flock` -> verify removable `vfat` + boot markers -> mount `rw,sync` -> atomic CRC32 A/B
     /// writes under `greenlight-data/` -> atomic `mzd-vault.bin` refresh -> `syncfs` ->
     /// `remount,ro` -> `umount` -> release `flock`!
+    #[allow(clippy::too_many_lines)]
     pub fn commit_burst_rw(
         &self,
         platform: &mut dyn StoragePlatform,
@@ -2441,6 +2445,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn pair_reboot_restore_and_explicit_forget_never_resurrects() {
         let tmp = TestDir::new("lifecycle");
         let usb = tmp.path().join("usb");
@@ -2679,6 +2684,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn live_usb_mesa_shader_cache_roundtrip_zero_wear_build_id_and_corruption_healing() {
         use crate::shader_archive::DEFAULT_MESA_BUILD_ID;
         use crate::storage::{MockStoragePlatform, StorageOp};

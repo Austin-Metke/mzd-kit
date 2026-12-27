@@ -4,8 +4,8 @@
 #![forbid(unsafe_code)]
 
 use mzd_pack::{
-    OutputFormat, PackOptions, check_lock_bundle_compatibility, pack_guest, verify_live_usb_dir,
-    write_lock_for_bundle_and_layers,
+    OutputFormat, PackOptions, check_lock_bundle_compatibility, pack_guest,
+    verify_live_usb_dir_with_options, write_lock_for_bundle_and_layers,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,11 +22,11 @@ USAGE:
                   [--format live-usb]
                   [--rootfs-dir <DIR> | --rootfs-tar <FILE>]
                   [--stage1-bin <FILE> --stage2-overlay <FILE> [--slot-initramfs <FILE>]]
-                  [--allow-host-binary] [--allow-bench-cmdline]
+                  [--allow-host-binary] [--allow-bench-cmdline] [--live-only-no-rootfs]
   mzd-pack lock   --base <mzd-kit-base.tar.zst> --kit-version <VER>
                   [--profile sd-only|fastboot-emmc-boot1]
                   [--layer <id>=<PATH>]... --out <mzd-kit.lock>
-  mzd-pack verify --dir <LIVE_USB_DIR>
+  mzd-pack verify --dir <LIVE_USB_DIR> [--allow-no-rootfs]
 ",
         env!("CARGO_PKG_VERSION")
     );
@@ -51,6 +51,7 @@ fn next_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, String
         .ok_or_else(|| format!("missing value for `{flag}`"))
 }
 
+#[allow(clippy::too_many_lines)]
 fn cmd_pack(args: &[String]) -> i32 {
     let mut guest_manifest_path = PathBuf::from("mzd-guest.toml");
     let mut lock_path = PathBuf::from("mzd-kit.lock");
@@ -66,6 +67,7 @@ fn cmd_pack(args: &[String]) -> i32 {
     let mut slot_initramfs: Option<PathBuf> = None;
     let mut allow_host_binary = false;
     let mut allow_bench_cmdline = false;
+    let mut allow_live_only_no_rootfs = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -206,6 +208,7 @@ fn cmd_pack(args: &[String]) -> i32 {
             },
             "--allow-host-binary" => allow_host_binary = true,
             "--allow-bench-cmdline" => allow_bench_cmdline = true,
+            "--live-only-no-rootfs" => allow_live_only_no_rootfs = true,
             other => {
                 eprintln!("error: unknown argument `{other}`");
                 return 2;
@@ -240,6 +243,7 @@ fn cmd_pack(args: &[String]) -> i32 {
         slot_initramfs,
         allow_host_binary,
         allow_bench_cmdline,
+        allow_live_only_no_rootfs,
     };
 
     match pack_guest(&opts) {
@@ -373,6 +377,7 @@ fn cmd_lock(args: &[String]) -> i32 {
 
 fn cmd_verify(args: &[String]) -> i32 {
     let mut dir: Option<PathBuf> = None;
+    let mut allow_no_rootfs = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -383,6 +388,7 @@ fn cmd_verify(args: &[String]) -> i32 {
                     return 2;
                 }
             },
+            "--allow-no-rootfs" => allow_no_rootfs = true,
             other => {
                 eprintln!("error: unknown argument `{other}`");
                 return 2;
@@ -394,7 +400,7 @@ fn cmd_verify(args: &[String]) -> i32 {
         eprintln!("error: --dir <LIVE_USB_DIR> is required");
         return 2;
     };
-    match verify_live_usb_dir(&dir) {
+    match verify_live_usb_dir_with_options(&dir, allow_no_rootfs) {
         Ok(m) => {
             println!(
                 "MZD_VERIFY_OK: name={} board={} kernel={} dtb={} initramfs={}",

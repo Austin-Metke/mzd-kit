@@ -2298,6 +2298,7 @@ fn assert_frame_parity(records: &mut HashMap<String, Vec<u8>>, name: &str, expec
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn c11_and_rust_v1_wire_abi_golden_parity() {
     let Some(include_dir) = resolve_c_include_dir() else {
         return;

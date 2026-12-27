@@ -169,6 +169,7 @@ pub trait ChainloadPlatform {
 
 /// Configuration for the platform hardware probe paths (used by both Linux and host stub).
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct PlatformConfig {
     /// Candidate sysfs GPIO value paths for Reverse sense (`DI_VIP_SHIFTR`, GPIO 43).
     pub reverse_gpio_paths: Vec<PathBuf>,
@@ -2135,6 +2136,7 @@ pub fn read_vault_handoff_mem(
 /// `None`) into physical `0x37ff2000..0x37ff3fff` (or a regular test backing file) before kexec.
 ///
 /// Safety: Strictly confined to `PHYS_VAULT` (`0x37ff2000`) on real `/dev/mem` char devices.
+#[allow(clippy::too_many_lines)]
 pub fn write_vault_handoff_mem(
     dev_path: &Path,
     phys_addr: u64,
@@ -2551,6 +2553,7 @@ pub const IMX6Q_WDOG1_WCR_WARM_RESET: u16 = 0x0004;
 ///   and strictly confined to the single 4 KiB page at `IMX6Q_WDOG1_PHYS_BASE` (`0x020B_C000`).
 /// - Regular backing file (`>= 4096 B`, Linux test harness): writes LE `0x0004` at offset 0 via
 ///   `mmap` so unit/integration tests verify the exact 16-bit write without touching hardware.
+#[allow(clippy::too_many_lines)]
 pub fn trigger_imx6q_wdog1_warm_reset(
     dev_mem_path: Option<&Path>,
     dry_run: bool,

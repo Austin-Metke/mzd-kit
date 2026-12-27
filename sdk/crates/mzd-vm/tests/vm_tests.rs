@@ -154,6 +154,7 @@ fn mzdctl_cli_interoperates_1_to_1_with_mzd_vm_wire_protocol() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn inject_script_updates_shm_and_forwards_canonical_input_wire_codes() {
     let run_dir = temp_dir("inject-script");
     let _sim = SimServerHandle::start(&run_dir).expect("start virtual CMU");
@@ -726,6 +727,7 @@ fn script_wait_ready_and_exit_after_script_captures_live_screenshot_before_teard
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn camera_shm_publishes_live_rgb565_ping_pong_and_handles_no_signal_and_demand() {
     let dir = temp_dir("cam-shm");
     let clock_offset_ms = Arc::new(AtomicU64::new(0));
@@ -971,6 +973,7 @@ fn camera_shm_publishes_live_rgb565_ping_pong_and_handles_no_signal_and_demand()
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn headless_exit_after_script_emits_structured_mzd_vm_ok_stdout_line() {
     use mzd_vm::inject::format_vm_ok_line;
 

@@ -130,6 +130,7 @@ impl Default for PowerConfig {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct PowerSupervisor {
     cfg: PowerConfig,
     pub acc_on: bool,
@@ -706,6 +707,7 @@ impl PowerSupervisor {
         actions
     }
 
+    #[allow(clippy::cognitive_complexity)]
     pub fn tick(&mut self, now_ms: u64, reverse_active: bool) -> Vec<PowerAction> {
         let mut actions = Vec::new();
 
@@ -1055,6 +1057,7 @@ pub fn verify_stock_backup(path: &Path) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct InterlockInputs {
     pub reverse_active: bool,
     pub acc_on: bool,
@@ -1146,6 +1149,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn gpio106_debouncer_active_low_polarity_glitch_filter_and_edge_only() {
         // Boot in Door-Open Pre-Wake: raw GPIO106 = 1 (hi) => ACC OFF (false).
         let mut deb = AccGpioDebouncer::new(false);
@@ -1194,6 +1198,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn interlocks_and_early_boot_back_and_camera_power_policy() {
         let inp = InterlockInputs {
             reverse_active: false,
@@ -1334,6 +1339,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn gpio106_acc_off_and_stealth_prewake_ignore_lagging_can_ignition_frames() {
         // 1. Active drive -> hardware GPIO106 ACC OFF -> lagging 1 Hz CAN 0x0118[9] (5->4->2)
         //    and 0x00E2 (Run) MUST NEVER cancel 3 s AccOffDebounce or re-assert acc_on!
@@ -1468,6 +1474,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn starter_crank_rides_through_koeo_low_voltage_and_transient_safe_shutdown() {
         assert_eq!(ACC_OFF_DEBOUNCE_MS, 3_000);
         assert_eq!(SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS, 3_000);

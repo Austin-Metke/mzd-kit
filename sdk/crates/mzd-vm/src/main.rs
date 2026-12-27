@@ -51,6 +51,7 @@ fn default_run_dir() -> PathBuf {
     env::temp_dir().join(format!("mzd-vm-{}", std::process::id()))
 }
 
+#[allow(clippy::too_many_lines)]
 fn cmd_run(args: &[String]) -> Result<i32, String> {
     let mut run_dir: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;

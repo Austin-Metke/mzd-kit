@@ -102,6 +102,7 @@ pub enum WriteOutcome {
 
 /// Summary produced by [`PersistManager::quiesce_for_power_loss`] or [`PersistManager::quiesce_mounted_only`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct QuiesceReport {
     pub elapsed: Duration,
     /// True if total quiesce duration finished inside Mazda's 410 ms ACC-OFF power-cut window.
@@ -708,6 +709,7 @@ impl PersistManager {
         self.quiesce_with_start(Instant::now(), budget)
     }
 
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn quiesce_with_start(&mut self, started: Instant, budget: Duration) -> QuiesceReport {
         let mut warnings = Vec::new();
         let mut flushed_settings = false;

@@ -763,6 +763,7 @@ fn draw_notice_lines(c: &mut Canvas, x: i32, y: i32, max_w: i32, text_col: u32, 
 }
 
 /// Render the current [`MenuState`] into an 800×480 `XRGB8888` [`Canvas`].
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 pub fn render_menu(state: &MenuState, c: &mut Canvas) {
     c.clear(COL_BG);
     let fav_footer = state.focus_supports_favorite_default();
@@ -1362,6 +1363,7 @@ fn render_confirm_legacy_uninstall(c: &mut Canvas, sub: &str, focus: usize) {
     );
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_confirm_install(
     c: &mut Canvas,
     state: &MenuState,
@@ -1999,6 +2001,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn all_screens_render_distinct_non_blank_800x480_frames() {
         let usb = UsbBundleInfo {
             bundle_dir: PathBuf::from("/mnt/usb"),
@@ -2294,6 +2297,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn polish_single_line_backup_notices_recovery_retry_and_question_titles() {
         let callout_w = ROW_W - 2 * ROW_TEXT_PAD - 19; // 673 px inside 800x480
         for msg in [
@@ -2438,6 +2442,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn pr2_complete_error_scratch_issues_atlas_glyphs_and_single_line_fit() {
         use crate::state::{CompleteKind, ErrorScreenKind, ScratchIssue};
 
@@ -2579,6 +2584,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn standalone_fb0_helpers_render_distinct_progress_complete_and_error_frames() {
         let sample_tips: Vec<String> = vec![
             "Dual-boot anytime: hold Back at boot, or switch in Settings.".to_string(),
@@ -2750,6 +2756,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn upgrade_vs_install_wording_and_non_release_sha_transition_render_cleanly() {
         let sha_old = format!("fe329cde{}", "0".repeat(56));
         let sha_new = format!("aab38211{}", "1".repeat(56));

@@ -1707,6 +1707,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn gnss_uart_port_real_pty_115200_readonly_sta8088_decode_and_checksum_gate() {
         use mzd_protocol::{is_valid_gnss_nmea_sentence, GnssFixQuality};
         use std::ffi::CStr;

@@ -488,6 +488,7 @@ const EV_CAM_TEST_PATTERN: VerificationEvidence = VerificationEvidence {
 };
 
 /// Return the canonical [`CapabilityEntry`] for any [`CapabilityId`] (exhaustive match).
+#[allow(clippy::too_many_lines)]
 pub const fn capability_entry(id: CapabilityId) -> CapabilityEntry {
     match id {
         // 01. Screen & Camera
@@ -1388,6 +1389,7 @@ pub const ALL_STATE_SHM_FIELDS: &[StateShmField] = &[
     StateShmField::Reserved,
 ];
 
+#[allow(clippy::too_many_lines)]
 pub const fn state_shm_field_meta(field: StateShmField) -> StateShmFieldMeta {
     match field {
         StateShmField::Magic => StateShmFieldMeta {
@@ -1637,6 +1639,7 @@ pub const ALL_STATE_SHM_FLAGS: &[StateShmFlag] = &[
     StateShmFlag::LiveUsb,
 ];
 
+#[allow(clippy::too_many_lines)]
 pub const fn state_shm_flag_meta(flag: StateShmFlag) -> StateShmFlagMeta {
     match flag {
         StateShmFlag::ReverseGpio => StateShmFlagMeta {
@@ -2068,6 +2071,7 @@ pub const ALL_HAL_OPCODES: &[HalOpcode] = &[
 ];
 
 /// Exhaustive metadata lookup for every [`HalOpcode`] (compile error if any variant is missing).
+#[allow(clippy::too_many_lines)]
 pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
     match op {
         // ── Events (`0x0001..=0x0013` + `0x00FF`) ────────────────────────
@@ -2895,6 +2899,7 @@ pub const ALL_VEHICLE_SETTING_KEYS: &[VehicleSettingKey] = &[
     VehicleSettingKey::AfsEnabled,
 ];
 
+#[allow(clippy::too_many_lines)]
 pub const fn vehicle_setting_key_meta(key: VehicleSettingKey) -> VehicleSettingKeyMeta {
     match key {
         VehicleSettingKey::Custom => VehicleSettingKeyMeta {

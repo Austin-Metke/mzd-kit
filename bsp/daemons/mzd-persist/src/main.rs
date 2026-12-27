@@ -107,6 +107,7 @@ struct CommonOpts {
     guest_vaults: Vec<VaultBinding>,
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_common(
     args: &[String],
     allow_budget: bool,

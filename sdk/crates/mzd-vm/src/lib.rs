@@ -44,6 +44,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct VmConfig {
     pub run_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -351,6 +352,7 @@ fn wait_for_run_dir_ready(run_dir: &Path, timeout: Duration) -> Result<(), Strin
 }
 
 /// Run a virtual CMU session (built-in simulator or external `mzdd-sim`) + optional guest/script/REPL.
+#[allow(clippy::too_many_lines)]
 pub fn run_vm(cfg: &VmConfig) -> Result<i32, String> {
     validate_guest_id(&cfg.guest_id)?;
 

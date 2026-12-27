@@ -136,6 +136,7 @@ fn check_smoothstep_line(line: &str, label: &str, ln: usize, violations: &mut Ve
 }
 
 /// Validate a single GLSL ES 1.00 shader source body.
+#[allow(clippy::too_many_lines)]
 pub fn check_glsl_shader(label: &str, raw_src: &str) -> GlslCheckReport {
     let clean = strip_glsl_comments(raw_src);
     let mut violations = Vec::new();

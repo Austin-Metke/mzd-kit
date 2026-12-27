@@ -313,6 +313,7 @@ pub fn check_elf_bytes(bytes: &[u8], max_glibc: GlibcVersion) -> ElfCheckReport 
 }
 
 /// Audit a compiled ARMv7 ELF binary byte buffer with explicit [`ElfCheckOptions`].
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 pub fn check_elf_bytes_with_options(bytes: &[u8], opts: ElfCheckOptions) -> ElfCheckReport {
     let max_glibc = opts.max_glibc;
     let mut report = ElfCheckReport {

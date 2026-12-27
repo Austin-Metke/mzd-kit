@@ -254,6 +254,7 @@ impl SimAction {
 }
 
 /// Parse one command tokenized by whitespace (from CLI args, REPL line, or scenario script).
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 pub fn parse_command(tokens: &[&str]) -> Result<SimAction, String> {
     let Some(&cmd) = tokens.first() else {
         return Err("empty inject command".to_string());
@@ -2842,6 +2843,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn parse_powertrain_maintenance_bt_and_sparse_eco_commands() {
         // Sparse eco only sets requested validity bits (never clobbers unrelated fields on merge).
         let eco = parse_command(&[

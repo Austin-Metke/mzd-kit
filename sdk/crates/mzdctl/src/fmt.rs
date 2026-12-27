@@ -565,6 +565,7 @@ fn format_hello_text(h: &HalHello) -> String {
     )
 }
 
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn format_hal_event_text(ev: &HalEvent) -> String {
     match ev {
         HalEvent::Reverse { engaged, source } => format!(
@@ -1115,6 +1116,7 @@ fn opt_json_str(s: &Option<String>) -> String {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn format_hal_event_json(ev: &HalEvent) -> String {
     match ev {
         HalEvent::Reverse { engaged, source } => format!(

@@ -298,6 +298,7 @@ fn stock_linux_3_0_35_128kib_stack_safety() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn phase2b_6layer_preflight_bootloader_allowlist_and_clean_canvas() {
     use option_a2_ffx00::preflight::{
         Boot1CanvasState, DEFAULT_GREENLIGHT_BOOT1_MAGICS, verify_boot1_clean_canvas,
@@ -442,6 +443,7 @@ fn phase2b_6layer_preflight_bootloader_allowlist_and_clean_canvas() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn phase2b_pid1_flash_helper_uninstall_and_backup_stock_round_trip() {
     use option_a2_ffx00::pid1_helper::{FlashHelperConfig, parse_action_env, should_auto_run_pid1};
 
@@ -608,6 +610,7 @@ fn phase2b_pid1_flash_helper_uninstall_and_backup_stock_round_trip() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn phase2b_vip_keepalive_wire_protocol_spidev_guard_and_module_resolvers() {
     use option_a2_ffx00::pid1_helper::{
         FlashHelperConfig, RELFS_MODULE_REL_PATHS, SPIDEV_MODULE_REL_PATH, VIP_FRAME_ACK,
@@ -787,6 +790,7 @@ fn phase2b_vip_keepalive_wire_protocol_spidev_guard_and_module_resolvers() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn phase1_mzf1_anchor_roundtrip_os_overwrite_and_zero_byte_diff_scrub() {
     use option_a2_ffx00::mzf1::{
         FactorySector0Source, MZF1_RECORD_LEN, MZF1_SLOT_A_OFFSET, MZF1_SLOT_B_OFFSET, Mzf1Anchor,
@@ -1018,6 +1022,7 @@ fn phase1_mzf1_anchor_roundtrip_os_overwrite_and_zero_byte_diff_scrub() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn pid1_path_a_action_env_ext4_modules_and_elf_interp_parser() {
     use option_a2_ffx00::pid1_helper::{
         FlashHelperConfig, parse_action_env, parse_elf_pt_interp, requires_vip_keepalive,

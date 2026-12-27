@@ -328,6 +328,7 @@ fn read_toml_bounded(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
 }
 
+#[allow(clippy::too_many_lines)]
 fn cmd_package(args: &[String]) -> i32 {
     if has_help_flag(args) {
         print_package_usage();

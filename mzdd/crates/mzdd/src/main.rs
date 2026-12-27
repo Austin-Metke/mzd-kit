@@ -605,6 +605,7 @@ fn resolve_gnss_dev_path(raw: Option<&str>) -> Option<PathBuf> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_args() -> CliArgs {
     let mut run_dir = runtime_dir();
     let mut guest_dir = std::env::var_os(ENV_GUEST_DIR)
@@ -773,6 +774,7 @@ fn parse_args() -> CliArgs {
     }
 }
 
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn main() {
     unsafe {
         libc::signal(

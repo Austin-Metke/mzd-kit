@@ -266,6 +266,7 @@ pub fn merge_bootargs(
 ///   child subnodes of `/chosen` (or at `/chosen`'s `FDT_END_NODE` if it has no children).
 /// - Creates `/chosen` if absent and preserves all other nodes, properties, and `mem_rsvmap`
 ///   entries verbatim.
+#[allow(clippy::too_many_lines)]
 pub fn patch_fdt_chosen(
     dtb: &[u8],
     append_bootargs: &[&str],

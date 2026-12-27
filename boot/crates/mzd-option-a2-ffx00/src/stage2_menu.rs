@@ -890,6 +890,7 @@ fn usb_bundle_has_install_resume_journal(bundle_dir: &Path) -> bool {
 /// Drive the full interactive Pure-Stock-`3.0.35` Stage 2 `mzd-boot` session across all screens
 /// (`ConfirmInstall`, `MainMenu`, `MainWithUsb`, `ConfirmUninstall`, `Progress`, `ActionComplete`,
 /// `Recovery`, `Error`) in ONE continuous `/dev/fb0` session.
+#[allow(clippy::too_many_lines)]
 pub fn run_stage2_session<S: BootControlStore, H: Stage2HardwareOps>(
     cfg: &Stage2SessionConfig,
     store: &mut S,
@@ -1761,6 +1762,7 @@ pub mod linux_stage2 {
             Ok(res)
         }
 
+        #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
         fn execute_first_time_install(
             &mut self,
             bundle: &UsbBundleInfo,
@@ -2198,6 +2200,7 @@ pub mod linux_stage2 {
             }
         }
 
+        #[allow(clippy::too_many_lines)]
         fn execute_os_update(
             &mut self,
             bundle: &UsbBundleInfo,
@@ -2495,6 +2498,7 @@ pub mod linux_stage2 {
             }
         }
 
+        #[allow(clippy::too_many_lines)]
         fn execute_restore_factory(
             &mut self,
             os_name: &str,
@@ -3248,6 +3252,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn stage2_recovery_and_error_screens_recover_cleanly_and_toml_store_is_atomic() {
         // 1. 3x failed boots automatically enter Recovery screen; OK boots Stock Mazda Connect!
         let mut store_rec = InMemoryBootControlStore::with_state(sample_installed_snapshot(

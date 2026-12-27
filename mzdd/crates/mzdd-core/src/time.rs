@@ -401,6 +401,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn nmea_parser_unfolds_1024_week_gps_rollover_verifies_checksum_and_handles_void_fix() {
         let mut parser = NmeaTimeParser::default();
 

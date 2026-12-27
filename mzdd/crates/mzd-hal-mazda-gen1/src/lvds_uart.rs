@@ -478,6 +478,7 @@ pub mod linux {
     }
 
     /// Linux `/dev/ttymxc0` 230400 8E1 Display MCU transport (100 Hz half-duplex touch + brightness PWM).
+    #[allow(clippy::struct_excessive_bools)]
     pub struct LvdsUart {
         file: File,
         tio_rx_off: libc::termios,
@@ -1318,6 +1319,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn pty_lvds_uart_enforces_cread_gating_vmin1_and_decodes_split_touch_frames() {
         use super::linux::{read_touch_frame_polled, LvdsUart};
         use std::os::unix::fs::OpenOptionsExt;

@@ -315,6 +315,7 @@ pub const fn startup_handshake_messages() -> [VipMessage; 6] {
 }
 
 /// Translate a board-neutral [`HwBusCommand`] into its exact Mazda Gen-1 20-byte [`VipMessage`].
+#[allow(clippy::too_many_lines)]
 pub fn encode_hw_command(cmd: HwBusCommand) -> VipMessage {
     match cmd {
         HwBusCommand::PowerHold(en) => VipMessage::ascii_bool(MSG_POWER_HOLD, en),
@@ -1094,6 +1095,7 @@ pub fn decode_ignition_timer_5sec(payload: &[u8]) -> Option<u8> {
 /// - `payload[9]`: HEC ignition control status (`0=Off`, `2=Acc`, `4=Run/IG-ON`, `5=Run/Engine`, `6=Start`)
 /// - `payload[10]`: city safety denied-by-monitor flag (`0/1`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct HecIlluminationStatus {
     pub reverse_lamp: bool,
     pub parking_brake: bool,
@@ -1378,6 +1380,7 @@ pub enum GccTelemetryFrame {
 }
 
 impl GccTelemetryFrame {
+    #[allow(clippy::too_many_lines)]
     pub fn decode(payload: &[u8]) -> Option<Self> {
         let lo = *payload.first()?;
         let hi = *payload.get(1)?;
@@ -1580,6 +1583,7 @@ impl GccTelemetryFrame {
 
     /// Translate as-built / trim GCC sub-blocks (`0xBF01..=0xBF11`, `0xC103`, `0xC104`) into a
     /// partial [`VehicleCapabilitiesEvent`] delta (`EvtVehicleCapabilities`, `0x0018`).
+    #[allow(clippy::too_many_lines)]
     pub fn to_capabilities_delta(&self) -> Option<VehicleCapabilitiesEvent> {
         match *self {
             Self::DestDrive {
@@ -3595,6 +3599,7 @@ impl VipLinkState {
     }
 
     #[must_use = "forward decoded VIP bus events into MzdCoreEngine::on_bus_events"]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn handle_rx(&mut self, msg: VipMessage, now_ms: u64) -> Vec<HwBusEvent> {
         let mut out = Vec::new();
         if let Some(rule) = self.door_rule {
@@ -4862,6 +4867,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn replay_cold_boot_handshake_acc_only_0x00e2_and_bose_0x019b_boot_burst_deglitching() {
         use mzd_protocol::{HalEvent, InterlockBlock, VolumeEventOrigin};
         use mzdd_core::engine::{DrmFailoverMode, EngineConfig, MzdCoreEngine};
@@ -5061,6 +5067,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn replay_sanitized_mazda3_gen1_golden_silicon_trace() {
         use crate::lvds_uart::{encode_brightness_cmd, LVDS_COLD_WAKE_FRAMES};
         use mzd_protocol::{
@@ -5416,6 +5423,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn replay_real_car_vip_post_drive_battery_reverse_and_bose_mute_unmute_trace() {
         use mzd_protocol::{
             AckStatus, HalCommand, HalEvent, ShutdownReason, VolumeEventOrigin,
@@ -5679,6 +5687,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn vip_0x0100_wheel_speed_decodes_real_car_standstill_moving_and_rejects_sna() {
         use mzd_protocol::{AckStatus, HalCommand, HalEvent, InterlockBlock};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -5790,6 +5799,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn vip_0x0118_hec_illumination_never_emits_reverse_and_decodes_parking_brake_and_dimmer() {
         use mzd_protocol::{HalEvent, MzdFlags};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -6039,6 +6049,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn decode_real_car_tier1_powertrain_telemetry_frames() {
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
         use mzdd_core::reverse::DualSourceReverse;
@@ -6288,6 +6299,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn stock_proven_favorites_0x00a9_vol_knob_mute_0x0094_and_unmapped_switch_tracking() {
         use mzd_protocol::{HalEvent, InputKind, InputPhase, VolumeEventOrigin};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -6517,6 +6529,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn replay_real_car_drive8_bose_vbs_tau_handshake_routing_mute_sync_and_flight_log() {
         use mzd_protocol::{HalCommand, HalEvent, MzdFlags};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -6722,6 +6735,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn replay_stealth_prewake_probes_vbs_safely_holds_tau_routing_and_unmutes_tlv_on_acc_on() {
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
         use mzdd_core::power::{PowerConfig, PREWAKE_DEFAULT_HOLD_MS};
@@ -6879,6 +6893,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn stock_74_00_324a_vip_parity_navi_duck_eq_radio_can_status_ignition_and_amp2() {
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
         use mzdd_core::reverse::DualSourceReverse;
@@ -7247,6 +7262,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave19a_boot002_full_wire_replay_019b_and_0187_no_duck() {
         use mzd_protocol::{HalCommand, HalEvent, VolumeEventOrigin};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -7480,6 +7496,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave24a_amp_status1_full_8field_bose_and_standard_decode_and_boot_eq_hydration() {
         use mzd_protocol::HalEvent;
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -7627,6 +7644,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave24a_volmgr_0244_0245_0243_end_to_end_tau_source_of_truth() {
         use mzd_protocol::{HalCommand, HalEvent, VolumeEventOrigin};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -7957,6 +7975,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn wave27_hud_0124_0134_rx_and_0132_0145_0156_tx_wire_codecs() {
         // 1. Real-car golden 0x0124 (16 B, HUD-equipped US Mazda3, Miles, Lane Table B)
         let golden_0124: [u8; 16] = [
@@ -8083,6 +8102,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave28_real_car_corpus_eco_and_maint_rx_decoders() {
         use mzd_protocol::{
             HalCommand, HalEvent, EEM_VALID_CLUSTER_AVG, EEM_VALID_CYL_DEACT,
@@ -8525,6 +8545,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave29_real_car_corpus_vehicle_settings_rx_interlocks_and_tx_wire_parity() {
         use mzd_protocol::{
             AckStatus, HalCommand, HalEvent, IgnitionState, VehicleGear, VehicleSettingKey,
@@ -9043,6 +9064,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave30_dcdc_0153_real_car_corpus_replay_and_sparse_truncation() {
         use mzd_protocol::{
             HalEvent, DCDC_FLAG_CTL_START, DCDC_FLAG_DIR_CNNCT_RLY, EEM_VALID_DCDC,
@@ -9199,6 +9221,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn real_car_corpus_golden_replay_keyless_body_and_safety_decoders() {
         use mzd_protocol::{HalEvent, GUEST_CAP_EXTENDED_TELEMETRY};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -9652,6 +9675,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn tier2_0123_capabilities_0134_0101_0114_0102_0116_0169_decoders_and_0119_bleed_isolation() {
         use mzd_protocol::{HalEvent, DYNAMICS_INVALID_I16, GUEST_CAP_EXTENDED_TELEMETRY};
         use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
@@ -10015,6 +10039,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn hud_status_tsr_and_vehicle_warnings_decoders_and_engine_e2e() {
         use mzd_protocol::{
             HalEvent, GUEST_CAP_EXTENDED_TELEMETRY, HUD_OWNER_NONE, HUD_TYPE_MONO_COMBINER,
@@ -10248,6 +10273,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn ignition_5sec_0167_washer_equip_0143_and_sna_rejection_decoders() {
         // 1. 0x0167 (`MSG_IGNITION_STATUS_5SEC`): slot 0 (`mask & 0x01`) decodes 0/2/4/5/6 only;
         //    slots 1 (`0x02`, 10 s) and 2 (`0x04`, 6 s), truncated frames, and SNA/invalid values

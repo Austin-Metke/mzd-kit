@@ -244,6 +244,7 @@ fn validate_relative_artifact_path(
 }
 
 /// Parse and strictly validate a `cmu-boot.toml` document.
+#[allow(clippy::too_many_lines)]
 pub fn parse_manifest(text: &str) -> Result<LiveUsbManifest, ManifestError> {
     if text.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(ManifestError(format!(

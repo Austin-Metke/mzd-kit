@@ -704,6 +704,7 @@ fn run_upfront_install_preflight<O: PathAOps>(
 
 /// Execute first-time Path A `mmcblk0p1` shrink + `mmcblk0p3` creation + OS Slot A install +
 /// standalone `mzd-boot` 3-step flash, OR automatically resume from `MZD_RECOVERY/journal.toml`!
+#[allow(clippy::too_many_lines)]
 pub fn execute_path_a_install_or_resume<O: PathAOps>(
     ops: &mut O,
     opts: &PathAInstallOptions,
@@ -1883,6 +1884,7 @@ pub fn execute_single_slot_update(
 /// tree verification (`72%..80%`), incremental boot-file staging (`80%..91%`), durable flush &
 /// atomic swap (`91%..94%`), optional Stage 1 update (`94%..97%`), `MZB1 v2` finalize (`97%`),
 /// and `100%` (`Done`).
+#[allow(clippy::too_many_lines)]
 pub fn execute_single_slot_update_with_progress<F>(
     opts: &SingleSlotUpdateOptions,
     mut on_progress: F,
@@ -2118,6 +2120,7 @@ pub struct PathAUninstallOptions {
 /// 5. `mkfs.relfs` full `p1` + extract `.tar` + `fsck.relfs` + 100% readback SHA-256 verify
 /// 6. Scrub `mmcblk0boot1` to factory fill (`PARTITION_ACCESS=0`)
 /// 7. Remove `MZD_RECOVERY/` ONLY after every step passes!
+#[allow(clippy::too_many_lines)]
 pub fn execute_path_a_uninstall_or_resume<O: PathAOps>(
     ops: &mut O,
     opts: &PathAUninstallOptions,
@@ -2950,6 +2953,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn full_path_a_lifecycle_shrink_ab_swap_three_step_overwrite_power_cut_resume_and_0byte_uninstall()
      {
         let root = std::env::temp_dir().join(format!("mzd-path-a-e2e-{}", std::process::id()));
@@ -3585,6 +3589,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn single_slot_atomic_update_crash_recovery_and_v1_to_v2_upgrade() {
         use mzd_boot_layout::mzb1::{
             MZB1_MAGIC, MZB1_OFFSET_A, MZB1_OFFSET_B, MZB1_SIZE, crc32_ieee,
@@ -4065,6 +4070,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn path_a_tar_rootfs_install_and_swap_preserves_symlinks_and_verifies_sha256() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -4325,6 +4331,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn two_stage_four_partition_install_ab_swap_bootloader_update_resume_and_0byte_uninstall() {
         use mzd_boot_layout::mzd1::build_synthetic_mzd1_image;
 

@@ -785,6 +785,7 @@ impl AtomicCommitBuilder {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn discover_plane_props(fd: RawFd, plane_id: u32) -> Option<(u64, PlanePropIds)> {
     let mut obj = DrmModeObjGetProperties {
         obj_id: plane_id,
@@ -1394,6 +1395,7 @@ impl DrmEglDisplay {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn init_egl_context(
         libs: &PlatformLibs,
         gbm_device: *mut GbmDevice,
@@ -1917,6 +1919,7 @@ impl DrmEglDisplay {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn begin_flip(&mut self) -> Result<FlipSubmission, DisplayError> {
         if !self.master_held {
             return Err(DisplayError::MasterDropped);

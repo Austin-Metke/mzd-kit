@@ -288,6 +288,7 @@ impl Sha256 {
 /// ARMv7 Cortex-A9 achieves multi-fold higher throughput during cold-boot verification.
 /// `#[inline(never)]` keeps one hot copy resident in Cortex-A9's 32 KiB L1 I-cache.
 #[inline(never)]
+#[allow(clippy::too_many_lines)]
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [
         u32::from_be_bytes([block[0], block[1], block[2], block[3]]),

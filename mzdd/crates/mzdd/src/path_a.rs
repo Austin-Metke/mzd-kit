@@ -1292,6 +1292,7 @@ pub(crate) fn write_path_a_next_action_atomic(
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_lines)]
 fn write_next_action_on_data_partition(data_dev: &str, valid: &str) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::unix::fs::FileTypeExt;

@@ -373,6 +373,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn mzb1_boot1_io_initial_writes_both_then_alternates_and_preserves_siblings() {
         let img = TempBoot1::new("alt");
         // Seed sentinel bytes in sibling sectors 0 (GLC1), 2..3 (MZF1 A), 4 (GLC1 B), 6..7 (MZF1 B)

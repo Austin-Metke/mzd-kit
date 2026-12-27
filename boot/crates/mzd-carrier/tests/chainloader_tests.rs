@@ -508,6 +508,7 @@ fn verifier_rejects_missing_file_symlink_and_directory() {
 // ── 4. Anti-Bootloop State Machine & Ordering Guarantees ─────────────────────
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn anti_bootloop_decrements_before_quiesce_and_kexec_and_exhausts_safely() {
     let fix = Fixture::create(
         "bootloop",
@@ -945,6 +946,7 @@ fn dry_run_has_zero_side_effects_on_disk() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn end_to_end_cli_pack_verify_dry_run_settle_and_tamper_detection() {
     let bin = env!("CARGO_BIN_EXE_mzd-carrier");
     let artifacts = TempDir::new("cli-artifacts");
@@ -2275,6 +2277,7 @@ fn pack_auto_kexec_mode_detects_jump_case_insensitively() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn storage_quiesce_locks_cmuboot_strictly_and_tolerates_stock_data_persist_ebusy() {
     use mzd_carrier::platform::{
         MountState, QuiesceOps, QuiesceRollbackState, find_containing_mount, plan_quiesce_targets,
@@ -2467,6 +2470,7 @@ fn sha256_unrolled_matches_fips_180_4_million_a_and_arbitrary_chunks() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn staged_execute_boot_verifies_and_stages_external_initramfs_in_glk2() {
     use mzd_boot_kexec::fdt::{read_chosen_bootargs, read_chosen_u32};
     use mzd_carrier::{
@@ -2913,6 +2917,7 @@ fn linux_kexec_load_module_pins_cpu0_offlines_secondary_and_rolls_back_on_error(
 
 #[cfg(unix)]
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn pu_client_quiesce_guard_stops_galcore_and_vpu_clients_and_resumes_on_drop() {
     use mzd_carrier::platform::{
         ProcessQuiesceOps, PuClientQuiesceGuard, discover_pu_client_pids,
@@ -3265,6 +3270,7 @@ fn dtb_chosen_property_walker_handles_valid_missing_wrong_node_and_malformed_fdt
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn glk2_cached_staging_end_to_end_inplace_and_legacy_v1_fallback() {
     use mzd_carrier::{
         Fnv1a32Words, GLK2_MAGIC, GLKX_FLAG_INPLACE_BOOT, compute_glk2_header_check,
@@ -3510,6 +3516,7 @@ fn glk2_cached_staging_rollback_clears_header_unpins_payload_and_scrubs_vault() 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn vault_glv1_roundtrip_crc_tamper_overflow_and_path_traversal() {
     use mzd_carrier::{
         MAX_VAULT_HANDOFF_BYTES, VaultBundle, VaultEntry, VaultEntryKind, VaultHandoffError,
@@ -3652,6 +3659,7 @@ fn vault_glv1_roundtrip_crc_tamper_overflow_and_path_traversal() {
 
 #[cfg(unix)]
 #[test]
+#[allow(clippy::too_many_lines)]
 fn vault_collect_from_gl_data_glp1_with_bak_fallback_and_cli_pack_unpack_scrub_e2e() {
     use mzd_carrier::{MAX_VAULT_HANDOFF_BYTES, crc32_ieee, write_vault_handoff_mem};
     use std::os::unix::fs::PermissionsExt;
@@ -3974,6 +3982,7 @@ fn vault_collect_selects_highest_last_seen_bt_mac_and_honors_last_paired_file() 
 
 #[cfg(unix)]
 #[test]
+#[allow(clippy::too_many_lines)]
 fn p0_2_vault_pack_refuses_empty_and_populated_clobber_with_zero_wear_skip() {
     use mzd_carrier::{
         VaultBundle, VaultEntry, VaultEntryKind, VaultHandoffError, VaultPackWriteOutcome,
@@ -4166,6 +4175,7 @@ fn p0_2_vault_pack_refuses_empty_and_populated_clobber_with_zero_wear_skip() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn p1_2_staged_mode_allows_omitted_initramfs_while_embedded_and_partial_fail_closed() {
     let work = TempDir::new("staged-no-initramfs");
     let src = work.path().join("src");
@@ -4307,6 +4317,7 @@ fn p1_2_staged_mode_allows_omitted_initramfs_while_embedded_and_partial_fail_clo
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn bt_mgmt_bdaddr_parsing_wire_order_and_framing() {
     use mzd_carrier::bt_mgmt::{
         BdAddr, BtMgmtError, MGMT_EV_CMD_COMPLETE, MGMT_OP_SET_PUBLIC_ADDRESS, decode_mgmt_frame,
@@ -4395,6 +4406,7 @@ fn bt_mgmt_bdaddr_parsing_wire_order_and_framing() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn bt_mgmt_unconfigured_auto_off_settings_and_timeout_state_machine() {
     use mzd_carrier::bt_mgmt::{
         BdAddr, BtMgmtError, ControllerProbe, ControllerSettingsUpdate, MGMT_EV_INDEX_ADDED,
@@ -4732,6 +4744,7 @@ fn linux_platform_stage_vault_and_clear_scrubs_backing_mem_cleanly() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn ibc_emu_glk2_flags_validation_and_module_capability_gate() {
     use mzd_carrier::{
         BootOutcome, FallthroughReason, GLK2_MAGIC, GLKX_FLAG_IBC_COLD_GPIO, GLKX_FLAG_IBC_EMU,
@@ -4897,6 +4910,7 @@ fn ibc_emu_glk2_flags_validation_and_module_capability_gate() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn kexec_stock_arm_shim_atags_segments_toob_extract_and_transport() {
     use mzd_carrier::{
         ARM_SHIM_BYTES, ATAG_CMDLINE, ATAG_CORE, ATAG_INITRD2, ATAG_MEM, ATAG_NONE, ATAG_RAMDISK,
@@ -5337,6 +5351,7 @@ fn phase2b_kexec_stock_emmc_user_area_switch_and_missing_dev_fallback() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn phase2b_clean_room_flash_helper_initrd_uninstall_update_and_cli_e2e() {
     use mzd_carrier::{
         FlashHelperAction, FlashHelperBuildInputs, KexecStockError, Sha256,
@@ -6003,6 +6018,7 @@ fn p0_1_carrier_and_kexec_both_parse_mzd_pack_id_and_rootfs_tar_sha256() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn glkx_flag_stock_pid1_sp1h_layout_flags_and_via_kexec_module_handoff() {
     use mzd_carrier::{
         ATAG_CORE, DEFAULT_STOCK_ATAG_REVISION, DEFAULT_STOCK_MACH_TYPE,
@@ -6216,6 +6232,7 @@ fn glkx_flag_stock_pid1_sp1h_layout_flags_and_via_kexec_module_handoff() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn stage2_carrier_cli_contract_accepted_by_real_mzd_carrier_binary() {
     use option_a2_ffx00::stage2_menu::{
         StockCmdlineSource, build_stage2_boot_installed_args, build_stage2_boot_stock_args,
@@ -6399,6 +6416,7 @@ fn stage2_carrier_cli_contract_accepted_by_real_mzd_carrier_binary() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn kexec_stock_stage2_overlay_builds_direct_entry_and_rejects_invalid_inputs() {
     use mzd_carrier::flash_helper::{
         Stage2OverlayAction, Stage2OverlayBuildInputs, build_stage2_overlay_initrd,

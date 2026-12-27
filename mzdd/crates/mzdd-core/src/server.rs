@@ -774,6 +774,7 @@ impl MzdRuntimeServer {
     /// Poll all client sockets, invoking `on_yield_drm` synchronously when a command yields
     /// DRM failover (`drm_failover_changed == Some(false)`) STRICTLY BEFORE clearing
     /// `STATE_FLAG_DRM_FAILOVER` in `state.shm` or sending `Ack::Ok`.
+    #[allow(clippy::too_many_lines)]
     fn drain_and_reap_clients(
         &mut self,
         start_idx: usize,
@@ -1063,6 +1064,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn end_to_end_binary_state_shm_input_sock_and_hal_sock_roundtrip() {
         let dir = unique_tmp_dir("e2e");
         let guest_dir = dir.join("guest");
@@ -1862,6 +1864,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave28_extended_telemetry_capability_gating_shields_wave27_clients_and_replays_opt_in() {
         use crate::bus::{EcoBusDelta, MaintBusDelta};
         use mzd_protocol::{

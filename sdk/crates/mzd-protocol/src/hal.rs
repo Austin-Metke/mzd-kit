@@ -1088,6 +1088,7 @@ pub struct GuestStorageInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct HalHello {
     pub board_id: String,
     pub display: [u16; 2],
@@ -2182,6 +2183,7 @@ impl EnergyEconomyEvent {
 
     /// Merge all fields covered by `delta.valid_mask` into `self` without wiping unrelated
     /// already-populated fields.
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn merge_from(&mut self, delta: &Self) {
         let m = delta.valid_mask;
         if m == 0 {
@@ -6018,6 +6020,7 @@ fn decode_ack(hdr: MzdHalHdr, payload: &[u8]) -> Result<HalAck, ProtocolError> {
     })
 }
 
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn encode_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
     match ev {
         HalEvent::Reverse { engaged, source } => {
@@ -6396,6 +6399,7 @@ fn encode_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn decode_event(op: HalOpcode, payload: &[u8]) -> Result<HalEvent, ProtocolError> {
     match op {
         HalOpcode::EvtReverse => {
@@ -6733,6 +6737,7 @@ fn decode_event(op: HalOpcode, payload: &[u8]) -> Result<HalEvent, ProtocolError
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn encode_command(id: u32, want_ack: bool, cmd: &HalCommand) -> Result<Vec<u8>, ProtocolError> {
     let flags = HalFlags::CMD | if want_ack { HalFlags::WANT_ACK } else { 0 };
     match cmd {
@@ -6967,6 +6972,7 @@ fn encode_command(id: u32, want_ack: bool, cmd: &HalCommand) -> Result<Vec<u8>, 
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn encode_sim_inject(sim: &SimInject) -> Result<Vec<u8>, ProtocolError> {
     let mut p = Vec::with_capacity(32);
     match sim {
@@ -7127,6 +7133,7 @@ fn encode_sim_inject(sim: &SimInject) -> Result<Vec<u8>, ProtocolError> {
     Ok(p)
 }
 
+#[allow(clippy::too_many_lines)]
 fn decode_sim_inject(payload: &[u8]) -> Result<SimInject, ProtocolError> {
     if payload.len() < 4 {
         return Err(ProtocolError::Truncated);
@@ -7318,6 +7325,7 @@ fn extract_bt_address(tlvs: &[u8]) -> Result<String, ProtocolError> {
     Err(ProtocolError::InvalidField("bt_address"))
 }
 
+#[allow(clippy::too_many_lines)]
 fn decode_command(op: HalOpcode, payload: &[u8]) -> Result<HalCommand, ProtocolError> {
     match op {
         HalOpcode::CmdSetVolume => {
@@ -8237,6 +8245,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn roundtrip_all_events_and_commands_and_acks() {
         let mut eq = BTreeMap::new();
         eq.insert(AudioEqParam::Bass, -2);
@@ -9147,6 +9156,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn canonical_eq_bounds_radio_grids_and_brightness_step_helpers() {
         assert_eq!(AudioEqParam::Bass.bounds(), (-6, 6));
         assert_eq!(AudioEqParam::Treble.bounds(), (-6, 6));
@@ -9374,6 +9384,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave28_energy_economy_maintenance_frames_and_guest_cap_roundtrip() {
         assert_eq!(GUEST_CAP_EXTENDED_TELEMETRY, 1 << 2);
 
@@ -9576,6 +9587,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn keyless_body_and_safety_extended_events_roundtrip_helpers_and_merge() {
         // 1. KeylessDriverEvent (0x0019, 20 B)
         let mut kd = KeylessDriverEvent::default();
@@ -9807,6 +9819,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn wave30_energy_economy_dcdc_wire_helpers_and_sim_inject() {
         let empty = EnergyEconomyEvent::default();
         assert!(empty.is_empty());
@@ -9980,6 +9993,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn energy_economy_ergonomic_helpers_cover_units_mpg_bars_and_regen_precedence() {
         let empty = EnergyEconomyEvent::default();
         assert_eq!(empty.fuel_unit(None), FuelEconomyUnit::LPer100Km);
@@ -10150,6 +10164,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn maintenance_action_typed_constructors_and_period_encoder_all_validate() {
         // Exhaustive day-to-period checks across negative, 0..=30, 31..=1080, overflow & None.
         assert_eq!(
@@ -10664,6 +10679,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn vehicle_capabilities_merge_isolation_roundtrip_and_truncation() {
         let mut caps = VehicleCapabilitiesEvent::default();
         assert!(caps.is_empty());
@@ -10788,6 +10804,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn parking_sensors_merge_roundtrip_and_truncation() {
         let mut ps = ParkingSensorsEvent::default();
         assert!(ps.is_empty());
@@ -10855,6 +10872,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn vehicle_dynamics_factory_calibration_exactness_and_source_group_clear() {
         // Verify integer brake calibration agrees 100% with IEEE-754 f64::round() across all 0..=762!
         for raw in 0u16..=762 {
@@ -10989,6 +11007,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn hud_status_merge_fail_closed_roundtrip_and_truncation() {
         let mut h = HudStatusEvent::default();
         assert!(h.is_empty());
@@ -11082,6 +11101,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn vehicle_warnings_disjoint_merge_clear_roundtrip_and_truncation() {
         let mut w = VehicleWarningsEvent::default();
         assert!(w.is_empty());

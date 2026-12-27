@@ -380,6 +380,7 @@ fn skip_block_comment(bytes: &[u8], mut pos: usize) -> usize {
 
 /// Advance past a Rust string literal (`"..."` or `r#*"..."#*`), char literal, or comment.
 /// Returns `Some(next_pos)` if `bytes[pos]` started one of these, otherwise `None`.
+#[allow(clippy::cognitive_complexity)]
 fn skip_literal_or_comment(bytes: &[u8], pos: usize) -> Option<usize> {
     if pos >= bytes.len() {
         return None;
@@ -577,6 +578,7 @@ fn is_pub_root(s: &str) -> bool {
 
 type DeferredImpl = (String, Vec<PubConst>, Vec<PubFn>, Vec<String>);
 
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn parse_module_api(src: &str) -> ModuleApi {
     let mut api = ModuleApi::default();
     let mut item_index: BTreeMap<String, usize> = BTreeMap::new();

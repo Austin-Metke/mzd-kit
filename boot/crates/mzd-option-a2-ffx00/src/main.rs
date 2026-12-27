@@ -1137,6 +1137,7 @@ impl PathAOps for StockPathAOps {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn cmd_path_a_uninstall(args: &[String]) -> i32 {
     let mut target: Option<PathBuf> = None;
     let mut mbr_dev = PathBuf::from("/dev/mmcblk0");

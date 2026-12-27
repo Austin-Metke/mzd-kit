@@ -779,6 +779,7 @@ fn classify_commander_input(ev: &MzdInputEvent) -> Option<FirstCommanderKind> {
 
 #[must_use = "EngineStepOutput carries bus_tx, hal_events, and lifecycle requests that must be dispatched"]
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct EngineStepOutput {
     /// True whenever runtime capabilities (`verified_bcm_mask`, `vehicle_settings`, `hud_support`,
     /// `hud_live_tx`) changed and `MzdRuntimeServer` must broadcast a fresh `HalFrame::Hello` to
@@ -815,6 +816,7 @@ pub struct EngineStepOutput {
 
 /// Configuration for [`MzdCoreEngine`].
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct EngineConfig {
     pub board_id: String,
     pub bt_adapter_name: String,
@@ -885,6 +887,7 @@ impl Default for EngineConfig {
 }
 
 /// Complete deterministic Layer-1 engine shared 1:1 between `mzdd` and `mzdd-sim`.
+#[allow(clippy::struct_excessive_bools)]
 pub struct MzdCoreEngine {
     cfg: EngineConfig,
     pub dual_rev: Arc<DualSourceReverse>,
@@ -1025,6 +1028,7 @@ pub struct MzdCoreEngine {
 }
 
 impl MzdCoreEngine {
+    #[allow(clippy::too_many_lines)]
     pub fn new(cfg: EngineConfig, dual_rev: Arc<DualSourceReverse>) -> Self {
         let stealth_boot = cfg.power.prewake_enabled && !cfg.power.init_acc_on;
         let init_rev = dual_rev.is_effective_reverse();
@@ -1553,6 +1557,7 @@ impl MzdCoreEngine {
     /// values, simulator overrides (0 ms instant), ignition-settle + trim allowable state,
     /// `1,000 ms` Set/Reset debounce timers, and `CAM_OVERTEMP` corroboration (`LDW==3`, `HBC==3`,
     /// or `SCBS_OnOff==1 && ICA_Types in {4, 5}`).
+    #[allow(clippy::too_many_lines)]
     fn recompute_safety_adas_gated(&mut self, now_ms: u64) {
         let mut faults = self.safety_adas.adas_fault_flags;
         if (self.safety_adas.valid_mask & SAFETY_VALID_SCBS) != 0 {
@@ -3077,6 +3082,7 @@ impl MzdCoreEngine {
         out
     }
 
+    #[allow(clippy::too_many_lines)]
     fn evaluate_drm_failover(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
         let rev = self.dual_rev.is_effective_reverse();
         if !rev {
@@ -3236,6 +3242,7 @@ impl MzdCoreEngine {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn process_input(
         &mut self,
         mut ev: MzdInputEvent,
@@ -3441,6 +3448,7 @@ impl MzdCoreEngine {
     }
 
     /// Process normalized hardware bus events emitted by a board HAL adapter.
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn on_bus_events(&mut self, events: &[HwBusEvent], now_ms: u64) -> EngineStepOutput {
         let was_alive = self.is_vip_alive(now_ms);
         self.bus_last_rx_ms = Some(now_ms);
@@ -4647,6 +4655,7 @@ impl MzdCoreEngine {
             .then(|| self.tuner.to_hal_event())
     }
 
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn tick(&mut self, now_ms: u64) -> EngineStepOutput {
         let mut out = EngineStepOutput::default();
 
@@ -4911,6 +4920,7 @@ impl MzdCoreEngine {
 
     /// Apply an authoritative update from the host BlueZ 5 D-Bus worker and emit `HalEvent::Bluetooth`
     /// / `HalEvent::BtSspRequest` / `HalEvent::BtSspCleared` whenever observable state changes.
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn on_bt_backend_update(
         &mut self,
         update: BtBackendUpdate,
@@ -5109,6 +5119,7 @@ impl MzdCoreEngine {
         self.handle_command_from_peer(cmd, None, 0, now_ms)
     }
 
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     pub fn handle_command_from_peer(
         &mut self,
         cmd: HalCommand,
@@ -6070,6 +6081,7 @@ impl MzdCoreEngine {
         (ack, out)
     }
 
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn apply_sim_inject(&mut self, inj: SimInject, now_ms: u64, out: &mut EngineStepOutput) {
         match inj {
             SimInject::Reverse { engaged, source } => {
@@ -7528,6 +7540,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn bluetooth_commands_emit_hw_ops_and_backend_updates_drive_authoritative_state() {
         // Default adapter name is "Mazda Connect" (never "Mazda mzd-kit").
         let rev = Arc::new(DualSourceReverse::new());
@@ -8069,6 +8082,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn door_open_prewake_gpio106_wake_reverse_override_swc_and_cam_gating() {
         // 1. Door-open Pre-Wake boot (prewake_enabled=true, init_acc_on=false):
         //    starts stealth-dark, muted, 6 V camera rail OFF, LVDS PWM = 0.
@@ -8477,6 +8491,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn cmd_set_backlight_scale_zero_flash_cold_reveal_reverse_bypass_and_disconnect_reset() {
         let rev = Arc::new(DualSourceReverse::new());
         let mut eng = MzdCoreEngine::new(EngineConfig::default(), rev);
@@ -8638,6 +8653,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave22_boot003_door_open_prewake_acc_on_waits_for_bose_amp_wake_and_routes_cleanly() {
         // Exact real-car Wave 22 `boot-003` replay (`acc=false, prewake=true, bose=true`):
         // - t=737ms: MSG_VBS_READY + t=739ms: LastMode(active=0x23 prev=0x03 current=0x00) -> 0 bus_tx
@@ -9211,6 +9227,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn post_acc_settle_suppresses_pre_route_bose_sync_and_quiesce_placeholder_hud_flashes() {
         let vol_frame = |vol| {
             HwBusEvent::AmpStatus2(crate::bus::AmpStatus2Snapshot {
@@ -9430,6 +9447,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave24a_prewake_acc_on_defers_transient_019c_eq_polls_0244_and_gates_0243_in_stealth() {
         use mzd_protocol::AudioEqParam;
         let mut eng = MzdCoreEngine::new(
@@ -9816,6 +9834,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave25b_w25_boot002_prewake_dropped_01b4_bounded_retry_019d_confirm_and_zero_hud_flash() {
         use crate::bus::{
             SoundSelectStatusSnapshot, TauStatusSnapshot, TAU_CONNECT_CONNECTED,
@@ -10169,6 +10188,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave27_hud_auto_detect_prefs_persistence_tx_and_safety_auto_clears() {
         use mzd_protocol::HudGuidanceSource;
 
@@ -10417,6 +10437,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave28_maintenance_action_safety_interlocks_and_flight_logging() {
         use mzd_protocol::{
             MaintenanceAction, MAINT_ACTION_POLL_ENGINE_CONF, MAINT_ACTION_RESET_AVG_FUEL,
@@ -10900,6 +10921,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn keyless_body_safety_change_only_dedup_rear_fog_coalescing_and_opt_in_replay() {
         use mzd_protocol::{
             ADAS_FAULT_CAM_OVERTEMP, BODY_VALID_DOORS, BODY_VALID_LIGHTS_WIPERS,
@@ -11289,6 +11311,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn scbs_010c_chatter_suppressed_while_stock_vwm_corroborated_cam_overtemp_emits() {
         let mut eng = MzdCoreEngine::new(
             EngineConfig {
@@ -11498,6 +11521,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn vehicle_clock_rate_discipline_discontinuity_bypass_and_latched_replay() {
         let mut eng = MzdCoreEngine::new(
             EngineConfig {
@@ -11819,6 +11843,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn tier2_capabilities_parking_and_dynamics_cadence_replay_and_sim_inject() {
         use mzd_protocol::{
             DYNAMICS_INVALID_I16, DYNAMICS_VALID_BRAKE_PRESSURE, DYNAMICS_VALID_LAT_ACCEL,
@@ -12172,6 +12197,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn hud_status_and_vehicle_warnings_engine_lifecycle_owner_replay_and_sim_inject() {
         use mzd_protocol::{
             HudGuidanceSource, HUD_OWNER_NONE, HUD_TYPE_COLOR_COMBINER, HUD_TYPE_MONO_COMBINER,
@@ -12634,6 +12660,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn warning_allowable_gating_boot_koeo_5s_fallback_shutdown_trim_and_sim_isolation() {
         use mzd_protocol::{
             DOOR_AJAR_DRIVER, EXT_LAMP_HIGH_BEAM, OCCUPANT_BUCKLE_DRIVER, SAFETY_VALID_RCM,
@@ -13232,6 +13259,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn warning_allowable_recovers_from_brief_gpio106_acc_sag_prewake_and_gates_all_0120_tpms_fields(
     ) {
         // 1. Brief GPIO106 crank sag / ACC dip (< 1 s) with ZERO subsequent 0x0118 frame:
@@ -13533,6 +13561,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn flight_recorder_captures_edge_only_power_warnings_caps_and_gnss_entries() {
         let mut eng =
             MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));

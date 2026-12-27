@@ -585,6 +585,7 @@ pub fn prepare_cached_stage_payload(
 ///      inside the 64 MiB `GLK2` DDR3 staging window.
 ///   3. Computes the exact 4x-unrolled word-wise FNV-1a over the complete buffer so
 ///      `oc_kexec_jump.ko` copies and verifies `zImage || patched_dtb || gap || initrd` in one shot.
+#[allow(clippy::too_many_lines)]
 pub fn prepare_cached_stage_payload_with_initramfs(
     mut kernel_bytes: Vec<u8>,
     dtb_bytes: &[u8],
@@ -859,6 +860,7 @@ fn extract_validated_atags_slice(atags_page: &[u8]) -> Result<&[u8], StageError>
 /// (`[ SP1H @ +0x00 | ATAGS @ +0x100 | Stock zImage @ +0x1000 | Stock+Stage2 initrd ]`) from a
 /// validated [`crate::kexec_stock::KexecStockPlan`] for direct Stock `3.0.35` -> Stock `3.0.35`
 /// PID-1 handoff via `oc_kexec_jump.ko`.
+#[allow(clippy::too_many_lines)]
 pub fn prepare_stock_pid1_stage_payload(
     plan: &crate::kexec_stock::KexecStockPlan,
 ) -> Result<(StagedPayloadPlan, PreparedCachedPayload), StageError> {

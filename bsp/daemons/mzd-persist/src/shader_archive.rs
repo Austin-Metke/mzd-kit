@@ -308,6 +308,7 @@ pub fn encode_shader_cache_dir(
 
 /// Validate and unpack a `GLM1` shader cache archive into `shader_dir`, rejecting symlinks,
 /// duplicate/colliding paths, and path traversal before writing any file.
+#[allow(clippy::too_many_lines)]
 pub fn restore_shader_cache_archive(
     archive: &[u8],
     shader_dir: &Path,

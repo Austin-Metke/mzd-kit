@@ -535,6 +535,7 @@ fn cmd_skip_once(args: &[String]) -> i32 {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn cmd_pack(args: &[String]) -> i32 {
     let mut out_dir: Option<PathBuf> = None;
     let mut artifact_dir: Option<PathBuf> = None;
@@ -889,6 +890,7 @@ fn parse_on_off(flag: &str, raw: &str) -> Result<bool, String> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn cmd_bt_addr(args: &[String]) -> i32 {
     let mut index: u16 = 0;
     let mut timeout_ms: u64 = DEFAULT_BT_TIMEOUT_MS;
@@ -1074,6 +1076,7 @@ fn parse_u32_hex_or_dec(raw: &str, flag: &str) -> Result<u32, String> {
     }
 }
 
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn cmd_kexec_stock(args: &[String]) -> i32 {
     let mut ffx00_image: Option<PathBuf> = None;
     let mut zimage_path: Option<PathBuf> = None;

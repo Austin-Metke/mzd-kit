@@ -248,6 +248,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn slot_ring_depth2_elastic_fifo_absorbs_burst_caps_overflow_and_cleans_up() {
         let mk_present = |idx: u32, seq: u32, luma: u8| DmabufPresent {
             cmd: DMABUF_CMD_PRESENT,
@@ -666,6 +667,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn e2e_stream_connects_registers_presents_releases_and_restarts_cleanly() {
         let _guard = MOCK_EGL_LOCK.lock().unwrap();
         reset_mock_egl(false);

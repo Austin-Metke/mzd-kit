@@ -370,6 +370,7 @@ fn run_plan_or_revert(subcmd: &str, args: &[String]) -> Result<CmdResult, String
     Ok(CmdResult::ok(out))
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_preflight(args: &[String]) -> Result<CmdResult, String> {
     let mut mtd0 = PathBuf::from("/dev/mtd0");
     let mut mtd2 = PathBuf::from("/dev/mtd2");
@@ -498,6 +499,7 @@ fn run_preflight(args: &[String]) -> Result<CmdResult, String> {
     Ok(CmdResult::ok(out))
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_live_usb_boot(args: &[String]) -> Result<CmdResult, String> {
     let mut opts = LiveUsbOptions::default();
     let mut json = false;
@@ -636,6 +638,7 @@ fn run_live_usb_boot(args: &[String]) -> Result<CmdResult, String> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn format_bundle_report(report: &VerifiedBundleReport, json: bool) -> String {
     if json {
         let kexec_module_json = match (
@@ -999,6 +1002,7 @@ fn persist_default_os_to_mzb1(
     Ok(())
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct MenuCliArgs {
     check_trigger: bool,
     probe_ms: u64,
@@ -1044,6 +1048,7 @@ struct MenuCliArgs {
     show_help: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_menu_args(args: &[String]) -> Result<MenuCliArgs, String> {
     let mut parsed = MenuCliArgs {
         check_trigger: false,
@@ -1330,6 +1335,7 @@ fn parse_menu_args(args: &[String]) -> Result<MenuCliArgs, String> {
     Ok(parsed)
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_menu(args: &[String]) -> Result<CmdResult, String> {
     let MenuCliArgs {
         check_trigger,
@@ -1860,6 +1866,7 @@ fn execute_standalone_menu_action(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_usb_prompt(args: &[String]) -> Result<CmdResult, String> {
     let mut bundle_dir: Option<PathBuf> = None;
     let mut stdin_keys = false;
@@ -2140,6 +2147,7 @@ fn format_mzb1_output(status: &str, arb: &Mzb1Arbitration, json: bool) -> String
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_mzb1(args: &[String]) -> Result<CmdResult, String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         print_usage();
@@ -2571,6 +2579,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn cli_verify_bundle_valid_optional_initramfs_and_fail_closed_tamper() {
         let dir = mktemp("verify-bundle");
         fs::create_dir_all(dir.join("boot")).unwrap();
@@ -3020,6 +3029,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn cli_verify_bundle_rejects_retired_mzd_boot_initramfs_and_checks_menu_guards() {
         let dir = mktemp("retired-mb-ir");
         fs::create_dir_all(dir.join("boot")).unwrap();
@@ -3183,6 +3193,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn cli_mzb1_read_settle_set_next_action_set_default_and_fail_closed() {
         use mzd_boot_layout::mzb1::Mzb1ControlBlock;
         use mzd_boot_layout::mzb1_io::write_mzb1_atomic_to_boot1;

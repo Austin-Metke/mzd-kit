@@ -200,6 +200,7 @@ enum SimDrmMode {
 }
 
 /// Pure API-level state implementing the normalized `/run/mzd/*` contract.
+#[allow(clippy::struct_excessive_bools)]
 struct ApiMockState {
     run_dir: PathBuf,
     region: VehicleRegion,
@@ -1594,6 +1595,7 @@ impl ApiMockState {
         out.input.push(ev);
     }
 
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn handle_command(
         &mut self,
         cmd: HalCommand,
@@ -2293,6 +2295,7 @@ impl ApiMockState {
         (ack, out)
     }
 
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn handle_sim_inject(&mut self, inj: SimInject, now_ms: u64, out: &mut StepEvents) -> HalAck {
         match inj {
             SimInject::Reverse { engaged, source } => {
@@ -2969,6 +2972,7 @@ impl CamShmDriverState {
     }
 }
 
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn run_sim_loop(
     mut st: ApiMockState,
     mut shm: StateShmWriter,
@@ -3449,6 +3453,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn wave29_sim_server_vehicle_settings_hud_and_interlocks() {
         let mut st = ApiMockState::new(PathBuf::from("/tmp/mzd-sim-w29-veh-settings"));
         let hello = st.build_hello();
@@ -3635,6 +3640,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave30_sim_server_energy_economy_defaults_inject_and_maint_ig_on_interlock() {
         use mzd_protocol::{
             DCDC_FLAG_CTL_START, DCDC_FLAG_DIR_CNNCT_RLY, EEM_VALID_DCDC, EEM_VALID_EQUIP_FLAGS,
@@ -4060,6 +4066,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn sim_server_keyless_body_safety_gating_merge_and_reset() {
         let dir = std::env::temp_dir().join(format!("mzd-vm-kbs-sim-test-{}", std::process::id()));
         let mut st = ApiMockState::new(dir);

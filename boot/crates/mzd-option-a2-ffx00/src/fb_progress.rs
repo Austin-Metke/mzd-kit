@@ -288,6 +288,7 @@ mod tests {
     use mzd_boot_menu::render::{COL_AMBER, COL_FG};
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn progress_frames_render_non_blank_and_convert_rgb565() {
         for (kind, name) in [
             (FbProgressKind::Installing, "MyOS"),

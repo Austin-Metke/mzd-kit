@@ -172,6 +172,7 @@ pub const fn pty_name(region: VehicleRegion, pty_code: u8) -> Option<&'static st
 /// Convert a single IEC 62106 Annex E Table E.1 (Basic RDS G0) byte to Unicode `char`.
 ///
 /// Stops/filters non-printable control bytes (`< 0x20` and `0x7F`).
+#[allow(clippy::too_many_lines)]
 pub const fn decode_rds_g0_byte(b: u8) -> Option<char> {
     match b {
         0x00..=0x1F | 0x7F => None,

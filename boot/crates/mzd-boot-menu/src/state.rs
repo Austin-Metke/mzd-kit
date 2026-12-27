@@ -874,6 +874,7 @@ impl MenuAction {
 
 /// Complete `mzd-boot` UI state.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct MenuState {
     pub version: String,
     /// Optional stable OS slug identifier (`p4:/mzd-boot/os/meta.toml` `id = "greenlight"`).
@@ -1344,6 +1345,7 @@ impl MenuState {
     }
 
     /// Apply one Commander/hotplug/timer event and return the resulting action (if any).
+    #[allow(clippy::too_many_lines)]
     pub fn handle_input(&mut self, input: MenuInput) -> MenuAction {
         // Progress screens lock ALL user inputs cleanly!
         if matches!(self.screen, Screen::Progress { .. }) {
@@ -1602,6 +1604,7 @@ impl MenuState {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn handle_ok(&mut self) -> MenuAction {
         match self.screen {
             Screen::Main { focus } => match focus {
@@ -2224,6 +2227,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn initial_screen_direct_confirm_exit_to_caller_and_fallbacks() {
         assert_eq!(InitialScreen::parse("menu"), Some(InitialScreen::Menu));
         assert_eq!(
@@ -2585,6 +2589,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn progress_starts_at_zero_complete_error_and_scratch_issue_transitions() {
         // Initial progress step MUST start at 0% "Preparing" (zero 22% -> 9% jump!)
         assert_eq!(FIRST_INSTALL_STEPS[0].pct, 0);
@@ -2861,6 +2866,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn same_os_upgrade_and_short_sha_transition_cover_all_four_scenarios() {
         // short_sha8 edge cases
         assert_eq!(short_sha8(None), None);

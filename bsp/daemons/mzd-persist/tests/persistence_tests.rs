@@ -682,6 +682,7 @@ fn p1_6_flush_carplay_pairings_skips_when_clean_and_failed_write_leaves_no_tmp()
 // ── 4. Zero-Brick Removable Storage Guard Tests (incl. P0-1, P0-2, P1-4, P2-3) ──
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn zero_brick_device_classifier_allows_removable_sd_usb_and_forbids_all_internal_flash() {
     // SAFE: Mazda Gen-1 USB SD card reader (usbh1 0424:4040 -> /dev/sda4, even if removable=0 on USB hub)
     assert_eq!(
@@ -1773,6 +1774,7 @@ fn in_memory_fallback_works_cleanly_for_bench_and_simulator() {
 // ── 7. End-to-End CLI Integration Tests ──────────────────────────────────────
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn cli_end_to_end_status_sync_restore_settings_ro_and_quiesce() {
     let bin = env!("CARGO_BIN_EXE_mzd-persist");
     let data = TempDir::new("cli-data");
@@ -1959,6 +1961,7 @@ fn cli_end_to_end_status_sync_restore_settings_ro_and_quiesce() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn issue27_display_settings_timezone_wpa2_psk_and_quiesce_resume() {
     use mzd_persist::{
         DEFAULT_TIMEZONE, IlluminationMode, generate_wpa2_passphrase, sanitize_timezone,
@@ -2132,6 +2135,7 @@ fn linux_storage_platform_reads_proc_mounts_syncs_and_falls_back_in_memory_witho
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn real_silicon_acc_off_usb_disconnect_emits_clear_quiesce_diagnostic_and_handles_already_ro() {
     // Case 1: Real Mazda Gen-1 ACC cut (T+130 ms USB hub collapse -> /sys/block/sda vanished
     // before VIP 0x0044 arrived at T+1032 ms). `/mnt/data` is still listed in /proc/mounts,

@@ -168,6 +168,7 @@ enum RampKind {
 
 /// Normalized Day/Night & smooth screen-off backlight controller.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct BacklightController {
     day_percent: u8,
     night_percent: u8,
@@ -889,6 +890,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn transient_scale_day_night_zero_floor_ease_out_cubic_and_safety_invariants() {
         // 1. Day 28% @ 380 ms (`5000 -> 1400`) with exact easeOutCubic midpoint (`t=0.5 -> 0.875`).
         let mut bl = BacklightController::new(false);
@@ -1001,6 +1003,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn boot_veil_night_to_day_illumination_flip_ramps_smoothly_without_pwm_spike() {
         // Exact Wave 24B boot-002 reproduction:
         // Boot in Night (trim -2 => base=50), BootVeil at scale=65% => 33 PWM.

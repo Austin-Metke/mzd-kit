@@ -218,6 +218,7 @@ fn has_shutdown(events: &[HalEvent], expected_reason: ShutdownReason) -> bool {
 // ============================================================================
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn bose_audio_sticky_latch_music_only_mute_prompt_min4_and_auto_unmute_over_mzd_api() {
     let mut b = FakeHwBench::new("bose-audio", true);
     let (ack, _) = b.send_cmd(
@@ -532,6 +533,7 @@ fn bose_audio_sticky_latch_music_only_mute_prompt_min4_and_auto_unmute_over_mzd_
 // ============================================================================
 
 #[test]
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn post_drive_power_hold_battery_cutoffs_hysteresis_stale_atod_and_driving_guard_over_mzd_api() {
     // A. P0 Driving Guard: CmdPowerHold(true) while ACC ON MUST NEVER shut down while driving!
     {
@@ -752,6 +754,7 @@ fn post_drive_power_hold_battery_cutoffs_hysteresis_stale_atod_and_driving_guard
 // ============================================================================
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_blanking_over_mzd_api()
 {
     let mut b = FakeHwBench::new("rev-policy", true);

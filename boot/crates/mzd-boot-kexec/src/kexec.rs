@@ -1428,6 +1428,7 @@ pub fn verify_os_bundle(boot_dir: &Path) -> Result<VerifiedBundleReport, KexecEr
 
 /// Cancellable variant of [`verify_os_bundle`] polling `cancel` between 64 KiB read chunks so
 /// async USB scanners abort cleanly within `< 5 ms` when the user selects a menu action mid-hash.
+#[allow(clippy::too_many_lines)]
 pub fn verify_os_bundle_cancellable(
     boot_dir: &Path,
     cancel: &AtomicBool,

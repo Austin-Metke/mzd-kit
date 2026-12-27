@@ -1705,6 +1705,7 @@ where
     )
 }
 
+#[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 fn extract_tar_to_dir_inner<B, F>(
     tar_path: &Path,
     dst_dir: &Path,
@@ -2548,6 +2549,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn incremental_writeback_pacer_covers_all_bytes_double_buffered_and_monotonic() {
         #[derive(Default)]
         struct MockWriteback {

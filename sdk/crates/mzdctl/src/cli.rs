@@ -109,6 +109,7 @@ COMMANDS:
 "
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn parse_args(args: &[String]) -> Result<ParsedCli, ParseError> {
     let mut run_dir: Option<PathBuf> = None;
     let mut timeout_ms: u64 = DEFAULT_TIMEOUT_MS;
@@ -1032,6 +1033,7 @@ fn parse_inject_time(args: &[&str]) -> Result<Vec<HalCommand>, ParseError> {
     Ok(vec![HalCommand::SimInject(SimInject::TimeObservation(obs))])
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_inject_gnss(args: &[&str]) -> Result<Vec<HalCommand>, ParseError> {
     if args.is_empty() {
         return Err(err(

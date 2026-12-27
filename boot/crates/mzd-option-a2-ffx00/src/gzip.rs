@@ -389,6 +389,7 @@ fn decode_huffman_block(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn inflate_member(
     src: &[u8],
     start_pos: usize,

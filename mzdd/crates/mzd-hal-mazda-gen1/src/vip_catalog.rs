@@ -3223,6 +3223,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn catalog_covers_all_core_vip_constants_and_explicit_observed_unknowns() {
         let core_ids = [
             vip::MSG_SYS_HELLO,

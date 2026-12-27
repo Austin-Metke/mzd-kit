@@ -342,9 +342,19 @@ fi
 pass "All ${SH_COUNT} shell script(s) pass syntax check"
 
 # ---------------------------------------------------------------------------
-# 7. Rust Workspace Format, Clippy, Unit Tests & Generated Docs Drift Check
+# 7. Rust Workspace Format, Clippy, Unit Tests, Structure Ratchet & Docs Drift
 # ---------------------------------------------------------------------------
-echo "[7/20] Rust workspace fmt, clippy, unit tests & docs drift check"
+echo "[7/20] Rust workspace fmt, clippy, unit tests, structure ratchet & docs drift check"
+if [[ -x "${ROOT_DIR}/scripts/check-structure.sh" ]]; then
+  if STRUCT_OUT="$("${ROOT_DIR}/scripts/check-structure.sh" 2>&1)"; then
+    pass "Structural LOC & Clippy suppression ratchet (${STRUCT_OUT})"
+  else
+    fail "Structural LOC & Clippy suppression ratchet failed:"
+    printf '%s\n' "${STRUCT_OUT}" | sed 's/^/    | /' >&2
+  fi
+else
+  fail "Missing executable structural ratchet checker: scripts/check-structure.sh"
+fi
 if [[ "${SKIP_CARGO}" -eq 1 ]]; then
   pass "Cargo checks skipped (--skip-cargo)"
 else

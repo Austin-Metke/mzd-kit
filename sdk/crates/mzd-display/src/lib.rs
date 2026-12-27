@@ -359,6 +359,7 @@ mod tests {
 
     #[cfg(feature = "gl")]
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn gl_display_renders_offscreen_fbo_into_display_shm_with_y_flip_and_master_handoff() {
         let _env_lock = ENV_LOCK.lock().unwrap();
         let dir = temp_dir("gl-sim");
@@ -719,6 +720,7 @@ mod tests {
 
     #[cfg(feature = "gl")]
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn gl_display_renders_glsl_transcendental_sin_shader_on_sim_shm() {
         use core::ffi::{c_char, c_float, c_int, c_uint, c_void};
 

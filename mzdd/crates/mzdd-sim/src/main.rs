@@ -292,6 +292,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn simulator_parity_audio_eq_brightness_escape_hatch_and_claim_drm() {
         let dir = tmp_sim_dir("parity");
         let guest_dir = dir.join("guest");

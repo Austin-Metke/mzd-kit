@@ -952,6 +952,7 @@ pub struct AmpStatus2Outcome {
 
 /// Unified Bose + non-Bose audio & EQ controller.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AudioController {
     bose_amp: bool,
     eq_live_tx_enabled: bool,
@@ -1952,6 +1953,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn siri_focus_switch_amp_status_suppresses_volume_hud_and_ent_mute_emits_user_mute() {
         let mut audio = AudioController::new(true, false);
         let media_snap = |vol, sw_mute| AmpStatus2Snapshot {
@@ -2050,6 +2052,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn wave18a_boot002_exact_bose_nav_and_siri_sequence_never_corrupts_media() {
         let mut audio = AudioController::new(true, false);
         audio.tau_gate.on_vbs_ready(877);
@@ -2566,6 +2569,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn wave25b_spaced_60ms_sequence_bounded_retries_and_mid_sequence_019d_confirm() {
         // 1. Mid-sequence 0x019D CMUMEDIA arrival (after SourceSelect @ t+60, before EventMute OFF @ t+120)
         //    confirms routing & cancels future retries while STILL completing EventMute OFF!
@@ -2709,6 +2713,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn wave24a_bose_vs_standard_speed_volume_alc_and_max_volume_63() {
         assert_eq!(AMP_MAX_VOLUME_BOSE, 63);
         assert_eq!(AMP_MAX_VOLUME_STANDARD, 63);

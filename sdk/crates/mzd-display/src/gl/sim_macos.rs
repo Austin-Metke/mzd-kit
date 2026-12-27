@@ -239,6 +239,7 @@ pub struct SimMacosGl {
 unsafe impl Send for SimMacosGl {}
 
 impl SimMacosGl {
+    #[allow(clippy::too_many_lines)]
     pub fn open(shm_path: &Path, config: GlConfig) -> Result<Self, DisplayError> {
         let shm_guest = DisplayShmGuest::open(shm_path)?;
         let libs = load_mac_gl_libs()?;
