@@ -132,7 +132,7 @@ impl MzdCoreEngine {
                 self.bt.devices = devices;
                 out.hal_events.push(self.bluetooth_event());
             }
-            _ => {}
+            _ => unreachable!("SimInject routed to mismatched sensors/bt sub-handler"),
         }
     }
 
@@ -192,16 +192,11 @@ impl MzdCoreEngine {
             SimInject::BodyLightingWipers(ev) => self.sim_inject_body_lighting(ev, now_ms, out),
             SimInject::SafetyAndAdas(ev) => self.sim_inject_safety_adas(ev, now_ms, out),
             SimInject::VehicleClock(ev) => self.sim_inject_vehicle_clock(ev, now_ms, out),
-            other => self.sim_inject_sensors_and_bt(other, now_ms, out),
+            _ => unreachable!("SimInject routed to mismatched telemetry/misc sub-handler"),
         }
     }
 
-    pub(super) fn apply_sim_inject(
-        &mut self,
-        inj: SimInject,
-        now_ms: u64,
-        out: &mut EngineStepOutput,
-    ) {
+    fn sim_inject_core_and_hw(&mut self, inj: SimInject, now_ms: u64, out: &mut EngineStepOutput) {
         match inj {
             SimInject::Reverse { engaged, source } => {
                 match source {
@@ -288,7 +283,7 @@ impl MzdCoreEngine {
                 out.hal_events.push(self.tuner.to_hal_event());
             }
             SimInject::AmpProfile { bose_amp } => {
-                self.sim_inject_amp_profile(bose_amp, now_ms, out)
+                self.sim_inject_amp_profile(bose_amp, now_ms, out);
             }
             SimInject::CameraSignal {
                 signal,
@@ -309,7 +304,46 @@ impl MzdCoreEngine {
                 });
                 self.sync_camera_power(now_ms, out);
             }
-            other => self.sim_inject_telemetry_and_misc(other, now_ms, out),
+            _ => unreachable!("SimInject routed to mismatched core/hw sub-handler"),
+        }
+    }
+
+    pub(super) fn apply_sim_inject(
+        &mut self,
+        inj: SimInject,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        // Exhaustive top-level routing over every `SimInject` variant (zero wildcards) so adding
+        // a new variant in `mzd-protocol` fails to compile until explicitly wired into a handler.
+        match inj {
+            SimInject::Reverse { .. }
+            | SimInject::Acc { .. }
+            | SimInject::DoorUnlockWake
+            | SimInject::BatteryMv { .. }
+            | SimInject::Vehicle { .. }
+            | SimInject::Illumination { .. }
+            | SimInject::Input(_)
+            | SimInject::Tuner { .. }
+            | SimInject::AmpProfile { .. }
+            | SimInject::CameraSignal { .. } => self.sim_inject_core_and_hw(inj, now_ms, out),
+            SimInject::TimeObservation(_)
+            | SimInject::UsbBundle(_)
+            | SimInject::Powertrain(_)
+            | SimInject::GnssFix(_)
+            | SimInject::EnergyEconomy(_)
+            | SimInject::Maintenance(_)
+            | SimInject::KeylessAndDriver(_)
+            | SimInject::BodyLightingWipers(_)
+            | SimInject::SafetyAndAdas(_)
+            | SimInject::VehicleClock(_) => self.sim_inject_telemetry_and_misc(inj, now_ms, out),
+            SimInject::VehicleCapabilities(_)
+            | SimInject::ParkingSensors(_)
+            | SimInject::VehicleDynamics(_)
+            | SimInject::HudStatus(_)
+            | SimInject::VehicleWarnings(_)
+            | SimInject::BtSsp { .. }
+            | SimInject::BtDevices(_) => self.sim_inject_sensors_and_bt(inj, now_ms, out),
         }
     }
 }

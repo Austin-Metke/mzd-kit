@@ -1497,3 +1497,85 @@ fn secondary_mzdctl_backlight_scale_survives_cli_disconnect_and_resets_on_primar
     assert_eq!(guest_disc.desired_pwm, Some(5_000));
     assert_eq!(eng.effective_lvds_pwm(), 5_000);
 }
+
+#[test]
+fn lifecycle_request_merge_into_enforces_strict_precedence_and_usb_tiebreak() {
+    let usb_try = LifecycleRequest::UsbUpdate(UsbUpdateRequest {
+        mode: UsbUpdateMode::Try,
+        bundle: sample_usb_bundle(),
+    });
+    let mut install_bundle = sample_usb_bundle();
+    install_bundle.version = "2.1.0".to_string();
+    let usb_install = LifecycleRequest::UsbUpdate(UsbUpdateRequest {
+        mode: UsbUpdateMode::Install,
+        bundle: install_bundle,
+    });
+
+    // 1. None preservation & initial install.
+    let mut dst: Option<LifecycleRequest> = None;
+    LifecycleRequest::merge_into(&mut dst, None);
+    assert_eq!(dst, None);
+    LifecycleRequest::merge_into(&mut dst, Some(usb_try.clone()));
+    assert_eq!(dst, Some(usb_try.clone()));
+    LifecycleRequest::merge_into(&mut dst, None);
+    assert_eq!(dst, Some(usb_try.clone()));
+
+    // 2. Strict total precedence: BootMenu > RebootStock > Uninstall > UsbUpdate in BOTH orders.
+    let ladder = [
+        usb_try.clone(),
+        LifecycleRequest::Uninstall,
+        LifecycleRequest::RebootStock,
+        LifecycleRequest::BootMenu,
+    ];
+    for (lo_idx, lo) in ladder.iter().enumerate() {
+        for hi in &ladder[(lo_idx + 1)..] {
+            let mut asc = Some(lo.clone());
+            LifecycleRequest::merge_into(&mut asc, Some(hi.clone()));
+            assert_eq!(asc, Some(hi.clone()), "higher {hi:?} must override {lo:?}");
+
+            let mut desc = Some(hi.clone());
+            LifecycleRequest::merge_into(&mut desc, Some(lo.clone()));
+            assert_eq!(
+                desc,
+                Some(hi.clone()),
+                "lower {lo:?} must not clobber {hi:?}"
+            );
+        }
+    }
+
+    // 3. Latest UsbUpdate wins ties; higher variants stay idempotent on equal-priority merge.
+    let mut tie = Some(usb_try.clone());
+    LifecycleRequest::merge_into(&mut tie, Some(usb_install.clone()));
+    assert_eq!(tie, Some(usb_install.clone()));
+
+    let mut step_a = EngineStepOutput {
+        lifecycle_request: Some(usb_try),
+        ..Default::default()
+    };
+    let step_b = EngineStepOutput {
+        lifecycle_request: Some(usb_install.clone()),
+        ..Default::default()
+    };
+    crate::server::merge_step(&mut step_a, step_b);
+    assert_eq!(step_a.lifecycle_request, Some(usb_install));
+
+    let step_c = EngineStepOutput {
+        lifecycle_request: Some(LifecycleRequest::RebootStock),
+        ..Default::default()
+    };
+    crate::server::merge_step(&mut step_a, step_c);
+    assert_eq!(
+        step_a.lifecycle_request,
+        Some(LifecycleRequest::RebootStock)
+    );
+
+    let step_d = EngineStepOutput {
+        lifecycle_request: Some(LifecycleRequest::Uninstall),
+        ..Default::default()
+    };
+    crate::server::merge_step(&mut step_a, step_d);
+    assert_eq!(
+        step_a.lifecycle_request,
+        Some(LifecycleRequest::RebootStock)
+    );
+}

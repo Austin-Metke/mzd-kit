@@ -154,7 +154,7 @@ impl MzdCoreEngine {
         self.recompute_all_warning_gates(now_ms, out);
     }
 
-    fn handle_bus_motion_and_eco_event(
+    pub(super) fn handle_bus_motion_and_eco_event(
         &mut self,
         ev: &HwBusEvent,
         now_ms: u64,
@@ -272,7 +272,7 @@ impl MzdCoreEngine {
                 self.apply_eco_step(eco_step, now_ms, out);
                 self.recompute_all_warning_gates(now_ms, out);
             }
-            _ => {}
+            _ => unreachable!("HwBusEvent routed to mismatched motion/eco sub-handler"),
         }
     }
 
@@ -369,7 +369,6 @@ impl MzdCoreEngine {
         ev: &HwBusEvent,
         now_ms: u64,
         out: &mut EngineStepOutput,
-        need_lifecycle: &mut bool,
     ) {
         match ev {
             HwBusEvent::KeylessDriverUpdate(delta) => {
@@ -449,7 +448,7 @@ impl MzdCoreEngine {
             HwBusEvent::VehicleSettingsRx(delta) => {
                 self.handle_bus_vehicle_settings_rx(delta, now_ms, out);
             }
-            _ => self.handle_bus_motion_and_eco_event(ev, now_ms, out, need_lifecycle),
+            _ => unreachable!("HwBusEvent routed to mismatched vehicle sub-handler"),
         }
     }
 }

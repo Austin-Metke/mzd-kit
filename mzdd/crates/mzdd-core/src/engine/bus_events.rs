@@ -260,7 +260,7 @@ impl MzdCoreEngine {
         self.sync_hud_status_from_hw(out);
     }
 
-    fn dispatch_bus_event(
+    fn handle_bus_core_and_power_event(
         &mut self,
         ev: &HwBusEvent,
         now_ms: u64,
@@ -333,14 +333,6 @@ impl MzdCoreEngine {
                 out.hal_events.push(HalEvent::DoorUnlockWake);
                 out.hal_events.push(self.power.to_hal_event(now_ms));
             }
-            HwBusEvent::AmpStatus2(_)
-            | HwBusEvent::AmpStatus1(_)
-            | HwBusEvent::TauStatus(_)
-            | HwBusEvent::SoundSelectStatus(_)
-            | HwBusEvent::AmpTrim { .. }
-            | HwBusEvent::EntertainmentMute(_)
-            | HwBusEvent::LastMode { .. }
-            | HwBusEvent::PromptVolumes { .. } => self.handle_bus_audio_event(ev, now_ms, out),
             HwBusEvent::HudEquipment {
                 equipped,
                 active,
@@ -358,7 +350,72 @@ impl MzdCoreEngine {
                 now_ms,
                 out,
             ),
-            _ => self.handle_bus_vehicle_event(ev, now_ms, out, need_lifecycle),
+            _ => unreachable!("HwBusEvent routed to mismatched core/power sub-handler"),
+        }
+    }
+
+    fn dispatch_bus_event(
+        &mut self,
+        ev: &HwBusEvent,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+        need_lifecycle: &mut bool,
+    ) {
+        // Exhaustive top-level routing over every `HwBusEvent` variant (zero wildcards) so adding
+        // a new variant in `bus.rs` fails to compile until explicitly wired into a handler.
+        match ev {
+            HwBusEvent::BusHello
+            | HwBusEvent::VbsReady
+            | HwBusEvent::HeartbeatRequest
+            | HwBusEvent::Input(_)
+            | HwBusEvent::VipSwitchRaw { .. }
+            | HwBusEvent::ReverseRaw(_)
+            | HwBusEvent::AccChanged(_)
+            | HwBusEvent::IgnitionChanged(_)
+            | HwBusEvent::IgnitionCtrlRaw(_)
+            | HwBusEvent::IgnitionTimer5SecRaw(_)
+            | HwBusEvent::WasherLevelEquipped(_)
+            | HwBusEvent::SafeShutdown
+            | HwBusEvent::BatteryMv(_)
+            | HwBusEvent::DoorUnlockWake
+            | HwBusEvent::HudEquipment { .. } => {
+                self.handle_bus_core_and_power_event(ev, now_ms, out, need_lifecycle);
+            }
+            HwBusEvent::AmpStatus2(_)
+            | HwBusEvent::AmpStatus1(_)
+            | HwBusEvent::TauStatus(_)
+            | HwBusEvent::SoundSelectStatus(_)
+            | HwBusEvent::AmpTrim { .. }
+            | HwBusEvent::EntertainmentMute(_)
+            | HwBusEvent::LastMode { .. }
+            | HwBusEvent::PromptVolumes { .. } => self.handle_bus_audio_event(ev, now_ms, out),
+            HwBusEvent::KeylessDriverUpdate(_)
+            | HwBusEvent::BodyLightingWipersUpdate(_)
+            | HwBusEvent::SafetyAdasUpdate(_)
+            | HwBusEvent::ScbsControlUpdate { .. }
+            | HwBusEvent::ScbsOnOff(_)
+            | HwBusEvent::IcaType(_)
+            | HwBusEvent::VehicleClockUpdate(_)
+            | HwBusEvent::VehicleCapabilitiesUpdate(_)
+            | HwBusEvent::ParkingSensorsUpdate(_)
+            | HwBusEvent::VehicleDynamicsUpdate { .. }
+            | HwBusEvent::TsrStatus { .. }
+            | HwBusEvent::VehicleWarningsUpdate(_)
+            | HwBusEvent::VehicleSettingsRx(_) => self.handle_bus_vehicle_event(ev, now_ms, out),
+            HwBusEvent::Illumination { .. }
+            | HwBusEvent::WheelSpeed { .. }
+            | HwBusEvent::GearChanged(_)
+            | HwBusEvent::ParkingBrake(_)
+            | HwBusEvent::DimmerLevel(_)
+            | HwBusEvent::SteeringAngle(_)
+            | HwBusEvent::Powertrain(_)
+            | HwBusEvent::GlobalRealTimeDs(_)
+            | HwBusEvent::TimeObservation(_)
+            | HwBusEvent::EcoPulses { .. }
+            | HwBusEvent::EcoUpdate(_)
+            | HwBusEvent::MaintUpdate(_) => {
+                self.handle_bus_motion_and_eco_event(ev, now_ms, out, need_lifecycle);
+            }
         }
     }
 

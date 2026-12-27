@@ -220,7 +220,7 @@ impl MzdCoreEngine {
                 ringtone_vol,
                 navi_vol,
             } => self.handle_bus_prompt_volumes(*bthf_vol, *ringtone_vol, *navi_vol, now_ms, out),
-            _ => {}
+            _ => unreachable!("HwBusEvent routed to mismatched audio sub-handler"),
         }
     }
 }
