@@ -1037,6 +1037,7 @@ pub fn merge_step(dst: &mut EngineStepOutput, mut src: EngineStepOutput) {
         dst.drm_failover_mode = src.drm_failover_mode;
     }
     dst.first_commander_rx = dst.first_commander_rx.or(src.first_commander_rx);
+    dst.power_logs.append(&mut src.power_logs);
 }
 
 #[cfg(test)]

@@ -255,7 +255,7 @@ fn apply_step_output(
             }
             HalEvent::ShutdownRequested { .. } if !*powerdown_sent => {
                 // `PowerSupervisor` emits `ShutdownRequested` inside `engine.tick(now_ms)` after the
-                // 6 s ACC-OFF crank-sag debounce (or 30 s prewake timeout). Flush persistent state
+                // 3 s ACC-OFF crank-sag debounce (or 45 s prewake timeout). Flush persistent state
                 // within 250 ms, then tell VIP we are ready for powerdown.
                 *powerdown_sent = true;
                 framer.enqueue(VipMessage::ascii_bool(MSG_MAP_POWERDOWN_READY, true));

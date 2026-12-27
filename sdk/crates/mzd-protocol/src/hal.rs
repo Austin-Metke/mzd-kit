@@ -5658,14 +5658,13 @@ fn encode_setting_payload(
 
 fn decode_setting_payload(
     payload: &[u8],
+    allow_unknown_key_id: bool,
 ) -> Result<(VehicleSettingKey, String, VehicleSettingValue), ProtocolError> {
     if payload.len() < 8 {
         return Err(ProtocolError::Truncated);
     }
     let kind = payload[0];
     let raw_key_id = read_u16_le(payload, 2)?;
-    let mut key_id = VehicleSettingKey::try_from(raw_key_id)
-        .map_err(|_| ProtocolError::InvalidField("setting_key_id"))?;
     let raw_val = read_i32_le(payload, 4)?;
     let value = match kind {
         0 => VehicleSettingValue::Bool(raw_val != 0),
@@ -5679,15 +5678,23 @@ fn decode_setting_payload(
             key = Some(tlv_as_str(val)?.to_owned());
         }
     }
-    let key = match key {
-        Some(k) => {
-            if key_id == VehicleSettingKey::Custom {
-                key_id = VehicleSettingKey::from_key_str(&k);
-            }
-            k
+    let (key_id, key) = match VehicleSettingKey::try_from(raw_key_id) {
+        Ok(VehicleSettingKey::Custom) => match key {
+            Some(k) => (VehicleSettingKey::from_key_str(&k), k),
+            None => return Err(ProtocolError::InvalidField("setting_key")),
+        },
+        Ok(known) => {
+            let k = match key {
+                Some(k) if !k.is_empty() => k,
+                _ => known.as_str().to_owned(),
+            };
+            (known, k)
         }
-        None if key_id != VehicleSettingKey::Custom => key_id.as_str().to_owned(),
-        None => return Err(ProtocolError::InvalidField("setting_key")),
+        Err(_) if allow_unknown_key_id => match key {
+            Some(k) if !k.is_empty() => (VehicleSettingKey::Custom, k),
+            _ => return Err(ProtocolError::InvalidField("setting_key_id")),
+        },
+        Err(_) => return Err(ProtocolError::InvalidField("setting_key_id")),
     };
     Ok((key_id, key, value))
 }
@@ -5922,16 +5929,27 @@ fn decode_hello(payload: &[u8]) -> Result<HalHello, ProtocolError> {
                     return Err(ProtocolError::Truncated);
                 }
                 let raw_id = u16::from_le_bytes([val[4], val[5]]);
-                let mut key_id = VehicleSettingKey::try_from(raw_id)
-                    .map_err(|_| ProtocolError::InvalidField("veh_setting.key_id"))?;
                 let raw_key = tlv_as_str(&val[8..])?;
-                let key = if !raw_key.is_empty() {
-                    if key_id == VehicleSettingKey::Custom {
-                        key_id = VehicleSettingKey::from_key_str(raw_key);
+                let (key_id, key) = match VehicleSettingKey::try_from(raw_id) {
+                    Ok(VehicleSettingKey::Custom) => {
+                        if raw_key.is_empty() {
+                            (VehicleSettingKey::Custom, String::new())
+                        } else {
+                            (VehicleSettingKey::from_key_str(raw_key), raw_key.to_owned())
+                        }
                     }
-                    raw_key.to_owned()
-                } else {
-                    key_id.as_str().to_owned()
+                    Ok(known) => {
+                        let key = if !raw_key.is_empty() {
+                            raw_key.to_owned()
+                        } else {
+                            known.as_str().to_owned()
+                        };
+                        (known, key)
+                    }
+                    Err(_) if !raw_key.is_empty() => {
+                        (VehicleSettingKey::Custom, raw_key.to_owned())
+                    }
+                    Err(_) => return Err(ProtocolError::InvalidField("veh_setting.key_id")),
                 };
                 vehicle_settings.push(VehicleSettingDescriptor {
                     key_id,
@@ -6607,7 +6625,7 @@ fn decode_event(op: HalOpcode, payload: &[u8]) -> Result<HalEvent, ProtocolError
         }
         HalOpcode::EvtBtSspCleared => Ok(HalEvent::BtSspCleared),
         HalOpcode::EvtVehicleSetting => {
-            let (key_id, key, value) = decode_setting_payload(payload)?;
+            let (key_id, key, value) = decode_setting_payload(payload, true)?;
             Ok(HalEvent::VehicleSetting { key_id, key, value })
         }
         HalOpcode::EvtLifecycle => {
@@ -7487,7 +7505,7 @@ fn decode_command(op: HalOpcode, payload: &[u8]) -> Result<HalCommand, ProtocolE
             })
         }
         HalOpcode::CmdSetVehicleSetting => {
-            let (key_id, key, value) = decode_setting_payload(payload)?;
+            let (key_id, key, value) = decode_setting_payload(payload, false)?;
             Ok(HalCommand::SetVehicleSetting { key_id, key, value })
         }
         HalOpcode::CmdMaintenanceAction => Ok(HalCommand::MaintenanceAction(
@@ -11157,5 +11175,142 @@ mod tests {
         let sim_wire = sim.encode().unwrap();
         assert_eq!(sim_wire.len(), MZD_HAL_HDR_SIZE + 4 + 24);
         assert_eq!(HalFrame::decode(&sim_wire).unwrap(), sim);
+    }
+
+    #[test]
+    fn vehicle_setting_unknown_future_key_id_falls_back_to_custom_in_hello_and_event() {
+        let make_hello = |settings: Vec<VehicleSettingDescriptor>| HalHello {
+            board_id: "mazda-gen1".into(),
+            display: [800, 480],
+            has_backup_camera: true,
+            has_carplay: true,
+            has_tuner: true,
+            has_hud: false,
+            hud_support: CapabilitySupport::Unsupported,
+            hud_live_tx_enabled: false,
+            bose_amp: true,
+            max_volume: 63,
+            region: VehicleRegion::NorthAmerica,
+            boot1_bytes: 0,
+            verified_eq_mask: 0,
+            verified_bcm_mask: 0,
+            audio_eq: Vec::new(),
+            vehicle_settings: settings,
+            guest_storage: GuestStorageInfo {
+                path: "/var/lib/mzd/guest/default".into(),
+                backing: GuestStorageBacking::Boot1,
+                quota_bytes: 0,
+            },
+        };
+
+        // 1. EvtHello with a future unknown raw_id (0x00FE) + non-empty TLV key string decodes
+        //    cleanly as VehicleSettingKey::Custom preserving the string key!
+        let base_hello = make_hello(vec![VehicleSettingDescriptor {
+            key_id: VehicleSettingKey::HudTilt,
+            support: CapabilitySupport::Verified,
+            value_kind: 1,
+            live_tx: true,
+            key: "future_vehicle_setting_x".into(),
+        }]);
+        let mut hello_wire = HalFrame::Hello(Box::new(base_hello)).encode().unwrap();
+        // Patch the VEH_SETTING_DESC raw_id (offset 4..6 inside TLV value) to unknown 0x00FE.
+        let key_bytes = b"future_vehicle_setting_x";
+        let key_pos = hello_wire
+            .windows(key_bytes.len())
+            .position(|w| w == key_bytes)
+            .expect("key string present in hello wire");
+        let raw_id_pos = key_pos - 4;
+        assert_eq!(
+            u16::from_le_bytes([hello_wire[raw_id_pos], hello_wire[raw_id_pos + 1]]),
+            VehicleSettingKey::HudTilt as u16
+        );
+        hello_wire[raw_id_pos..raw_id_pos + 2].copy_from_slice(&0x00FEu16.to_le_bytes());
+
+        let decoded =
+            HalFrame::decode(&hello_wire).expect("future raw_id + string key must decode");
+        match decoded {
+            HalFrame::Hello(h) => {
+                assert_eq!(h.vehicle_settings.len(), 1);
+                assert_eq!(h.vehicle_settings[0].key_id, VehicleSettingKey::Custom);
+                assert_eq!(h.vehicle_settings[0].key, "future_vehicle_setting_x");
+                assert_eq!(h.vehicle_settings[0].support, CapabilitySupport::Verified);
+            }
+            other => panic!("expected Hello, got {other:?}"),
+        }
+
+        // Unknown raw_id with EMPTY key string in EvtHello must still fail closed!
+        let mut empty_hello =
+            HalFrame::Hello(Box::new(make_hello(vec![VehicleSettingDescriptor {
+                key_id: VehicleSettingKey::Custom,
+                support: CapabilitySupport::Verified,
+                value_kind: 0,
+                live_tx: false,
+                key: String::new(),
+            }])))
+            .encode()
+            .unwrap();
+        // Last TLV is VEH_SETTING_DESC with 8-byte body (zero string bytes); raw_id is at len-4..len-2.
+        let n = empty_hello.len();
+        empty_hello[n - 4..n - 2].copy_from_slice(&0x00FEu16.to_le_bytes());
+        assert!(matches!(
+            HalFrame::decode(&empty_hello),
+            Err(ProtocolError::InvalidField("veh_setting.key_id"))
+        ));
+
+        // 2. EvtVehicleSetting (0x000F) with unknown future raw_id (0x00FD) + non-empty TLV key
+        //    decodes cleanly as VehicleSettingKey::Custom; empty/missing key fails closed!
+        let mut evt_wire = HalFrame::Event(HalEvent::VehicleSetting {
+            key_id: VehicleSettingKey::HudTilt,
+            key: "future_setting_y".into(),
+            value: VehicleSettingValue::Int(7),
+        })
+        .encode()
+        .unwrap();
+        // Payload starts at MZD_HAL_HDR_SIZE; raw_key_id is payload[2..4].
+        evt_wire[MZD_HAL_HDR_SIZE + 2..MZD_HAL_HDR_SIZE + 4]
+            .copy_from_slice(&0x00FDu16.to_le_bytes());
+        assert_eq!(
+            HalFrame::decode(&evt_wire).unwrap(),
+            HalFrame::Event(HalEvent::VehicleSetting {
+                key_id: VehicleSettingKey::Custom,
+                key: "future_setting_y".into(),
+                value: VehicleSettingValue::Int(7),
+            })
+        );
+
+        // Missing TLV key with unknown raw_id in EvtVehicleSetting fails closed.
+        let mut evt_no_key = vec![0u8; 8];
+        evt_no_key[0] = 1; // Int
+        evt_no_key[2..4].copy_from_slice(&0x00FDu16.to_le_bytes());
+        let evt_no_key_hdr = MzdHalHdr::new(
+            HalOpcode::EvtVehicleSetting as u16,
+            HalFlags::EVENT,
+            0,
+            0,
+            evt_no_key.len() as u32,
+        );
+        assert!(matches!(
+            HalFrame::decode_parts(evt_no_key_hdr, &evt_no_key),
+            Err(ProtocolError::InvalidField("setting_key_id"))
+        ));
+
+        // 3. CmdSetVehicleSetting (0x0162) stays strict against unknown numeric raw_id.
+        let mut cmd_wire = HalFrame::Command {
+            id: 9,
+            want_ack: true,
+            cmd: HalCommand::SetVehicleSetting {
+                key_id: VehicleSettingKey::HudTilt,
+                key: "future_setting_y".into(),
+                value: VehicleSettingValue::Int(7),
+            },
+        }
+        .encode()
+        .unwrap();
+        cmd_wire[MZD_HAL_HDR_SIZE + 2..MZD_HAL_HDR_SIZE + 4]
+            .copy_from_slice(&0x00FDu16.to_le_bytes());
+        assert!(matches!(
+            HalFrame::decode(&cmd_wire),
+            Err(ProtocolError::InvalidField("setting_key_id"))
+        ));
     }
 }

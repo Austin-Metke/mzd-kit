@@ -838,13 +838,13 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
         b.server.engine.power.power_phase(),
         PowerPhase::AccOffDebounce
     );
-    // Shift into Reverse at t=24_000 (2s into 6s debounce), stay in Reverse past 6s until t=30_000
+    // Shift into Reverse at t=24_000 (2 s into 3 s debounce), stay in Reverse past 3 s until t=30_000
     b.gpio43(true, 24_000);
     b.tick(29_000);
     assert!(!b.server.engine.power.quiescing);
     assert!(b.server.engine.power.hw_power_hold());
     let _ = b.drain_hal_events();
-    // Exit Reverse at t=30_000 (ACC still OFF, > 6s since t=22_000) -> immediately shuts down on tick!
+    // Exit Reverse at t=30_000 (ACC still OFF, > 3 s since t=22_000) -> immediately shuts down on tick!
     b.gpio43(false, 30_000);
     b.tick(30_010);
     assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
@@ -881,16 +881,56 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
 }
 
 #[test]
-fn acc_off_debounce_critical_voltage_and_fresh_low_battery_on_acc_off_fail_closed() {
+fn acc_off_debounce_crank_ride_through_and_post_debounce_low_battery_fail_closed() {
+    // 1. Without post-drive CmdPowerHold, KOEO 11.45 V + brief ACC-OFF starter crank (1.2 s)
+    //    with 9.8 V crank sag rides cleanly through `AccOffDebounce` (3 s) with ZERO shutdown!
+    let mut b_crank = FakeHwBench::new("pwr-crank-ok", true);
+    b_crank.send_bus(&[HwBusEvent::BatteryMv(11_450)], 1_000);
+    assert_eq!(
+        b_crank.server.engine.power.power_phase(),
+        PowerPhase::Running
+    );
+    let _ = b_crank.drain_hal_events();
+
+    b_crank.send_bus(&[HwBusEvent::AccChanged(false)], 2_000);
+    assert_eq!(
+        b_crank.server.engine.power.power_phase(),
+        PowerPhase::AccOffDebounce
+    );
+    b_crank.send_bus(&[HwBusEvent::BatteryMv(9_800)], 2_400);
+    assert_eq!(
+        b_crank.server.engine.power.power_phase(),
+        PowerPhase::AccOffDebounce
+    );
+    b_crank.tick(3_100);
+    b_crank.send_bus(&[HwBusEvent::AccChanged(true)], 3_200);
+    assert_eq!(
+        b_crank.server.engine.power.power_phase(),
+        PowerPhase::Running
+    );
+    assert!(b_crank
+        .drain_hal_events()
+        .iter()
+        .all(|e| !matches!(e, HalEvent::ShutdownRequested { .. })));
+
+    // 2. If ACC stays OFF past `ACC_OFF_DEBOUNCE_MS` (3 s) with fresh 11.45 V, fires LowVoltage!
     let mut b = FakeHwBench::new("pwr-acc-crit", true);
     b.send_bus(&[HwBusEvent::BatteryMv(11_450)], 1_000);
-    // While ACC ON, critical battery does NOT drop driving power (e.g. starter cranking sag)
     assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Running);
     assert!(!b.server.engine.power.quiescing);
 
-    // If ACC turns OFF while fresh 11.45 V reading is present, immediately begin LowVoltage quiesce!
     let _ = b.drain_hal_events();
     b.send_bus(&[HwBusEvent::AccChanged(false)], 2_000);
+    assert_eq!(
+        b.server.engine.power.power_phase(),
+        PowerPhase::AccOffDebounce
+    );
+    b.tick(2_000 + ACC_OFF_DEBOUNCE_MS - 1);
+    assert_eq!(
+        b.server.engine.power.power_phase(),
+        PowerPhase::AccOffDebounce
+    );
+    b.tick(2_000 + ACC_OFF_DEBOUNCE_MS);
     assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
     assert!(has_shutdown(
         &b.drain_hal_events(),
@@ -898,19 +938,35 @@ fn acc_off_debounce_critical_voltage_and_fresh_low_battery_on_acc_off_fail_close
     ));
 
     // Engaging Reverse mid-LowVoltage Quiescing (without SafeShutdown) preserves exact LowVoltage reason!
-    b.gpio43(true, 2_050);
+    b.gpio43(true, 2_000 + ACC_OFF_DEBOUNCE_MS + 50);
     assert!(!b.server.engine.power.quiescing);
     assert!(b.server.engine.power.has_deferred_shutdown());
     let _ = b.drain_hal_events();
-    b.gpio43(false, 2_500);
+    b.gpio43(false, 2_000 + ACC_OFF_DEBOUNCE_MS + 500);
     assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
     assert!(has_shutdown(
         &b.drain_hal_events(),
         ShutdownReason::LowVoltage
     ));
 
-    // Confirm ACC-OFF debounce boundary still honors 6s when battery is healthy
-    let mut b2 = FakeHwBench::new("pwr-acc-6s", true);
+    // 3. With explicit post-drive CmdPowerHold, fresh 11.45 V on ACC-OFF immediately enters
+    //    LowVoltage Quiescing (critical battery guard stays immediate in PowerHold!).
+    let mut b_hold = FakeHwBench::new("pwr-hold-crit", true);
+    let _ = b_hold.send_cmd(HalCommand::PowerHold { hold: true }, 100);
+    b_hold.send_bus(&[HwBusEvent::BatteryMv(11_450)], 1_000);
+    let _ = b_hold.drain_hal_events();
+    b_hold.send_bus(&[HwBusEvent::AccChanged(false)], 2_000);
+    assert_eq!(
+        b_hold.server.engine.power.power_phase(),
+        PowerPhase::Quiescing
+    );
+    assert!(has_shutdown(
+        &b_hold.drain_hal_events(),
+        ShutdownReason::LowVoltage
+    ));
+
+    // 4. Confirm ACC-OFF debounce boundary honors 3 s when battery is healthy
+    let mut b2 = FakeHwBench::new("pwr-acc-3s", true);
     b2.send_bus(&[HwBusEvent::BatteryMv(12_700)], 1_000);
     b2.send_bus(&[HwBusEvent::AccChanged(false)], 2_000);
     assert_eq!(

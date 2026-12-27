@@ -303,7 +303,7 @@ fn remove_non_symlink_if_exists(path: &Path) {
     }
 }
 
-/// Symmetrical Wi-Fi AP recovery after a cancelled ACC-OFF (e.g. Mazda starter crank-sag > 500 ms,
+/// Symmetrical Wi-Fi AP recovery after a cancelled ACC-OFF (e.g. Mazda starter crank-sag > 3 s,
 /// ignition OFF->ON within VIP hold window, or late ACC-ON after Stealth Pre-Wake).
 ///
 /// Runs on a short-lived background thread (`mzd-ap-recover`) so `mzdd`'s main reactor loop never

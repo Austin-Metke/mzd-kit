@@ -141,51 +141,62 @@ pub fn run_diag<W: Write>(
     let mut dropped_entries = 0u32;
 
     loop {
-        while let Some(frame) = client
-            .try_recv()
-            .map_err(|e| format!("hal.sock recv failed: {e}"))?
-        {
-            match frame {
-                HalFrame::Event(HalEvent::FlightRecorder {
-                    chunk_index,
-                    total_entries: tot,
-                    dropped_entries: drp,
-                    text,
-                    ..
-                }) => {
-                    total_entries = tot;
-                    dropped_entries = drp;
-                    chunks.push((chunk_index, text));
+        loop {
+            match client.try_recv() {
+                Ok(Some(frame)) => match frame {
+                    HalFrame::Event(HalEvent::FlightRecorder {
+                        chunk_index,
+                        total_entries: tot,
+                        dropped_entries: drp,
+                        text,
+                        ..
+                    }) => {
+                        total_entries = tot;
+                        dropped_entries = drp;
+                        chunks.push((chunk_index, text));
+                    }
+                    HalFrame::Ack { id, ack } if id == req_id => {
+                        if ack.status != AckStatus::Ok {
+                            return Err(format!(
+                                "diag rejected ({}: {})",
+                                ack_status_name(ack.status),
+                                ack.detail
+                            ));
+                        }
+                        chunks.sort_by_key(|(idx, _)| *idx);
+                        let mut full = String::new();
+                        for (_, t) in chunks {
+                            full.push_str(&t);
+                        }
+                        if json {
+                            let _ = writeln!(
+                                stdout,
+                                "{{\"total_entries\":{total_entries},\"dropped_entries\":{dropped_entries},\"log\":{}}}",
+                                json_escape(&full)
+                            );
+                        } else {
+                            let _ = writeln!(
+                                stdout,
+                                "# mzdd flight recorder (total_entries={total_entries} dropped_entries={dropped_entries})"
+                            );
+                            let _ = write!(stdout, "{full}");
+                        }
+                        return Ok(());
+                    }
+                    _ => {}
+                },
+                Ok(None) => break,
+                Err(
+                    ProtocolError::InvalidField(_)
+                    | ProtocolError::UnknownOpcode(_)
+                    | ProtocolError::Tlv(_),
+                ) => {
+                    // Forward-compat: skip unrelated connect-burst / newer-daemon frames whose
+                    // schema or opcode is unknown to this build (`try_recv()` already drained the
+                    // complete wire frame from the socket/buffer).
+                    continue;
                 }
-                HalFrame::Ack { id, ack } if id == req_id => {
-                    if ack.status != AckStatus::Ok {
-                        return Err(format!(
-                            "diag rejected ({}: {})",
-                            ack_status_name(ack.status),
-                            ack.detail
-                        ));
-                    }
-                    chunks.sort_by_key(|(idx, _)| *idx);
-                    let mut full = String::new();
-                    for (_, t) in chunks {
-                        full.push_str(&t);
-                    }
-                    if json {
-                        let _ = writeln!(
-                            stdout,
-                            "{{\"total_entries\":{total_entries},\"dropped_entries\":{dropped_entries},\"log\":{}}}",
-                            json_escape(&full)
-                        );
-                    } else {
-                        let _ = writeln!(
-                            stdout,
-                            "# mzdd flight recorder (total_entries={total_entries} dropped_entries={dropped_entries})"
-                        );
-                        let _ = write!(stdout, "{full}");
-                    }
-                    return Ok(());
-                }
-                _ => {}
+                Err(e) => return Err(format!("hal.sock recv failed: {e}")),
             }
         }
 
@@ -1674,5 +1685,150 @@ mod tests {
                 && warn_json.contains("\"active_warning_count\":1")
                 && warn_json.contains("\"coolant_warn_raw\":3")
         );
+    }
+
+    #[test]
+    fn diag_skips_unknown_or_incompatible_connect_burst_frames_and_aborts_on_bad_magic() {
+        use mzd_protocol::{HalFlags, MzdHalHdr, MZD_HAL_HDR_SIZE};
+
+        fn send_raw_frame(fd: RawFd, bytes: &[u8]) {
+            let mut off = 0usize;
+            while off < bytes.len() {
+                let n = unsafe {
+                    libc::send(
+                        fd,
+                        bytes[off..].as_ptr() as *const libc::c_void,
+                        bytes.len() - off,
+                        0,
+                    )
+                };
+                assert!(n > 0, "raw send failed: {}", io::Error::last_os_error());
+                off += n as usize;
+            }
+        }
+
+        let dir = temp_run_dir("diag-fwd-compat");
+        let hal_path = endpoint_path(&dir, HAL_SOCK_FILE);
+        let hal_srv = HalServer::bind(&hal_path).unwrap();
+
+        let server_thread = thread::spawn(move || {
+            // Connection 1: send 3 non-fatal incompatible frames ahead of FlightRecorder + Ack!
+            let mut conn1 = loop {
+                if let Some(c) = hal_srv.accept_nonblocking().unwrap() {
+                    break c;
+                }
+                thread::sleep(Duration::from_millis(2));
+            };
+            conn1.set_nonblocking(true).unwrap();
+
+            // (a) Unknown future event opcode (0x00FE)
+            let mut unknown_op = Vec::with_capacity(MZD_HAL_HDR_SIZE + 8);
+            unknown_op
+                .extend_from_slice(&MzdHalHdr::new(0x00FE, HalFlags::EVENT, 0, 0, 8).to_le_bytes());
+            unknown_op.extend_from_slice(&[0xAA; 8]);
+            send_raw_frame(conn1.raw_fd(), &unknown_op);
+
+            // (b) EvtVehicleSetting with unknown raw_id AND empty key (InvalidField)
+            let mut bad_field = Vec::with_capacity(MZD_HAL_HDR_SIZE + 8);
+            bad_field
+                .extend_from_slice(&MzdHalHdr::new(0x000F, HalFlags::EVENT, 0, 0, 8).to_le_bytes());
+            bad_field.extend_from_slice(&[1, 0, 0xFE, 0x00, 1, 0, 0, 0]);
+            send_raw_frame(conn1.raw_fd(), &bad_field);
+
+            // (c) EvtHello with invalid truncated TLV trailer (TlvError)
+            let mut bad_tlv = Vec::with_capacity(MZD_HAL_HDR_SIZE + 43);
+            bad_tlv.extend_from_slice(
+                &MzdHalHdr::new(0x0001, HalFlags::EVENT, 0, 0, 43).to_le_bytes(),
+            );
+            let mut hello_body = vec![0u8; 43];
+            hello_body[0..2].copy_from_slice(&800u16.to_le_bytes());
+            hello_body[2..4].copy_from_slice(&480u16.to_le_bytes());
+            hello_body[40] = 0x01; // TLV header claims length 99, only 0 bytes follow -> TlvError
+            hello_body[41..43].copy_from_slice(&99u16.to_le_bytes());
+            bad_tlv.extend_from_slice(&hello_body);
+            send_raw_frame(conn1.raw_fd(), &bad_tlv);
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let req_id = loop {
+                if let Some(HalFrame::Command {
+                    id,
+                    cmd: HalCommand::DumpFlightRecorder,
+                    ..
+                }) = conn1.try_recv().unwrap()
+                {
+                    break id;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            };
+            conn1
+                .send_event(HalEvent::FlightRecorder {
+                    chunk_index: 0,
+                    total_chunks: 1,
+                    total_entries: 7,
+                    dropped_entries: 0,
+                    text: "0000001000ms power acc_changed=true\n".into(),
+                })
+                .unwrap();
+            conn1
+                .send_ack(
+                    req_id,
+                    HalAck {
+                        status: AckStatus::Ok,
+                        detail: "chunks=1".into(),
+                        persisted: false,
+                    },
+                )
+                .unwrap();
+
+            // Connection 2: fatal BadMagic framing error MUST abort immediately!
+            let conn2 = loop {
+                if let Some(c) = hal_srv.accept_nonblocking().unwrap() {
+                    break c;
+                }
+                thread::sleep(Duration::from_millis(2));
+            };
+            conn2.set_nonblocking(true).unwrap();
+            let corrupt = [0xDE, 0xAD, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            send_raw_frame(conn2.raw_fd(), &corrupt);
+            thread::sleep(Duration::from_millis(50));
+        });
+
+        let mut out_ok = Vec::new();
+        let mut err_ok = Vec::new();
+        let rc_ok = run_from_args(
+            &svec(&["--run-dir", dir.to_str().unwrap(), "diag"]),
+            &mut out_ok,
+            &mut err_ok,
+        );
+        assert_eq!(
+            rc_ok,
+            0,
+            "mzdctl diag must skip non-fatal protocol errors; stderr={}",
+            String::from_utf8_lossy(&err_ok)
+        );
+        let text = String::from_utf8(out_ok).unwrap();
+        assert!(text.contains("total_entries=7 dropped_entries=0"), "{text}");
+        assert!(text.contains("power acc_changed=true"), "{text}");
+
+        let mut out_bad = Vec::new();
+        let mut err_bad = Vec::new();
+        let rc_bad = run_from_args(
+            &svec(&[
+                "--run-dir",
+                dir.to_str().unwrap(),
+                "--timeout-ms",
+                "500",
+                "diag",
+            ]),
+            &mut out_bad,
+            &mut err_bad,
+        );
+        assert_eq!(rc_bad, 1, "fatal BadMagic must abort immediately");
+        let bad_err = String::from_utf8(err_bad).unwrap();
+        assert!(bad_err.contains("magic"), "stderr={bad_err}");
+
+        server_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

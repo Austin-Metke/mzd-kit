@@ -11,8 +11,8 @@ use crate::flight::{FlightRecorder, FLIGHT_RECORDER_CHUNK_BYTES};
 use crate::hud::HudTxController;
 use crate::power::{
     evaluate_lifecycle_interlock, evaluate_usb_try_interlock, CameraPowerPolicy,
-    EarlyBootBackTrigger, InterlockInputs, PowerAction, PowerConfig, PowerSupervisor,
-    ACC_OFF_DEBOUNCE_MS, VIP_ALIVE_MAX_AGE_MS,
+    EarlyBootBackTrigger, InterlockInputs, PowerAction, PowerConfig, PowerPhase, PowerSupervisor,
+    ACC_OFF_DEBOUNCE_MS, SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS, VIP_ALIVE_MAX_AGE_MS,
 };
 use crate::prefs::HwPrefs;
 use crate::reverse::{DualSourceReverse, VipReverseDebouncer};
@@ -24,13 +24,14 @@ use mzd_protocol::{
     GuestStorageInfo, HalAck, HalCommand, HalEvent, HalHello, HudStatusEvent, IgnitionState,
     InputKind, InputPhase, InterlockBlock, KeylessDriverEvent, MaintenanceActionKind, MzdFlags,
     MzdInputEvent, ParkingSensorsEvent, PowertrainTelemetry, ReverseSource, RotaryId,
-    SafetyAdasEvent, SimInject, StateSnapshot, TimeObservation, TimeSource, UsbBundleInfo,
-    UsbUpdateMode, VehicleCapabilitiesEvent, VehicleClockEvent, VehicleDynamicsEvent, VehicleGear,
-    VehicleRegion, VehicleWarningsEvent, VideoStandard, VolumeEventOrigin, ADAS_FAULT_ACC_FAIL,
-    ADAS_FAULT_CAM_OVERTEMP, ADAS_FAULT_DRSS_FAIL, ADAS_FAULT_PCS_FAIL, ADAS_FAULT_RADAR_BLOCKED,
-    ADAS_FAULT_SCBS_BLOCKED, ADAS_FAULT_SCBS_UNAVAIL, BODY_VALID_DOORS, BODY_VALID_FBCM,
-    BODY_VALID_LIGHTS_WIPERS, BOOT_PROMPT_YIELD_TIMEOUT_MS as PROTO_BOOT_PROMPT_YIELD_MS,
-    BRIGHTNESS_STEP_MAX, BRIGHTNESS_STEP_MIN, CRASH_LOOP_BANNER_THRESHOLD as PROTO_CRASH_THRESH,
+    SafetyAdasEvent, ShutdownReason, SimInject, StateSnapshot, TimeObservation, TimeSource,
+    UsbBundleInfo, UsbUpdateMode, VehicleCapabilitiesEvent, VehicleClockEvent,
+    VehicleDynamicsEvent, VehicleGear, VehicleRegion, VehicleWarningsEvent, VideoStandard,
+    VolumeEventOrigin, ADAS_FAULT_ACC_FAIL, ADAS_FAULT_CAM_OVERTEMP, ADAS_FAULT_DRSS_FAIL,
+    ADAS_FAULT_PCS_FAIL, ADAS_FAULT_RADAR_BLOCKED, ADAS_FAULT_SCBS_BLOCKED,
+    ADAS_FAULT_SCBS_UNAVAIL, BODY_VALID_DOORS, BODY_VALID_FBCM, BODY_VALID_LIGHTS_WIPERS,
+    BOOT_PROMPT_YIELD_TIMEOUT_MS as PROTO_BOOT_PROMPT_YIELD_MS, BRIGHTNESS_STEP_MAX,
+    BRIGHTNESS_STEP_MIN, CRASH_LOOP_BANNER_THRESHOLD as PROTO_CRASH_THRESH,
     DRM_YIELD_TIMEOUT_MS as PROTO_DRM_YIELD_MS, EXT_LAMP_HEADLIGHT_FAULT, EXT_LAMP_REAR_FOG,
     GUEST_CAP_BOOT_UI, GUEST_CAP_EXTENDED_TELEMETRY, GUEST_CAP_REVERSE_RENDER, HUD_OWNER_NONE,
     HUD_TYPE_COLOR_COMBINER, HUD_TYPE_J78_WINDSHIELD, HUD_TYPE_MONO_COMBINER, HUD_TYPE_NONE,
@@ -808,6 +809,8 @@ pub struct EngineStepOutput {
     pub drm_failover_mode: Option<DrmFailoverMode>,
     /// One-shot latch emitted strictly on the first VIP Commander rotary/button RX since boot.
     pub first_commander_rx: Option<FirstCommanderRx>,
+    /// Concise edge-triggered power/crank diagnostic lines mirrored to `mzdd` stderr (`mzdd.log`).
+    pub power_logs: Vec<String>,
 }
 
 /// Configuration for [`MzdCoreEngine`].
@@ -950,6 +953,10 @@ pub struct MzdCoreEngine {
     vehicle_warnings_sim_override_mask: u32,
     vwm_allow: WarningAllowableState,
     vwm_debounce: WarningDebounceBank,
+    last_logged_vwm_allow: (Option<u8>, bool, bool),
+    last_logged_warn_0022: (u64, u8, u8, u8),
+    last_logged_warn_001b: (u8, u8, u8, u8),
+    last_logged_warn_001a: (bool, u8, u8, u8),
     last_global_real_time_ds: Option<(u32, u64)>,
     last_gnss_fix: Option<GnssFixObservation>,
     cam_signal: CameraSignalState,
@@ -1169,6 +1176,10 @@ impl MzdCoreEngine {
             vehicle_warnings_sim_override_mask: 0,
             vwm_allow,
             vwm_debounce: WarningDebounceBank::default(),
+            last_logged_vwm_allow: (None, false, false),
+            last_logged_warn_0022: (0, 0, 0, 0),
+            last_logged_warn_001b: (0, 0, 0, 0),
+            last_logged_warn_001a: (false, 0, 0, 0),
             last_global_real_time_ds: None,
             last_gnss_fix: None,
             cam_signal: CameraSignalState::Unknown,
@@ -1765,6 +1776,92 @@ impl MzdCoreEngine {
         }
     }
 
+    fn record_power_diag(&mut self, now_ms: u64, msg: String, out: &mut EngineStepOutput) {
+        self.flight.record(now_ms, "power", &msg);
+        out.power_logs.push(msg);
+    }
+
+    fn record_warning_edges(&mut self, now_ms: u64) {
+        let allow_cur = (
+            self.vwm_allow.ig_raw,
+            self.vwm_allow.allowable_ig_on_5s,
+            self.vwm_allow.allowable_engine_run_5s,
+        );
+        if allow_cur != self.last_logged_vwm_allow {
+            self.last_logged_vwm_allow = allow_cur;
+            self.flight.record(
+                now_ms,
+                "warnings",
+                &format!(
+                    "allow ig_raw={:?} ig_on_5s={} eng_run_5s={}",
+                    allow_cur.0, allow_cur.1, allow_cur.2
+                ),
+            );
+        }
+
+        let cool_fault = if matches!(self.vehicle_warnings.coolant_warn_raw, 1 | 2) {
+            self.vehicle_warnings.coolant_warn_raw
+        } else {
+            0
+        };
+        let w22 = (
+            self.vehicle_warnings.warning_bits_lo,
+            cool_fault,
+            self.vehicle_warnings.tpms_state_raw,
+            self.vehicle_warnings.epb_disp_raw,
+        );
+        if w22 != self.last_logged_warn_0022 {
+            self.last_logged_warn_0022 = w22;
+            self.flight.record(
+                now_ms,
+                "warnings",
+                &format!(
+                    "0x0022 bits=0x{:08x} cool={} tpms={} epb={}",
+                    w22.0, w22.1, w22.2, w22.3
+                ),
+            );
+        }
+
+        let w1b = (
+            self.safety_adas.adas_fault_flags,
+            self.safety_adas.tpms_display,
+            self.safety_adas.tpms_lamp,
+            self.safety_adas.tpms_buzzer,
+        );
+        if w1b != self.last_logged_warn_001b {
+            self.last_logged_warn_001b = w1b;
+            self.flight.record(
+                now_ms,
+                "warnings",
+                &format!(
+                    "0x001b adas=0x{:02x} tpms={}/{}/{}",
+                    w1b.0, w1b.1, w1b.2, w1b.3
+                ),
+            );
+        }
+
+        let w1a = (
+            (self.body_lighting_wipers.exterior_lamp_mask & EXT_LAMP_HEADLIGHT_FAULT) != 0,
+            self.body_lighting_wipers.washer_fluid_level,
+            self.body_lighting_wipers.brake_fluid_level,
+            self.body_lighting_wipers.oil_pressure_warn,
+        );
+        if w1a != self.last_logged_warn_001a {
+            self.last_logged_warn_001a = w1a;
+            self.flight.record(
+                now_ms,
+                "warnings",
+                &format!(
+                    "0x001a hl_fault={} washer={} brake_fluid={} oil={}",
+                    u8::from(w1a.0),
+                    w1a.1,
+                    w1a.2,
+                    w1a.3
+                ),
+            );
+        }
+    }
+
     /// Re-evaluate all three warning channels (`0x0022`, `0x001B`, `0x001A`) after any ignition,
     /// 5-second timer, debounce tick, or trim/equipment transition and emit events strictly for
     /// changed channels.
@@ -1789,6 +1886,8 @@ impl MzdCoreEngine {
             out.hal_events
                 .push(HalEvent::BodyLightingWipers(self.body_lighting_wipers));
         }
+
+        self.record_warning_edges(now_ms);
     }
 
     /// Merge a live `VehicleClockUpdate` (`0x0123 0xC000` / `0xBF00`) and emit `EvtVehicleClock`
@@ -2592,12 +2691,29 @@ impl MzdCoreEngine {
                         reason,
                         deadline_ms,
                     });
+                    self.record_power_diag(
+                        now_ms,
+                        format!(
+                            "shutdown_requested reason={reason:?} deadline_ms={deadline_ms} acc={} batt_mv={:?}",
+                            self.power.acc_on, self.power.battery_mv
+                        ),
+                        out,
+                    );
                     self.vwm_allow.on_shutdown_requested();
                     self.recompute_all_warning_gates(now_ms, out);
                 }
                 PowerAction::SignalPowerdownReady => {
                     out.sync_guest_storage = true;
                     out.bus_tx.push(HwBusCommand::PowerdownReady);
+                    self.record_power_diag(
+                        now_ms,
+                        format!(
+                            "powerdown_ready vip_tx=0x0051:1,0x0043:{} batt_mv={:?}",
+                            u8::from(self.power.hw_power_hold()),
+                            self.power.battery_mv
+                        ),
+                        out,
+                    );
                 }
                 PowerAction::SyncStealth {
                     stealth_dark,
@@ -3382,10 +3498,26 @@ impl MzdCoreEngine {
                     let prev_acc = self.power.acc_on;
                     let prev_ign = self.power.ignition;
                     let prev_phase = self.power.power_phase();
+                    let prev_acc_off_since = self.power.acc_off_since_ms();
                     let was_stealth_dark = self.power.stealth_dark;
                     let was_quiescing = self.power.quiescing;
                     let acts = self.power.on_ignition(*ign, now_ms);
                     let had_actions = !acts.is_empty();
+                    let new_phase = self.power.power_phase();
+                    if prev_phase == PowerPhase::AccOffDebounce && new_phase == PowerPhase::Running
+                    {
+                        let elapsed = prev_acc_off_since
+                            .map(|t0| now_ms.saturating_sub(t0))
+                            .unwrap_or(0);
+                        self.record_power_diag(
+                            now_ms,
+                            format!(
+                                "acc_off_debounce_cancel src=ign elapsed_ms={elapsed} batt_mv={:?}",
+                                self.power.battery_mv
+                            ),
+                            &mut out,
+                        );
+                    }
                     self.apply_power_actions(acts, now_ms, &mut out);
                     self.sync_audio_and_display_on_acc_transition(
                         prev_acc,
@@ -3425,11 +3557,39 @@ impl MzdCoreEngine {
                     }
                 }
                 HwBusEvent::SafeShutdown => {
-                    self.flight.record(now_ms, "power", "safe_shutdown");
                     let rev = self.dual_rev.is_effective_reverse();
+                    let prev_phase = self.power.power_phase();
+                    let was_pending = self.power.is_safe_shutdown_pending();
+                    let was_deferred = self.power.has_deferred_shutdown();
                     let acts = self.power.on_safe_shutdown_with_reverse(now_ms, rev);
+                    let fired = acts
+                        .iter()
+                        .any(|a| matches!(a, PowerAction::EmitShutdown { .. }))
+                        || (!was_deferred && self.power.has_deferred_shutdown());
+                    if self.power.is_safe_shutdown_pending() && !was_pending {
+                        self.record_power_diag(
+                            now_ms,
+                            format!(
+                                "safe_shutdown_armed debounce_ms={SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS} phase={:?} acc={} batt_mv={:?}",
+                                self.power.power_phase(),
+                                self.power.acc_on,
+                                self.power.battery_mv
+                            ),
+                            &mut out,
+                        );
+                    } else if fired {
+                        self.record_power_diag(
+                            now_ms,
+                            format!(
+                                "safe_shutdown_fired immediate=true phase={prev_phase:?} rev={rev} batt_mv={:?}",
+                                self.power.battery_mv
+                            ),
+                            &mut out,
+                        );
+                    }
                     self.apply_power_actions(acts, now_ms, &mut out);
                     out.hal_events.push(self.power.to_hal_event(now_ms));
+                    need_lifecycle = true;
                     self.evaluate_drm_failover(now_ms, &mut out);
                 }
                 HwBusEvent::Illumination {
@@ -3499,8 +3659,29 @@ impl MzdCoreEngine {
                 }
                 HwBusEvent::BatteryMv(mv) => {
                     let rev = self.dual_rev.is_effective_reverse();
+                    let prev_phase = self.power.power_phase();
+                    let was_deferred = self.power.has_deferred_shutdown();
                     let (accepted, acts) = self.power.on_battery_sample(*mv, now_ms, rev);
                     if accepted.is_some() {
+                        let tripped = acts.iter().any(|a| {
+                            matches!(
+                                a,
+                                PowerAction::EmitShutdown {
+                                    reason: ShutdownReason::LowVoltage,
+                                    ..
+                                } | PowerAction::SignalPowerdownReady
+                            )
+                        }) || (!was_deferred && self.power.has_deferred_shutdown());
+                        if tripped {
+                            self.record_power_diag(
+                                now_ms,
+                                format!(
+                                    "low_voltage_trip mv={mv} phase={prev_phase:?}->{:?} rev={rev}",
+                                    self.power.power_phase()
+                                ),
+                                &mut out,
+                            );
+                        }
                         self.apply_power_actions(acts, now_ms, &mut out);
                         out.hal_events.push(self.power.to_hal_event(now_ms));
                         need_lifecycle = true;
@@ -3891,6 +4072,7 @@ impl MzdCoreEngine {
                             }
                         }
                         self.recompute_body_faults_gated(now_ms);
+                        self.record_warning_edges(now_ms);
                         if self.body_lighting_wipers != prev {
                             out.hal_events
                                 .push(HalEvent::BodyLightingWipers(self.body_lighting_wipers));
@@ -3923,6 +4105,7 @@ impl MzdCoreEngine {
                         }
                         self.safety_adas.merge_from(delta);
                         self.recompute_safety_adas_gated(now_ms);
+                        self.record_warning_edges(now_ms);
                         if self.safety_adas != prev {
                             out.hal_events
                                 .push(HalEvent::SafetyAndAdas(self.safety_adas));
@@ -3945,6 +4128,7 @@ impl MzdCoreEngine {
                             (self.safety_adas_raw_faults & !SAFETY_SCBS_FAULT_BITS) | scbs_raw;
                         self.safety_adas.merge_from(safety);
                         self.recompute_safety_adas_gated(now_ms);
+                        self.record_warning_edges(now_ms);
                         if self.safety_adas != prev {
                             out.hal_events
                                 .push(HalEvent::SafetyAndAdas(self.safety_adas));
@@ -3956,6 +4140,7 @@ impl MzdCoreEngine {
                         self.safety_scbs_on_off = Some(*on);
                         let prev = self.safety_adas;
                         self.recompute_safety_adas_gated(now_ms);
+                        self.record_warning_edges(now_ms);
                         if self.safety_adas != prev {
                             out.hal_events
                                 .push(HalEvent::SafetyAndAdas(self.safety_adas));
@@ -3967,6 +4152,7 @@ impl MzdCoreEngine {
                         self.safety_ica_type = Some(*ica);
                         let prev = self.safety_adas;
                         self.recompute_safety_adas_gated(now_ms);
+                        self.record_warning_edges(now_ms);
                         if self.safety_adas != prev {
                             out.hal_events
                                 .push(HalEvent::SafetyAndAdas(self.safety_adas));
@@ -3981,6 +4167,22 @@ impl MzdCoreEngine {
                         let prev = self.vehicle_capabilities;
                         self.vehicle_capabilities.merge_from(delta);
                         if self.vehicle_capabilities != prev {
+                            let c = self.vehicle_capabilities;
+                            self.flight.record(
+                                now_ms,
+                                "caps",
+                                &format!(
+                                    "blocks=0x{:04x} feat=0x{:04x} drive={} fuel={} regen={} pcs={} amp={} tire_mm={}",
+                                    c.observed_blocks_mask,
+                                    c.feature_flags,
+                                    c.drive_type,
+                                    c.fuel_capability,
+                                    c.regen_type,
+                                    c.pcs_mrcc_type,
+                                    c.amp_type,
+                                    c.tire_circumference_mm
+                                ),
+                            );
                             out.hal_events
                                 .push(HalEvent::VehicleCapabilities(self.vehicle_capabilities));
                         }
@@ -4039,6 +4241,7 @@ impl MzdCoreEngine {
                                 out.hal_events
                                     .push(HalEvent::VehicleWarnings(self.vehicle_warnings));
                             }
+                            self.record_warning_edges(now_ms);
                         }
                     }
                 }
@@ -4123,6 +4326,21 @@ impl MzdCoreEngine {
         time_obs: Option<TimeObservation>,
     ) -> EngineStepOutput {
         let mut out = EngineStepOutput::default();
+        let prev_gnss = self
+            .last_gnss_fix
+            .as_ref()
+            .map(|prev| (prev.has_valid_fix(), prev.fix_quality));
+        let cur_gnss = (fix.has_valid_fix(), fix.fix_quality);
+        if prev_gnss != Some(cur_gnss) {
+            self.flight.record(
+                fix.observed_mono_ms,
+                "gnss",
+                &format!(
+                    "locked={} quality={:?} sats={}",
+                    cur_gnss.0, cur_gnss.1, fix.satellites
+                ),
+            );
+        }
         self.last_gnss_fix = Some(fix.clone());
         out.hal_events.push(HalEvent::GnssFix(fix));
         if let Some(obs) = time_obs {
@@ -4320,9 +4538,10 @@ impl MzdCoreEngine {
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) {
-        self.flight
-            .record(now_ms, "power", &format!("acc_changed={on} src={source}"));
         let was_acc = self.power.acc_on;
+        let prev_phase = self.power.power_phase();
+        let prev_acc_off_since = self.power.acc_off_since_ms();
+        let was_ss_pending = self.power.is_safe_shutdown_pending();
         let was_stealth_dark = self.power.stealth_dark;
         let was_quiescing = self.power.quiescing;
         let rev = self.dual_rev.is_effective_reverse();
@@ -4331,6 +4550,51 @@ impl MzdCoreEngine {
         } else {
             self.power.on_acc_changed_with_reverse(on, now_ms, rev)
         };
+        let new_phase = self.power.power_phase();
+        self.record_power_diag(
+            now_ms,
+            format!(
+                "acc_changed={on} src={source} phase={new_phase:?} batt_mv={:?}",
+                self.power.battery_mv
+            ),
+            out,
+        );
+        if prev_phase != PowerPhase::AccOffDebounce && new_phase == PowerPhase::AccOffDebounce {
+            self.record_power_diag(
+                now_ms,
+                format!(
+                    "acc_off_debounce_start debounce_ms={ACC_OFF_DEBOUNCE_MS} batt_mv={:?}",
+                    self.power.battery_mv
+                ),
+                out,
+            );
+        } else if prev_phase == PowerPhase::AccOffDebounce && new_phase == PowerPhase::Running {
+            let elapsed = prev_acc_off_since
+                .map(|t0| now_ms.saturating_sub(t0))
+                .unwrap_or(0);
+            self.record_power_diag(
+                now_ms,
+                format!(
+                    "acc_off_debounce_cancel src={source} elapsed_ms={elapsed} batt_mv={:?}",
+                    self.power.battery_mv
+                ),
+                out,
+            );
+        }
+        if was_ss_pending
+            && !self.power.is_safe_shutdown_pending()
+            && !self.power.quiescing
+            && !self.power.has_deferred_shutdown()
+        {
+            self.record_power_diag(
+                now_ms,
+                format!(
+                    "safe_shutdown_cancelled reason=acc_recovery src={source} batt_mv={:?}",
+                    self.power.battery_mv
+                ),
+                out,
+            );
+        }
         self.apply_power_actions(acts, now_ms, out);
         self.sync_audio_and_display_on_acc_transition(
             was_acc,
@@ -4344,6 +4608,8 @@ impl MzdCoreEngine {
         self.evaluate_drm_failover(now_ms, out);
         if self.vwm_allow.on_acc_changed(self.power.acc_on, now_ms) {
             self.recompute_all_warning_gates(now_ms, out);
+        } else {
+            self.record_warning_edges(now_ms);
         }
     }
 
@@ -4433,10 +4699,66 @@ impl MzdCoreEngine {
         }
 
         let rev = self.dual_rev.is_effective_reverse();
+        let prev_phase = self.power.power_phase();
+        let was_ss_pending = self.power.is_safe_shutdown_pending();
+        let was_ss_seen = self.power.safe_shutdown_seen;
+        let was_deferred = self.power.has_deferred_shutdown();
         let p_acts = self.power.tick(now_ms, rev);
+        let new_phase = self.power.power_phase();
+        let emit_shutdown_reason = p_acts.iter().find_map(|a| match a {
+            PowerAction::EmitShutdown { reason, .. } => Some(*reason),
+            _ => None,
+        });
+        if was_ss_pending && !self.power.is_safe_shutdown_pending() {
+            if emit_shutdown_reason.is_some()
+                || (!was_deferred && self.power.has_deferred_shutdown())
+            {
+                self.record_power_diag(
+                    now_ms,
+                    format!(
+                        "safe_shutdown_fired immediate=false acc={} rev={rev} batt_mv={:?}",
+                        self.power.acc_on, self.power.battery_mv
+                    ),
+                    &mut out,
+                );
+            } else {
+                self.record_power_diag(
+                    now_ms,
+                    format!(
+                        "safe_shutdown_cancelled reason=debounce_cleared acc={} batt_mv={:?}",
+                        self.power.acc_on, self.power.battery_mv
+                    ),
+                    &mut out,
+                );
+            }
+        }
+        if prev_phase == PowerPhase::AccOffDebounce {
+            if let Some(reason) = emit_shutdown_reason {
+                self.record_power_diag(
+                    now_ms,
+                    format!(
+                        "acc_off_debounce_expire reason={reason:?} batt_mv={:?}",
+                        self.power.battery_mv
+                    ),
+                    &mut out,
+                );
+            }
+        } else if !was_ss_pending && emit_shutdown_reason == Some(ShutdownReason::LowVoltage) {
+            self.record_power_diag(
+                now_ms,
+                format!(
+                    "low_voltage_trip phase={prev_phase:?}->{new_phase:?} batt_mv={:?}",
+                    self.power.battery_mv
+                ),
+                &mut out,
+            );
+        }
         if !p_acts.is_empty() {
             self.apply_power_actions(p_acts, now_ms, &mut out);
             out.hal_events.push(self.power.to_hal_event(now_ms));
+        }
+        if self.power.safe_shutdown_seen != was_ss_seen {
+            out.hal_events.push(self.lifecycle_event(now_ms));
         }
 
         let audio_allowed = self.is_tau_audio_allowed();
@@ -4572,6 +4894,8 @@ impl MzdCoreEngine {
         let allow_changed = self.vwm_allow.poll_timers(now_ms);
         if allow_changed || self.vwm_debounce.has_pending_timers() {
             self.recompute_all_warning_gates(now_ms, &mut out);
+        } else {
+            self.record_warning_edges(now_ms);
         }
 
         self.evaluate_drm_failover(now_ms, &mut out);
@@ -8841,39 +9165,42 @@ mod tests {
         let _ = eng.tick(923);
         assert!(eng.audio.tau_gate.routed);
 
-        // ACC drops OFF -> enters Quiescing after debounce (`500 ms`).
+        // ACC drops OFF -> enters Quiescing after debounce (`ACC_OFF_DEBOUNCE_MS`).
         let _ = eng.on_gpio106_acc(false, 10_000);
-        let _ = eng.tick(10_550);
+        let q_at = 10_000 + ACC_OFF_DEBOUNCE_MS;
+        let _ = eng.tick(q_at + 50);
         assert!(eng.power.quiescing);
 
         // ACC returns ON out of Quiescing: resets `tau_gate.routed = false` and does NOT emit
         // premature TAU commands at T_acc + 0 ms; waits for Bose wake (`+825 ms`) + 100 ms settle!
-        let rec = eng.on_gpio106_acc(true, 10_600);
+        let rec_at = q_at + 100;
+        let rec = eng.on_gpio106_acc(true, rec_at);
         assert!(!eng.power.quiescing);
         assert!(!eng.audio.tau_gate.routed);
         assert!(!has_tau_route_cmd(&rec.bus_tx));
-        assert!(!has_tau_route_cmd(&eng.tick(10_600).bus_tx));
+        assert!(!has_tau_route_cmd(&eng.tick(rec_at).bus_tx));
 
-        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], 10_825);
-        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], 11_425);
-        assert!(!has_tau_route_cmd(&eng.tick(11_524).bus_tx));
-        let _ = eng.tick(11_525);
-        let rerouted = eng.tick(11_585);
+        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], rec_at + 225);
+        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], rec_at + 825);
+        assert!(!has_tau_route_cmd(&eng.tick(rec_at + 924).bus_tx));
+        let _ = eng.tick(rec_at + 925);
+        let rerouted = eng.tick(rec_at + 985);
         assert!(rerouted.bus_tx.contains(&HwBusCommand::TauSourceSelect {
             new_src: crate::audio::AUDIO_SRC_CMUMEDIA,
             old_src: crate::audio::AUDIO_SRC_NONE,
         }));
-        let _ = eng.tick(11_645);
+        let _ = eng.tick(rec_at + 1_045);
         assert!(eng.audio.tau_gate.routed);
 
         // Aborted ACC-ON pulse (ACC OFF mid-wake while `bose=false` is deferred) cancels the
         // pending non-Bose drop so `bose_amp` never spuriously flips while ACC is OFF!
         let _ = eng.on_gpio106_acc(false, 20_000);
-        let _ = eng.tick(20_550);
-        let _ = eng.on_gpio106_acc(true, 20_600);
-        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], 20_825);
-        let _ = eng.on_gpio106_acc(false, 21_000);
-        let _ = eng.tick(23_500);
+        let q2_at = 20_000 + ACC_OFF_DEBOUNCE_MS;
+        let _ = eng.tick(q2_at + 50);
+        let _ = eng.on_gpio106_acc(true, q2_at + 100);
+        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], q2_at + 325);
+        let _ = eng.on_gpio106_acc(false, q2_at + 500);
+        let _ = eng.tick(q2_at + 3_000);
         assert!(
             eng.audio.is_bose(),
             "aborted ACC-ON pulse must cancel deferred bose=false drop"
@@ -8999,25 +9326,27 @@ mod tests {
         let _ = q.on_bus_events(&[vol_frame(11)], 950);
         assert_eq!(q.audio.media_volume(), 11);
 
-        // ACC OFF -> Quiescing -> ACC ON at 10_600:
+        // ACC OFF -> Quiescing -> ACC ON after `ACC_OFF_DEBOUNCE_MS`:
         let _ = q.on_gpio106_acc(false, 10_000);
-        let _ = q.tick(10_550);
+        let q_at = 10_000 + ACC_OFF_DEBOUNCE_MS;
+        let _ = q.tick(q_at + 50);
         assert!(q.power.quiescing);
-        let _ = q.on_gpio106_acc(true, 10_600);
+        let rec_at = q_at + 100;
+        let _ = q.on_gpio106_acc(true, rec_at);
         assert!(!q.audio.tau_gate.routed);
 
-        let q_placeholder = q.on_bus_events(&[vol_frame(0)], 10_828);
+        let q_placeholder = q.on_bus_events(&[vol_frame(0)], rec_at + 228);
         assert!(
             !find_ui(&q_placeholder).user_initiated,
             "quiesce recovery placeholder vol=0 at T_acc + 228 ms must NOT flash Volume HUD"
         );
-        let _ = q.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], 10_829);
-        let _ = q.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], 11_425);
-        assert!(has_tau_route_cmd(&q.tick(11_525).bus_tx));
-        assert!(has_tau_route_cmd(&q.tick(11_585).bus_tx));
-        assert!(has_tau_route_cmd(&q.tick(11_645).bus_tx));
+        let _ = q.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], rec_at + 229);
+        let _ = q.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], rec_at + 825);
+        assert!(has_tau_route_cmd(&q.tick(rec_at + 925).bus_tx));
+        assert!(has_tau_route_cmd(&q.tick(rec_at + 985).bus_tx));
+        assert!(has_tau_route_cmd(&q.tick(rec_at + 1_045).bus_tx));
 
-        let q_restore = q.on_bus_events(&[vol_frame(11)], 11_698);
+        let q_restore = q.on_bus_events(&[vol_frame(11)], rec_at + 1_098);
         assert_eq!(q.audio.media_volume(), 11);
         assert!(q.audio.tau_gate.is_route_confirmed());
         assert!(
@@ -9025,7 +9354,7 @@ mod tests {
             "post-route Bose vol=11 sync at T_route + 53 ms must NOT flash Volume HUD"
         );
 
-        let q_knob = q.on_bus_events(&[vol_frame(12)], 12_200);
+        let q_knob = q.on_bus_events(&[vol_frame(12)], rec_at + 1_600);
         assert!(find_ui(&q_knob).user_initiated);
         assert_eq!(find_ui(&q_knob).level, 12);
     }
@@ -9056,25 +9385,36 @@ mod tests {
             702,
         );
         let _ = eng.on_gpio106_acc(true, 10_000);
+        let _ = eng.on_bus_events(&[HwBusEvent::BatteryMv(11_400)], 10_100);
         let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], 10_225);
         assert!(eng.audio.is_bose());
 
-        // SafeShutdown arrives mid-wake while `power.acc_on` is STILL `true`: EmitShutdown mutes
-        // Bose (`TauMute(true, EVENT)`), sets `quiescing = true`, and cancels pending wake drops.
-        let ss = eng.on_bus_events(&[HwBusEvent::SafeShutdown], 10_400);
+        // SafeShutdown armed with sustained critical battery (`11.4 V`) while `power.acc_on` is
+        // STILL `true`: once `SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS` (`3_000 ms`) expires, EmitShutdown
+        // mutes Bose (`TauMute(true, EVENT)`), sets `quiescing = true`, resets `tau_gate.routed`,
+        // and blocks any subsequent TAU routing / Bose unmute or transient drop!
+        let _ = eng.on_bus_events(&[HwBusEvent::SafeShutdown], 10_400);
+        let fire_at = 10_400 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS;
+        let ss = eng.tick(fire_at);
         assert!(eng.power.acc_on);
         assert!(eng.power.quiescing);
         assert!(ss.bus_tx.contains(&HwBusCommand::TauMute {
             muted: true,
             mute_type: crate::audio::MUTE_TYPE_EVENT,
         }));
-        assert_eq!(eng.next_poll_timeout_ms(10_400), 100);
+        assert_eq!(eng.next_poll_timeout_ms(fire_at), 100);
 
-        // Even if `AmpTrim(bose=true)` arrives and time advances past both 1,200 ms fallback and
-        // 2,000 ms transient expiry (and into `powerdown_sent`), TauRouteGate MUST emit ZERO
-        // CMUMEDIA / TauMute(false) commands and MUST NOT flip `bose_amp = false`!
-        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], 10_825);
-        for t in [10_925u64, 11_200, 12_000, 12_500] {
+        // Even if `AmpTrim(bose=false / true)` arrives while quiescing and time advances into
+        // `powerdown_sent`, TauRouteGate MUST emit ZERO CMUMEDIA / TauMute(false) commands and
+        // MUST NOT flip `bose_amp = false`!
+        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], fire_at + 100);
+        let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], fire_at + 400);
+        for t in [
+            fire_at + 500,
+            fire_at + 1_200,
+            fire_at + 2_000,
+            fire_at + 2_500,
+        ] {
             let step = eng.tick(t);
             assert!(
                 !has_tau_route_cmd(&step.bus_tx),
@@ -13118,11 +13458,16 @@ mod tests {
         let _ = hold_eng.tick(61_000);
         let _ = hold_eng.tick(62_000);
         assert!(hold_eng.vehicle_warnings().has_warning(WARN_MIL));
-        // PowerAction::EmitShutdown (e.g. SafeShutdown) also clears `ig_raw` & warnings at 0 ms!
-        let _ = hold_eng.on_bus_events(&[HwBusEvent::SafeShutdown], 63_000);
+        // PowerAction::EmitShutdown (e.g. SafeShutdown under sustained critical voltage) also
+        // clears `ig_raw` & warnings immediately when quiesce begins!
+        let _ = hold_eng.on_bus_events(
+            &[HwBusEvent::BatteryMv(11_400), HwBusEvent::SafeShutdown],
+            63_000,
+        );
+        let _ = hold_eng.tick(63_000 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS);
         assert_eq!(hold_eng.vehicle_warnings().active_warning_bits(), 0);
-        let _ = hold_eng.on_gpio106_acc(true, 63_100);
-        let _ = hold_eng.tick(75_000);
+        let _ = hold_eng.on_gpio106_acc(true, 63_000 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS + 100);
+        let _ = hold_eng.tick(80_000);
         assert_eq!(
             hold_eng.vehicle_warnings().active_warning_bits(),
             0,
@@ -13182,5 +13527,177 @@ mod tests {
         let _ = fluid_eng.tick(5_200); // 1,000 ms Reset debounce expires -> both clear!
         assert_eq!(fluid_eng.body_lighting_wipers.washer_fluid_level, 0);
         assert_eq!(fluid_eng.body_lighting_wipers.brake_fluid_level, 0);
+    }
+
+    #[test]
+    fn flight_recorder_captures_edge_only_power_warnings_caps_and_gnss_entries() {
+        let mut eng =
+            MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+
+        // 1. Power / crank ride-through + genuine park + powerdown logs (mirrored in power_logs & flight!)
+        let _ = eng.on_bus_events(&[HwBusEvent::BatteryMv(11_463)], 500);
+        let acc_off = eng.on_gpio106_acc(false, 1_000);
+        assert!(acc_off
+            .power_logs
+            .iter()
+            .any(|l| l.contains("acc_off_debounce_start")));
+        let ss_arm = eng.on_bus_events(&[HwBusEvent::SafeShutdown], 1_100);
+        assert!(ss_arm
+            .power_logs
+            .iter()
+            .any(|l| l.contains("safe_shutdown_armed")));
+        let acc_on = eng.on_gpio106_acc(true, 2_200);
+        assert!(acc_on
+            .power_logs
+            .iter()
+            .any(|l| l.contains("acc_off_debounce_cancel")));
+        assert!(acc_on
+            .power_logs
+            .iter()
+            .any(|l| l.contains("safe_shutdown_cancelled")));
+
+        // 2. [caps] logged once on first decode / change, NOT on duplicate frames!
+        let cap_delta = VehicleCapabilitiesEvent {
+            observed_blocks_mask: VEH_CAP_BLK_BF01
+                | VEH_CAP_BLK_BF10
+                | mzd_protocol::VEH_CAP_BLK_C104,
+            feature_flags: VEH_CAP_FEAT_BOSE,
+            drive_type: 1,
+            fuel_capability: 1,
+            regen_type: 2,
+            amp_type: 2,
+            tire_circumference_mm: 1981,
+            ..VehicleCapabilitiesEvent::default()
+        };
+        let _ = eng.on_bus_events(&[HwBusEvent::VehicleCapabilitiesUpdate(cap_delta)], 3_000);
+        let _ = eng.on_bus_events(&[HwBusEvent::VehicleCapabilitiesUpdate(cap_delta)], 3_500);
+        let dump_caps = eng.flight.dump_text();
+        assert_eq!(
+            dump_caps.matches(" [caps] ").count(),
+            1,
+            "duplicate caps frame must not spam FlightRecorder:\n{dump_caps}"
+        );
+        assert!(dump_caps.contains("blocks=0x") && dump_caps.contains("tire_mm=1981"));
+
+        // 3. [warnings] logs allowable gate flips + emitted 0x0022 / 0x001B / 0x001A fault changes,
+        //    and NEVER spams on non-fault door/turn toggles or steady ticks!
+        let _ = eng.on_bus_events(
+            &[
+                HwBusEvent::IgnitionCtrlRaw(5),
+                HwBusEvent::IgnitionTimer5SecRaw(5),
+                HwBusEvent::VehicleWarningsUpdate(VehicleWarningsEvent {
+                    valid_mask: WARN_SRC_0157,
+                    warning_bits_lo: WARN_MIL,
+                    ..VehicleWarningsEvent::default()
+                }),
+                HwBusEvent::SafetyAdasUpdate(SafetyAdasEvent {
+                    valid_mask: SAFETY_VALID_TPMS,
+                    tpms_display: 1,
+                    tpms_lamp: 1,
+                    tpms_buzzer: 1,
+                    ..SafetyAdasEvent::default()
+                }),
+                HwBusEvent::BodyLightingWipersUpdate(BodyLightingWipersEvent {
+                    valid_mask: BODY_VALID_FBCM,
+                    exterior_lamp_mask: EXT_LAMP_HEADLIGHT_FAULT,
+                    oil_pressure_warn: 1,
+                    ..BodyLightingWipersEvent::default()
+                }),
+            ],
+            4_000,
+        );
+        let _ = eng.tick(5_000);
+        // Repeat identical non-fault door toggle & steady ticks -> 0 extra warnings lines!
+        let before_spam = eng.flight.dump_text().matches(" [warnings] ").count();
+        for t in [5_100u64, 5_200, 5_300] {
+            let _ = eng.on_bus_events(
+                &[HwBusEvent::BodyLightingWipersUpdate(
+                    BodyLightingWipersEvent {
+                        valid_mask: BODY_VALID_DOORS,
+                        doors_ajar_mask: u8::from(t % 200 == 0),
+                        ..BodyLightingWipersEvent::default()
+                    },
+                )],
+                t,
+            );
+            let _ = eng.tick(t);
+        }
+        let after_spam = eng.flight.dump_text();
+        assert_eq!(
+            after_spam.matches(" [warnings] ").count(),
+            before_spam,
+            "non-fault door toggles / steady ticks must not spam [warnings]:\n{after_spam}"
+        );
+        assert!(
+            after_spam.contains("[warnings] allow ig_raw=Some(5) ig_on_5s=true eng_run_5s=true")
+        );
+        assert!(after_spam.contains("[warnings] 0x0022 bits=0x00000001"));
+        assert!(after_spam.contains("[warnings] 0x001b adas=0x00 tpms=1/1/1"));
+        assert!(after_spam.contains("[warnings] 0x001a hl_fault=1 washer=0 brake_fluid=0 oil=1"));
+
+        // 4. [gnss] logs strictly on first epoch & (locked, quality) transitions, NOT sats-only jitter!
+        let fix_unlocked = GnssFixObservation {
+            observed_mono_ms: 6_000,
+            utc_ms: None,
+            fix_quality: mzd_protocol::GnssFixQuality::Invalid,
+            satellites: 0,
+            lat_e7: None,
+            lon_e7: None,
+            alt_mm: None,
+            geoid_sep_mm: None,
+            speed_cm_s: None,
+            heading_mdeg: None,
+            hdop_e2: None,
+            nmea_sentences: Vec::new(),
+        };
+        let _ = eng.on_gnss_epoch(fix_unlocked, None);
+        let fix_lock_8 = GnssFixObservation {
+            observed_mono_ms: 7_000,
+            utc_ms: Some(1_766_880_000_000),
+            fix_quality: mzd_protocol::GnssFixQuality::Gps,
+            satellites: 8,
+            lat_e7: Some(374_220_000),
+            lon_e7: Some(-1_220_840_000),
+            alt_mm: None,
+            geoid_sep_mm: None,
+            speed_cm_s: None,
+            heading_mdeg: None,
+            hdop_e2: None,
+            nmea_sentences: Vec::new(),
+        };
+        let _ = eng.on_gnss_epoch(fix_lock_8.clone(), None);
+        // Sats-only fluctuation (8 -> 10 -> 9) with steady locked=true, quality=Gps -> 0 new lines!
+        for (ts, sats) in [(8_000u64, 10u8), (9_000, 9)] {
+            let mut next_fix = fix_lock_8.clone();
+            next_fix.observed_mono_ms = ts;
+            next_fix.satellites = sats;
+            let _ = eng.on_gnss_epoch(next_fix, None);
+        }
+        let dump_gnss = eng.flight.dump_text();
+        assert_eq!(
+            dump_gnss.matches(" [gnss] ").count(),
+            2,
+            "sats-only jitter must not spam [gnss]:\n{dump_gnss}"
+        );
+        assert!(dump_gnss.contains("[gnss] locked=false quality=Invalid sats=0"));
+        assert!(dump_gnss.contains("[gnss] locked=true quality=Gps sats=8"));
+
+        // 5. Genuine park -> ShutdownRequested + PowerdownReady logged in BOTH power_logs & flight!
+        let _ = eng.on_bus_events(&[HwBusEvent::BatteryMv(12_600)], 9_500);
+        let _ = eng.on_gpio106_acc(false, 10_000);
+        let shut = eng.tick(10_000 + ACC_OFF_DEBOUNCE_MS);
+        assert!(shut
+            .power_logs
+            .iter()
+            .any(|l| l.contains("acc_off_debounce_expire")));
+        assert!(shut
+            .power_logs
+            .iter()
+            .any(|l| l.contains("shutdown_requested")));
+        let pd = eng.tick(10_000 + ACC_OFF_DEBOUNCE_MS + 300);
+        assert!(pd
+            .power_logs
+            .iter()
+            .any(|l| l.contains("powerdown_ready vip_tx=0x0051:1,0x0043:0")));
     }
 }

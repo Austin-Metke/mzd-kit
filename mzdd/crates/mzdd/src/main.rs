@@ -139,7 +139,7 @@ impl PowerTeardownOps for RealPowerTeardownOps {
 
 /// Coordinates all stateful ACC-OFF teardown & recovery resources (`hostapd`/`wlan0`, `drive-diag.sh`
 /// non-exiting `SIGUSR1` fast USB flush, and `p3` ext4 RO quiesce) through explicit, symmetrical
-/// transitions so cancelled ACC-OFF / starter crank-sag (> 500 ms) can NEVER leave Wi-Fi AP,
+/// transitions so cancelled ACC-OFF / starter crank-sag (> 3 s) can NEVER leave Wi-Fi AP,
 /// road-trip USB logging, or `p3` persistence stranded!
 struct PowerTeardownController<O: PowerTeardownOps = RealPowerTeardownOps> {
     ops: O,
@@ -220,7 +220,7 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
     }
 
     /// Symmetrically restore Wi-Fi AP (`hostapd` + `wlan0`) and `p3` ext4 RW whenever ACC-OFF
-    /// shutdown is cancelled (starter crank-sag > 500 ms, ignition OFF->ON, or late ACC-ON after
+    /// shutdown is cancelled (starter crank-sag > 3 s, ignition OFF->ON, or late ACC-ON after
     /// Stealth Pre-Wake). `drive-diag.sh` received `SIGUSR1` (not `SIGTERM`), so it stays alive!
     fn recover_on_acc_on(
         &mut self,
@@ -504,6 +504,51 @@ fn parse_region_str(raw: &str) -> VehicleRegion {
         "EU" | "EUROPE" => VehicleRegion::Europe,
         "JP" | "JAPAN" => VehicleRegion::Japan,
         _ => VehicleRegion::Unknown,
+    }
+}
+
+/// Compute whether the LVDS Display MCU should be held in Stock SleepMode (mode 6, `PWM=0`):
+/// dark during BOTH Door-Open Stealth Pre-Wake (`stealth_dark`) and ACC-OFF / LowVoltage
+/// `quiescing`, overridden immediately whenever hardware/VIP Reverse is engaged (`FMVSS 111`).
+#[inline]
+fn compute_lvds_sleep_dark(stealth_dark: bool, quiescing: bool, eff_reverse: bool) -> bool {
+    (stealth_dark || quiescing) && !eff_reverse
+}
+
+/// Apply immediate LVDS blanking BEFORE `power_teardown` (`enter_quiesce` / `prepare_powerdown_diag`)
+/// without prematurely waking the backlight before `server.dispatch_outputs()` delivers `EvtPower`
+/// and `EvtDisplay` to connected Guests.
+#[inline]
+fn pre_dispatch_lvds_blank(
+    stealth_dark_atomic: &AtomicBool,
+    desired_pwm_atomic: &AtomicU16,
+    sleep_dark: bool,
+    effective_pwm: u16,
+) {
+    if sleep_dark {
+        stealth_dark_atomic.store(true, Ordering::Release);
+        desired_pwm_atomic.store(0, Ordering::Release);
+    } else if effective_pwm == 0 {
+        desired_pwm_atomic.store(0, Ordering::Release);
+    }
+}
+
+/// Synchronize LVDS sleep/PWM and wake generation strictly AFTER `server.dispatch_outputs()` so
+/// Guests always observe updated `state.shm` + `EvtPower` / `EvtDisplay` ahead of backlight wake,
+/// while preserving `quiescing` sleep-dark mode across the post-dispatch resync.
+#[inline]
+fn post_dispatch_lvds_sync(
+    stealth_dark_atomic: &AtomicBool,
+    desired_pwm_atomic: &AtomicU16,
+    lvds_wake_gen: &AtomicU32,
+    sleep_dark: bool,
+    effective_pwm: u16,
+    lvds_wake_requested: bool,
+) {
+    stealth_dark_atomic.store(sleep_dark, Ordering::Release);
+    desired_pwm_atomic.store(effective_pwm, Ordering::Release);
+    if lvds_wake_requested {
+        lvds_wake_gen.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1083,6 +1128,10 @@ fn main() {
         let tick_out = server.engine.tick(now_ms);
         merge_step(&mut agg, tick_out);
 
+        for line in agg.power_logs.drain(..) {
+            eprintln!("mzdd: [power] {line}");
+        }
+
         if let Some(rec) = agg.first_commander_rx.take() {
             eprintln!(
                 "MZDD_FIRST_COMMANDER_RX: t_mono_ms={} {}",
@@ -1121,16 +1170,21 @@ fn main() {
             }
         }
 
-        // Store `stealth_dark` (including ACC-OFF / LowVoltage quiesce blanking!) and post-DRM-gated
-        // PWM BEFORE bumping `lvds_wake_gen` so `mzd-lvds` observes both via Release-Acquire ordering
-        // and immediately sends `PWM=0 + SleepMode 6` on ACC-OFF!
-        let lvds_sleep_dark =
-            (server.engine.power.stealth_dark || server.engine.power.quiescing) && !eff_reverse;
-        stealth_dark.store(lvds_sleep_dark, Ordering::Release);
-        desired_pwm.store(server.engine.effective_lvds_pwm(), Ordering::Release);
-        if agg.lvds_wake_requested {
-            lvds_wake_gen.fetch_add(1, Ordering::Release);
-        }
+        // Apply immediate LVDS blanking (`PWM=0 + SleepMode 6`) BEFORE `power_teardown`
+        // (`enter_quiesce` / `prepare_powerdown_diag`), while deferring non-zero wake PWM and
+        // `lvds_wake_gen` bumps until strictly AFTER `server.dispatch_outputs(&mut agg)` so
+        // Guests receive `EvtPower` / `EvtDisplay` ahead of Display MCU backlight wake!
+        let pre_lvds_sleep_dark = compute_lvds_sleep_dark(
+            server.engine.power.stealth_dark,
+            server.engine.power.quiescing,
+            eff_reverse,
+        );
+        pre_dispatch_lvds_blank(
+            &stealth_dark,
+            &desired_pwm,
+            pre_lvds_sleep_dark,
+            server.engine.effective_lvds_pwm(),
+        );
         // Offload normal `hw-prefs.cfg` detents asynchronously (0 us reactor stall!).
         // Coordinate ACC-OFF AP teardown (`hostapd`/`wlan0`), non-exiting `drive-diag.sh` SIGUSR1
         // USB flush, cancelled-ACC-OFF / starter crank-sag recovery, and pre-powerdown `p3` ext4 RO
@@ -1384,10 +1438,22 @@ fn main() {
         // Dispatch HW/tick outputs once (dead clients evicted here also update DRM failover state).
         server.dispatch_outputs(&mut agg);
 
-        // Re-sync post-DRM-gated PWM & stealth state before spawning failover in case dead-client
-        // eviction above just armed `DRM_FAILOVER` on a cold-boot Reverse transition or crash-loop.
-        stealth_dark.store(server.engine.power.stealth_dark, Ordering::Release);
-        desired_pwm.store(server.engine.effective_lvds_pwm(), Ordering::Release);
+        // Re-sync post-DRM-gated PWM, `stealth_dark || quiescing` sleep state, and `lvds_wake_gen`
+        // strictly AFTER `dispatch_outputs` so Guests receive `EvtPower` / `EvtDisplay` ahead of
+        // backlight wake and `Quiescing` never gets clobbered back to `stealth_dark = false`!
+        let post_lvds_sleep_dark = compute_lvds_sleep_dark(
+            server.engine.power.stealth_dark,
+            server.engine.power.quiescing,
+            server.engine.dual_rev.is_effective_reverse(),
+        );
+        post_dispatch_lvds_sync(
+            &stealth_dark,
+            &desired_pwm,
+            &lvds_wake_gen,
+            post_lvds_sleep_dark,
+            server.engine.effective_lvds_pwm(),
+            agg.lvds_wake_requested,
+        );
 
         // Level-triggered sync guarantees zero DRM master contention between `DrmFailoverController`
         // (`ReverseCamera`/`CrashLoopBanner`) and `BootPromptHost` (`mzd-boot usb-prompt`).
@@ -1498,7 +1564,14 @@ fn main() {
             // If a reboot returned (e.g. error or inline non-Path-A boot menu), restore worker
             // threads & LVDS brightness state cleanly so the UI never stays stranded dark.
             lvds_sleep_on_stop.store(false, Ordering::Release);
-            stealth_dark.store(server.engine.power.stealth_dark, Ordering::Release);
+            stealth_dark.store(
+                compute_lvds_sleep_dark(
+                    server.engine.power.stealth_dark,
+                    server.engine.power.quiescing,
+                    server.engine.dual_rev.is_effective_reverse(),
+                ),
+                Ordering::Release,
+            );
             desired_pwm.store(server.engine.effective_lvds_pwm(), Ordering::Release);
             #[cfg(target_os = "linux")]
             if !SHUTDOWN_FLAG.load(Ordering::Relaxed) && worker_handles.is_empty() {
@@ -1961,7 +2034,7 @@ mod tests {
         let mut ctrl = PowerTeardownController::with_ops(ops);
         let mut flight = mzdd_core::flight::FlightRecorder::default();
 
-        // 1. Starter crank-sag > 500 ms -> ShutdownRequested triggers AP teardown + non-exiting SIGUSR1.
+        // 1. Starter crank-sag > 3 s -> ShutdownRequested triggers AP teardown + non-exiting SIGUSR1.
         assert!(ctrl.enter_quiesce(&mut flight, 500));
         assert!(
             !ctrl.enter_quiesce(&mut flight, 600),
@@ -2046,5 +2119,57 @@ mod tests {
             "must not race /init to launch hostapd when AP was never up: {:?}",
             ctrl.ops.events
         );
+    }
+
+    #[test]
+    fn lvds_sleep_dark_preserves_quiescing_and_defers_wake_until_after_dispatch() {
+        // 1. `compute_lvds_sleep_dark` holds Mode 6 SleepDark during stealth OR quiescing unless Reverse!
+        assert!(!compute_lvds_sleep_dark(false, false, false));
+        assert!(compute_lvds_sleep_dark(true, false, false));
+        assert!(compute_lvds_sleep_dark(false, true, false));
+        assert!(compute_lvds_sleep_dark(true, true, false));
+        assert!(!compute_lvds_sleep_dark(true, false, true));
+        assert!(!compute_lvds_sleep_dark(false, true, true));
+        assert!(!compute_lvds_sleep_dark(true, true, true));
+
+        // 2. ACC-OFF Quiescing: pre-dispatch blanks immediately, and post-dispatch preserves
+        //    `stealth_dark = true` (never clobbering Mode 6 back to false!).
+        let stealth = AtomicBool::new(false);
+        let pwm = AtomicU16::new(2_500);
+        let wake_gen = AtomicU32::new(1);
+        let q_dark = compute_lvds_sleep_dark(false, true, false);
+        assert!(q_dark);
+        pre_dispatch_lvds_blank(&stealth, &pwm, q_dark, 0);
+        assert!(stealth.load(Ordering::Acquire));
+        assert_eq!(pwm.load(Ordering::Acquire), 0);
+        post_dispatch_lvds_sync(&stealth, &pwm, &wake_gen, q_dark, 0, false);
+        assert!(
+            stealth.load(Ordering::Acquire),
+            "post-dispatch sync must preserve stealth_dark=true while quiescing"
+        );
+        assert_eq!(pwm.load(Ordering::Acquire), 0);
+        assert_eq!(wake_gen.load(Ordering::Acquire), 1);
+
+        // 3. Post-quiesce ACC-ON recovery: pre-dispatch MUST NOT wake PWM or bump `lvds_wake_gen`
+        //    before `server.dispatch_outputs()` delivers `EvtPower` / `EvtDisplay` to Guests;
+        //    post-dispatch clears `stealth_dark`, restores PWM, and bumps `lvds_wake_gen`!
+        let r_dark = compute_lvds_sleep_dark(false, false, false);
+        assert!(!r_dark);
+        pre_dispatch_lvds_blank(&stealth, &pwm, r_dark, 2_500);
+        assert!(
+            stealth.load(Ordering::Acquire),
+            "pre-dispatch must not clear stealth_dark before EvtPower dispatch"
+        );
+        assert_eq!(
+            pwm.load(Ordering::Acquire),
+            0,
+            "pre-dispatch must not raise non-zero PWM before EvtPower dispatch"
+        );
+        assert_eq!(wake_gen.load(Ordering::Acquire), 1);
+
+        post_dispatch_lvds_sync(&stealth, &pwm, &wake_gen, r_dark, 2_500, true);
+        assert!(!stealth.load(Ordering::Acquire));
+        assert_eq!(pwm.load(Ordering::Acquire), 2_500);
+        assert_eq!(wake_gen.load(Ordering::Acquire), 2);
     }
 }

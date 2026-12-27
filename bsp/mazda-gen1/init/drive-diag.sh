@@ -109,6 +109,8 @@ LOG_SRC_DIR="${MZD_DIAG_LOG_SRC_DIR:-/tmp}"
 GUEST_LOG_DIR="${MZD_GUEST_LOG_DIR:-/tmp/mzd-guest-logs}"
 MZDCTL_CMD="${MZD_DIAG_MZDCTL_CMD:-/usr/bin/mzdctl}"
 MZD_HAL_SOCK="${MZD_DIAG_HAL_SOCK:-/run/mzd/hal.sock}"
+MZD_STATE_SHM="${MZD_DIAG_STATE_SHM:-}"
+HW_PREFS_FILE="${MZD_DIAG_HW_PREFS_FILE:-/var/lib/mzd/system/hw-prefs.cfg}"
 RUN_DIR="${MZD_DIAG_RUN_DIR:-/run/mzd-init}"
 SHM_CAM="${MZD_DIAG_SHM_CAM:-/run/mzd/camera.shm}"
 BTCTL_CMD="${MZD_DIAG_BTCTL_CMD:-/usr/bin/bluetoothctl}"
@@ -276,6 +278,9 @@ TELEM_LOG_TRIM_KEEP_BYTES=12582912  # Keep 12 MiB when trimming at 16 MiB
 WIFI_1HZ_LOG_MAX_BYTES=4194304  # 4 MiB RAM cap for 1 Hz Wi-Fi spike telemetry
 WIFI_1HZ_LOG_TRIM_KEEP_BYTES=3145728  # Keep 3 MiB when trimming at 4 MiB
 FLIGHT_REC_MAX_BYTES=262144     # 256 KiB rendered text cap for `mzdctl diag` 64 KiB ring
+MZDCTL_STATUS_MAX_BYTES=65536   # 64 KiB rendered text cap for `mzdctl status`
+HW_PREFS_MAX_BYTES=16384        # 16 KiB hard cap matching mzdd-core `MAX_PREFS_FILE_BYTES`
+DIAG_WARN_STDERR_MAX_BYTES=256  # Bound logged command stderr lines to <= 256 bytes
 GUEST_LOG_MAX_FILES=16
 
 # USB log root directory (defaults strictly to `mzd-drive-logs`, optional safe MZD_DIAG_ROOT_DIR override).
@@ -1423,27 +1428,138 @@ append_telemetry_sample() {
         >> "$TELEM_LOG" 2>/dev/null || true
 }
 
+_read_bounded_err_line() {
+    _rbe_file="$1"
+    [ -f "$_rbe_file" ] && [ ! -L "$_rbe_file" ] && [ -s "$_rbe_file" ] || {
+        printf '%s' "(empty)"
+        return 0
+    }
+    _rbe_txt=$(LC_ALL=C head -c "$DIAG_WARN_STDERR_MAX_BYTES" "$_rbe_file" 2>/dev/null \
+        | LC_ALL=C tr '\r\n\t' '   ' \
+        | LC_ALL=C tr -cd '\040-\176' 2>/dev/null || true)
+    # Collapse leading/trailing spaces cleanly in pure POSIX sh.
+    while [ "${_rbe_txt# }" != "$_rbe_txt" ]; do _rbe_txt="${_rbe_txt# }"; done
+    while [ "${_rbe_txt% }" != "$_rbe_txt" ]; do _rbe_txt="${_rbe_txt% }"; done
+    if [ -n "$_rbe_txt" ]; then
+        printf '%s' "$_rbe_txt"
+    else
+        printf '%s' "(non-printable)"
+    fi
+}
+
+_copy_flight_recorder_fallback() {
+    _fr_fb_dst="$1"
+    _fr_fb_src="${LOG_SRC_DIR}/mzdd-flight-recorder.txt"
+    if [ -f "$_fr_fb_src" ] && [ ! -L "$_fr_fb_src" ] && [ -r "$_fr_fb_src" ]; then
+        copy_bounded_log "$_fr_fb_src" "$_fr_fb_dst" "$FLIGHT_REC_MAX_BYTES"
+    fi
+}
+
 capture_mzdd_flight_recorder() {
     fr_dst="$1"
-    [ -x "$MZDCTL_CMD" ] && [ ! -L "$MZDCTL_CMD" ] || return 0
-    [ -S "$MZD_HAL_SOCK" ] && [ ! -L "$MZD_HAL_SOCK" ] || return 0
+    if [ ! -x "$MZDCTL_CMD" ] || [ -L "$MZDCTL_CMD" ] || [ ! -S "$MZD_HAL_SOCK" ] || [ -L "$MZD_HAL_SOCK" ]; then
+        _copy_flight_recorder_fallback "$fr_dst"
+        return 0
+    fi
     fr_run_dir=$(dirname "$MZD_HAL_SOCK")
     fr_tmp="${fr_dst}.tmp.$$"
-    rm -f "$fr_tmp" 2>/dev/null || true
-    fr_ok=0
+    fr_err="${fr_dst}.err.$$"
+    rm -f "$fr_tmp" "$fr_err" 2>/dev/null || true
+    fr_rc=0
     if command -v timeout >/dev/null 2>&1; then
-        if MZD_RUN_DIR="$fr_run_dir" timeout 2 "$MZDCTL_CMD" diag > "$fr_tmp" 2>/dev/null; then
-            fr_ok=1
-        fi
+        MZD_RUN_DIR="$fr_run_dir" timeout 2 "$MZDCTL_CMD" diag > "$fr_tmp" 2> "$fr_err" || fr_rc=$?
     else
-        if MZD_RUN_DIR="$fr_run_dir" "$MZDCTL_CMD" diag > "$fr_tmp" 2>/dev/null; then
-            fr_ok=1
-        fi
+        MZD_RUN_DIR="$fr_run_dir" "$MZDCTL_CMD" diag > "$fr_tmp" 2> "$fr_err" || fr_rc=$?
     fi
-    if [ "$fr_ok" -eq 1 ] && [ -s "$fr_tmp" ]; then
+    if [ "$fr_rc" -eq 0 ] && [ -s "$fr_tmp" ]; then
         copy_bounded_log "$fr_tmp" "$fr_dst" "$FLIGHT_REC_MAX_BYTES"
+    else
+        fr_err_line=$(_read_bounded_err_line "$fr_err")
+        echo "DRIVE_DIAG_WARN: mzdctl diag failed rc=${fr_rc} err=${fr_err_line}" >&2
+        _copy_flight_recorder_fallback "$fr_dst"
     fi
-    rm -f "$fr_tmp" 2>/dev/null || true
+    rm -f "$fr_tmp" "$fr_err" 2>/dev/null || true
+    return 0
+}
+
+capture_mzdctl_status() {
+    st_dst="$1"
+    [ -x "$MZDCTL_CMD" ] && [ ! -L "$MZDCTL_CMD" ] || return 0
+    st_shm="${MZD_STATE_SHM:-$(dirname "$MZD_HAL_SOCK")/state.shm}"
+    [ -f "$st_shm" ] && [ ! -L "$st_shm" ] || return 0
+    st_run_dir=$(dirname "$st_shm")
+    st_tmp="${st_dst}.tmp.$$"
+    st_err="${st_dst}.err.$$"
+    rm -f "$st_tmp" "$st_err" 2>/dev/null || true
+    st_rc=0
+    if command -v timeout >/dev/null 2>&1; then
+        MZD_RUN_DIR="$st_run_dir" timeout 2 "$MZDCTL_CMD" status > "$st_tmp" 2> "$st_err" || st_rc=$?
+    else
+        MZD_RUN_DIR="$st_run_dir" "$MZDCTL_CMD" status > "$st_tmp" 2> "$st_err" || st_rc=$?
+    fi
+    if [ "$st_rc" -eq 0 ] && [ -s "$st_tmp" ]; then
+        copy_bounded_log "$st_tmp" "$st_dst" "$MZDCTL_STATUS_MAX_BYTES"
+    else
+        st_err_line=$(_read_bounded_err_line "$st_err")
+        echo "DRIVE_DIAG_WARN: mzdctl status failed rc=${st_rc} err=${st_err_line}" >&2
+    fi
+    rm -f "$st_tmp" "$st_err" 2>/dev/null || true
+    return 0
+}
+
+# Capture sanitized Layer-1 `hw-prefs.cfg` strictly via regular-file, <= 16 KiB, and exact
+# allowlist filtering matching `mzdd-core/src/prefs.rs` (zero PII/secrets possible even if
+# future keys are added).
+capture_hw_prefs_sanitized() {
+    hp_dst="$1"
+    [ -n "$HW_PREFS_FILE" ] || return 0
+    if [ -L "$HW_PREFS_FILE" ]; then
+        echo "DRIVE_DIAG_WARN: refusing symlink hw-prefs ($HW_PREFS_FILE)" >&2
+        return 0
+    fi
+    [ -f "$HW_PREFS_FILE" ] && [ -r "$HW_PREFS_FILE" ] || return 0
+    hp_sz=$(_file_size "$HW_PREFS_FILE")
+    if [ "$hp_sz" -le 0 ]; then
+        return 0
+    fi
+    if [ "$hp_sz" -gt "$HW_PREFS_MAX_BYTES" ]; then
+        echo "DRIVE_DIAG_WARN: refusing oversized hw-prefs (${hp_sz}B > ${HW_PREFS_MAX_BYTES}B)" >&2
+        return 0
+    fi
+    hp_tmp="${hp_dst}.tmp.$$"
+    rm -f "$hp_tmp" 2>/dev/null || true
+    : > "$hp_tmp" 2>/dev/null || return 0
+    while IFS= read -r hp_line || [ -n "$hp_line" ]; do
+        hp_line="${hp_line%"$CR"}"
+        case "$hp_line" in
+            *=*) ;;
+            *) continue ;;
+        esac
+        hp_key="${hp_line%%=*}"
+        hp_val="${hp_line#*=}"
+        case "$hp_key" in
+            version|night_mode|day_pct|night_pct|night_trim|screen_off_timeout|wake_for_nav|\
+            media_vol|nav_vol|call_vol|music_muted|camera_ever_detected|hud_equipped|\
+            ieloop_equipped|eq_bass|eq_treble|eq_fade|eq_balance|eq_speed_volume|\
+            eq_centerpoint|eq_audiopilot)
+                ;;
+            *)
+                continue
+                ;;
+        esac
+        case "$hp_val" in
+            ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*)
+                continue
+                ;;
+        esac
+        [ "${#hp_val}" -le 64 ] || continue
+        printf '%s=%s\n' "$hp_key" "$hp_val" >> "$hp_tmp" 2>/dev/null || true
+    done < "$HW_PREFS_FILE"
+    if [ -s "$hp_tmp" ]; then
+        mv -f "$hp_tmp" "$hp_dst" 2>/dev/null || rm -f "$hp_tmp" 2>/dev/null || true
+    else
+        rm -f "$hp_tmp" 2>/dev/null || true
+    fi
     return 0
 }
 
@@ -1699,18 +1815,23 @@ stage_ram_snapshot() {
         vpu-daemon.log.prev; do
         copy_bounded_log "$LOG_SRC_DIR/$lf" "$STAGE_DIR/logs/$lf" "$LOG_COPY_MAX_BYTES"
     done
-    # 6. Layer-1 `mzdd` 64 KiB Flight Recorder trace:
+    # 6. Layer-1 `mzdd` 64 KiB Flight Recorder trace, lock-free `mzdctl status` (`state.shm`),
+    #    and strictly allowlisted sanitized `hw-prefs.cfg`:
     #    - On fast `SIGTERM` shutdown (`FAST_SHUTDOWN=1`), skip live `mzdctl diag` socket IPC
     #      so `mzdd` can never deadlock while waiting <= 800 ms for `drive-diag.sh` to flush!
     #      Instead copy `/tmp/mzdd-flight-recorder.txt` pre-dumped atomically by `mzdd` before SIGTERM.
-    #    - On normal periodic/edge flushes, query `mzdctl diag` live (bounded <= 2 s).
+    #    - On normal periodic/edge flushes, query `mzdctl diag` live (bounded <= 2 s), logging any
+    #      error + falling back to `/tmp/mzdd-flight-recorder.txt` on failure.
     if [ "${FAST_SHUTDOWN:-0}" = "1" ]; then
-        if [ -f "${LOG_SRC_DIR}/mzdd-flight-recorder.txt" ] && [ ! -L "${LOG_SRC_DIR}/mzdd-flight-recorder.txt" ]; then
-            copy_bounded_log "${LOG_SRC_DIR}/mzdd-flight-recorder.txt" "$STAGE_DIR/logs/mzdd-flight-recorder.txt" "$FLIGHT_REC_MAX_BYTES"
-        fi
+        _copy_flight_recorder_fallback "$STAGE_DIR/logs/mzdd-flight-recorder.txt"
     else
         capture_mzdd_flight_recorder "$STAGE_DIR/logs/mzdd-flight-recorder.txt"
     fi
+    capture_mzdctl_status "$STAGE_DIR/logs/mzdctl-status.txt"
+    capture_hw_prefs_sanitized "$STAGE_DIR/logs/hw-prefs.cfg"
+    # Stage `drive-diag.log` AFTER the captures above so any `DRIVE_DIAG_WARN` emitted in this
+    # snapshot is immediately flushed to USB in the same cycle.
+    stage_append_only_log "logs/drive-diag.log" "$LOG_SRC_DIR/drive-diag.log" "$LOG_COPY_MAX_BYTES"
     # 7. Compatible User UI / Guest structured logs from `$MZD_GUEST_LOG_DIR` (non-symlink regular files only)
     sweep_guest_logs "$STAGE_DIR/logs/guest"
     for cr_f in "$LOG_SRC_DIR"/crash-*.txt; do

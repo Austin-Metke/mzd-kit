@@ -4,7 +4,7 @@
 //! Implements the normalized `/run/mzd/{state.shm,camera.shm,input.sock,hal.sock,healthy}` contract
 //! directly using `mzd-protocol` single-source-of-truth constants and helpers — with ZERO Mazda
 //! hardware normalization quirks (no VIP SPI framing, no 180 ms VIP reverse debounce, no 500 ms TAU
-//! boot burst filter, no 6 s crank-sag ACC debounce, no LVDS PWM curves).
+//! boot burst filter, no 3 s crank-sag ACC debounce, no LVDS PWM curves).
 //!
 //! Verified in CI against real trace-driven `mzdd-core` by the `mzd-conformance` test suite.
 
@@ -2372,7 +2372,7 @@ impl ApiMockState {
                     out.broadcast.push(self.power_event(now_ms));
                     out.broadcast.push(self.lifecycle_event());
                 } else {
-                    // Pure API-level mock: immediate normalized quiesce (no 6 s Mazda crank-sag delay).
+                    // Pure API-level mock: immediate normalized quiesce (no 3 s Mazda crank-sag delay).
                     self.release_hud_owner_for_safety(out);
                     self.quiescing = true;
                     self.prewake_active = false;

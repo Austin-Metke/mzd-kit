@@ -7698,6 +7698,162 @@ else
     fail "GNSS DTS strap-parity (21x-7): DTS missing expected pinctrl_hog/lvds-ms-hog or still contains static GNSS hogs"
 fi
 
+# ==============================================================================
+# TEST 21y: drive-diag.sh Q3 hardening — mzdctl diag stderr+fallback, drive-diag.log,
+#           mzdctl status, and strictly allowlisted hw-prefs.cfg sanitization
+# ==============================================================================
+echo "[21y] Testing drive-diag.sh mzdctl diag fallback, mzdctl status, drive-diag.log & hw-prefs.cfg sanitization..."
+Q3_ROOT="${TMP_ROOT}/q3-diag"
+Q3_SOCK_DIR="$(mktemp -d /tmp/mzd-q3-sock.XXXXXX)"
+Q3_USB="${Q3_ROOT}/usb"
+Q3_LOGS="${Q3_ROOT}/logs"
+Q3_RUN="${Q3_ROOT}/run"
+Q3_STAGE="${Q3_ROOT}/stage"
+mkdir -p "$Q3_USB" "$Q3_LOGS" "$Q3_RUN"
+: > "$Q3_USB/MZD_DRIVE_DIAG"
+
+# Create pre-dumped fallback flight recorder + state.shm + AF_UNIX hal.sock
+printf '0000009000ms power fallback_flight_recorder_ok\n' > "$Q3_LOGS/mzdd-flight-recorder.txt"
+printf 'MZDS' > "$Q3_SOCK_DIR/state.shm"
+python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1]); s.close()' "$Q3_SOCK_DIR/hal.sock"
+
+# Mock mzdctl: `diag` fails with long stderr (>300 bytes) to verify bounded 256 B warning + fallback;
+# `status` succeeds cleanly.
+Q3_MOCK_MZDCTL="${Q3_ROOT}/mock-mzdctl.sh"
+cat > "$Q3_MOCK_MZDCTL" << 'Q3_MZDCTL_EOF'
+#!/bin/sh
+if [ "$1" = "diag" ]; then
+    printf 'error: hal.sock recv failed: invalid HAL field value: setting_key_id %0300d\n' 0 >&2
+    exit 1
+elif [ "$1" = "status" ]; then
+    printf 'power_phase=Running\nacc_on=true\nbattery_mv=12650\n'
+    exit 0
+fi
+exit 2
+Q3_MZDCTL_EOF
+chmod 755 "$Q3_MOCK_MZDCTL"
+
+# Valid hw-prefs.cfg containing all 21 allowlisted keys + unknown/secret/PII/bad-value lines
+Q3_PREFS="${Q3_ROOT}/hw-prefs.cfg"
+cat > "$Q3_PREFS" << 'Q3_PREFS_EOF'
+# comment line should be skipped
+version=1
+night_mode=auto
+day_pct=80
+night_pct=40
+night_trim=-2
+screen_off_timeout=0
+wake_for_nav=1
+media_vol=24
+nav_vol=28
+call_vol=30
+music_muted=0
+camera_ever_detected=1
+hud_equipped=1
+ieloop_equipped=none
+eq_bass=2
+eq_treble=-1
+eq_fade=0
+eq_balance=1
+eq_speed_volume=3
+eq_centerpoint=0
+eq_audiopilot=1
+wifi_psk=SUPER_SECRET_PASSWORD
+vehicle_vin=SYNTHETIC_TEST_ID
+bt_mac=AA:BB:CC:DD:EE:FF
+unknown_future_key=hello
+media_vol=24;rm -rf /
+night_mode=day with space
+Q3_PREFS_EOF
+
+MZD_DIAG_MZDCTL_CMD="$Q3_MOCK_MZDCTL" \
+    MZD_DIAG_HAL_SOCK="$Q3_SOCK_DIR/hal.sock" \
+    MZD_DIAG_STATE_SHM="$Q3_SOCK_DIR/state.shm" \
+    MZD_DIAG_HW_PREFS_FILE="$Q3_PREFS" \
+    MZD_DIAG_LOG_SRC_DIR="$Q3_LOGS" \
+    MZD_DIAG_RUN_DIR="$Q3_RUN" \
+    MZD_DIAG_STAGE_DIR="$Q3_STAGE" \
+    MZD_DIAG_ADV_LOG="${Q3_ROOT}/adv.log" \
+    MZD_DIAG_HEAVY_CAM="${Q3_ROOT}/cam.txt" \
+    MZD_DIAG_HEAVY_HW="${Q3_ROOT}/hw.txt" \
+    MZD_DIAG_TELEM_LOG="${Q3_ROOT}/telem.jsonl" \
+    MZD_DIAG_REVERSE_FILE="${Q3_RUN}/reverse-active" \
+    MZD_DIAG_GPIO43_FILE="${Q3_RUN}/gpio43" \
+    MZD_CMUBOOT_LOCK_DIR="${Q3_RUN}/cmuboot.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$Q3_USB" --once > "$Q3_LOGS/drive-diag.log" 2>&1
+
+Q3_OUT_LOGS="$Q3_USB/mzd-drive-logs/latest/logs"
+if grep -Fq 'fallback_flight_recorder_ok' "$Q3_OUT_LOGS/mzdd-flight-recorder.txt" \
+    && grep -Fq 'DRIVE_DIAG_WARN: mzdctl diag failed rc=1 err=error: hal.sock recv failed:' "$Q3_OUT_LOGS/drive-diag.log" \
+    && grep -Fq 'power_phase=Running' "$Q3_OUT_LOGS/mzdctl-status.txt" \
+    && grep -Fq 'battery_mv=12650' "$Q3_OUT_LOGS/mzdctl-status.txt"; then
+    pass "drive-diag Q3 (21y-1): mzdctl diag failure logs bounded stderr into drive-diag.log, falls back to mzdd-flight-recorder.txt, and captures mzdctl-status.txt"
+else
+    fail "drive-diag Q3 (21y-1): missing fallback flight recorder, drive-diag.log warning, or mzdctl-status.txt"
+fi
+
+# Verify bounded stderr warning line stays concise (<= 360 chars total despite >350-byte stderr input)
+Q3_WARN_LEN="$(grep -F 'DRIVE_DIAG_WARN: mzdctl diag failed' "$Q3_OUT_LOGS/drive-diag.log" | head -n 1 | wc -c | tr -d ' \t\r\n')"
+if [ "${Q3_WARN_LEN:-999}" -le 360 ]; then
+    pass "drive-diag Q3 (21y-2): mzdctl diag failure warning stderr is strictly bounded (${Q3_WARN_LEN} B)"
+else
+    fail "drive-diag Q3 (21y-2): mzdctl diag warning line unexpectedly long (${Q3_WARN_LEN} B)"
+fi
+
+# Verify hw-prefs.cfg kept all 21 valid keys and stripped all unknown/secret/PII/unsafe lines
+Q3_PREFS_OUT="$Q3_OUT_LOGS/hw-prefs.cfg"
+Q3_PREFS_LINES="$(wc -l < "$Q3_PREFS_OUT" 2>/dev/null | tr -d ' \t\r\n')"
+if [ "$Q3_PREFS_LINES" = "21" ] \
+    && grep -Fxq 'version=1' "$Q3_PREFS_OUT" \
+    && grep -Fxq 'night_trim=-2' "$Q3_PREFS_OUT" \
+    && grep -Fxq 'hud_equipped=1' "$Q3_PREFS_OUT" \
+    && grep -Fxq 'ieloop_equipped=none' "$Q3_PREFS_OUT" \
+    && grep -Fxq 'eq_audiopilot=1' "$Q3_PREFS_OUT" \
+    && ! grep -Eq 'wifi_psk|SUPER_SECRET|vehicle_vin|SYNTHETIC_TEST|bt_mac|unknown_future_key|rm -rf|with space' "$Q3_PREFS_OUT"; then
+    pass "drive-diag Q3 (21y-3): hw-prefs.cfg preserves exact 21 allowlisted keys and strips unknown/secret/PII/unsafe lines"
+else
+    fail "drive-diag Q3 (21y-3): hw-prefs.cfg sanitization mismatch (lines=${Q3_PREFS_LINES})"
+fi
+
+# Verify symlink hw-prefs.cfg and >16 KiB hw-prefs.cfg fail closed with zero output
+Q3_SYM_PREFS="${Q3_ROOT}/hw-prefs-sym.cfg"
+ln -sf "$Q3_PREFS" "$Q3_SYM_PREFS"
+Q3_BIG_PREFS="${Q3_ROOT}/hw-prefs-big.cfg"
+python3 -c 'import sys; open(sys.argv[1], "w").write("version=1\n" + ("# padding\n" * 2000))' "$Q3_BIG_PREFS"
+
+Q3_USB_SYM="${Q3_ROOT}/usb-sym"
+Q3_USB_BIG="${Q3_ROOT}/usb-big"
+mkdir -p "$Q3_USB_SYM" "$Q3_USB_BIG"
+: > "$Q3_USB_SYM/MZD_DRIVE_DIAG"
+: > "$Q3_USB_BIG/MZD_DRIVE_DIAG"
+
+MZD_DIAG_HW_PREFS_FILE="$Q3_SYM_PREFS" \
+    MZD_DIAG_LOG_SRC_DIR="$Q3_LOGS" \
+    MZD_DIAG_RUN_DIR="${Q3_RUN}-sym" \
+    MZD_DIAG_STAGE_DIR="${Q3_STAGE}-sym" \
+    MZD_CMUBOOT_LOCK_DIR="${Q3_RUN}-sym.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$Q3_USB_SYM" --once > "${Q3_ROOT}/sym.log" 2>&1
+
+MZD_DIAG_HW_PREFS_FILE="$Q3_BIG_PREFS" \
+    MZD_DIAG_LOG_SRC_DIR="$Q3_LOGS" \
+    MZD_DIAG_RUN_DIR="${Q3_RUN}-big" \
+    MZD_DIAG_STAGE_DIR="${Q3_STAGE}-big" \
+    MZD_CMUBOOT_LOCK_DIR="${Q3_RUN}-big.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$Q3_USB_BIG" --once > "${Q3_ROOT}/big.log" 2>&1
+
+if [ ! -e "$Q3_USB_SYM/mzd-drive-logs/latest/logs/hw-prefs.cfg" ] \
+    && grep -Fq 'refusing symlink hw-prefs' "${Q3_ROOT}/sym.log" \
+    && [ ! -e "$Q3_USB_BIG/mzd-drive-logs/latest/logs/hw-prefs.cfg" ] \
+    && grep -Fq 'refusing oversized hw-prefs' "${Q3_ROOT}/big.log"; then
+    pass "drive-diag Q3 (21y-4): symlinked and >16 KiB hw-prefs.cfg fail closed with explicit warnings"
+else
+    fail "drive-diag Q3 (21y-4): symlinked or >16 KiB hw-prefs.cfg did not fail closed"
+fi
+rm -rf "$Q3_SOCK_DIR"
+
 echo ""
 echo "=== Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed ==="
 if [ "$FAIL_COUNT" -ne 0 ]; then

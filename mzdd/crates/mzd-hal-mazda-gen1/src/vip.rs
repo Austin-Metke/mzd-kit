@@ -5035,7 +5035,7 @@ mod tests {
         assert_eq!(eng.drm_failover_mode(), DrmFailoverMode::Off);
 
         // 4. Public/Private CAN status (`0x0041` / `0x0044`) MUST NEVER drop ACC; genuine ACC OFF
-        //    via hardware `GPIO106` (`DI_ACC_SENSE`) debounces ACC_OFF_DEBOUNCE_MS (500 ms), then quiesces!
+        //    via hardware `GPIO106` (`DI_ACC_SENSE`) debounces ACC_OFF_DEBOUNCE_MS (3 s), then quiesces!
         use mzdd_core::power::ACC_OFF_DEBOUNCE_MS;
         assert!(link
             .handle_rx(VipMessage::new(MSG_SYS_POWER_STATE, &[0x02]), 3_900)
@@ -5386,7 +5386,7 @@ mod tests {
         assert_eq!(eng.drm_failover_mode(), DrmFailoverMode::Off);
 
         // 8. Public/Private CAN status (`0x0044`/`0x0041`) NEVER drop ACC; genuine hardware
-        //    `GPIO106` (`DI_ACC_SENSE`) ACC-OFF -> 6 s crank-sag debounce -> quiesce -> ACC-ON return!
+        //    `GPIO106` (`DI_ACC_SENSE`) ACC-OFF -> 3 s crank-sag debounce -> quiesce -> ACC-ON return!
         assert!(link
             .handle_rx(
                 parse_vip_hex("4400020200000000000000000000000000000048"),
