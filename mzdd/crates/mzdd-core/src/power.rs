@@ -230,6 +230,14 @@ impl PowerSupervisor {
         }
     }
 
+    /// True strictly when a fresh calibrated battery reading proves the 12 V rail is healthy
+    /// (`> CRITICAL_BATTERY_MV`). Fail-closed (`false`) when `battery_mv` is absent or stale so
+    /// a genuine hardware VIP `0x00E1` (`MSG_SAFE_SHUTDOWN`) on bench / CAN-silent / stale-ATOD
+    /// systems is never silently cancelled.
+    fn is_battery_proven_healthy(&self, now_ms: u64) -> bool {
+        self.is_battery_fresh(now_ms) && self.battery_mv.is_some_and(|mv| mv > CRITICAL_BATTERY_MV)
+    }
+
     pub fn is_battery_calibrated(&self) -> bool {
         self.battery_seen_calibrated
     }
@@ -345,6 +353,20 @@ impl PowerSupervisor {
         // - Once VIP `0x00E1` `SafeShutdown` (`safe_shutdown_seen`) or final `powerdown_sent`
         //   has triggered, lagging periodic CAN ignition frames MUST NEVER cancel shutdown!
         if self.gpio106_acc == Some(false) || self.safe_shutdown_seen || self.powerdown_sent {
+            // While a crank-debounced `0x00E1` is pending under `acc_on == true` (not quiescing
+            // and hardware `GPIO106` not OFF), still track change-driven CAN ignition updates
+            // (e.g. `Start -> Run` as the engine catches) so cancelling the transient `0x00E1`
+            // never strands `self.ignition` at `Start`/`Acc` — while still returning 0 actions so
+            // CAN ignition can NEVER cancel `safe_shutdown_seen` / `safe_shutdown_since_ms`.
+            if self.safe_shutdown_seen
+                && self.is_safe_shutdown_pending()
+                && self.acc_on
+                && !self.quiescing
+                && !self.powerdown_sent
+                && self.gpio106_acc != Some(false)
+            {
+                self.ignition = ign;
+            }
             return Vec::new();
         }
         self.ignition = ign;
@@ -481,10 +503,11 @@ impl PowerSupervisor {
     ///   shutdown, or after `ACC_OFF_DEBOUNCE_MS` has already elapsed: immediately fires
     ///   `begin_quiesce(LowVoltage)` (still deferring if Reverse is engaged).
     /// - During `Running` or `AccOffDebounce` (possible starter crank inrush sag): arms
-    ///   `SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS` (`3_000 ms`) instead of firing at `0 ms`. If ACC stays
-    ///   OFF for `>= 3_000 ms`, or if after `3_000 ms` `battery_mv` is still fresh and
-    ///   `<= CRITICAL_BATTERY_MV`, fires `begin_quiesce(LowVoltage)` (respecting Reverse defer).
-    ///   Otherwise cancels cleanly once the crank clears (`ACC` recovery or healthy `+3_000 ms`).
+    ///   `SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS` (`3_000 ms`) instead of firing at `0 ms`. Cancels
+    ///   strictly on a hardware ACC-ON recovery (`false -> true`) or at `+3_000 ms` ONLY when
+    ///   `acc_on == true` AND a fresh calibrated battery sample proves `> CRITICAL_BATTERY_MV`;
+    ///   otherwise (ACC still OFF, battery critical, or battery telemetry absent/stale) fails
+    ///   closed into `begin_quiesce(LowVoltage)` (respecting Reverse defer).
     pub fn on_safe_shutdown_with_reverse(
         &mut self,
         now_ms: u64,
@@ -632,13 +655,11 @@ impl PowerSupervisor {
             && !self.powerdown_sent
         {
             self.safe_shutdown_since_ms = None;
-            let critical_batt = self.is_battery_fresh(now_ms)
-                && self.battery_mv.is_some_and(|mv| mv <= CRITICAL_BATTERY_MV);
-            if !self.acc_on || critical_batt {
+            if self.acc_on && self.is_battery_proven_healthy(now_ms) {
+                self.safe_shutdown_seen = false;
+            } else {
                 self.release_client_hold_state();
                 actions.extend(self.begin_quiesce(ShutdownReason::LowVoltage, now_ms));
-            } else {
-                self.safe_shutdown_seen = false;
             }
         } else if self.acc_on {
             // Normal driving resumes cleanly after Reverse exit.
@@ -704,12 +725,10 @@ impl PowerSupervisor {
             if let Some(ss_t0) = self.safe_shutdown_since_ms {
                 if now_ms.saturating_sub(ss_t0) >= SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS {
                     self.safe_shutdown_since_ms = None;
-                    let critical_batt = self.is_battery_fresh(now_ms)
-                        && self.battery_mv.is_some_and(|mv| mv <= CRITICAL_BATTERY_MV);
-                    if !self.acc_on || critical_batt {
-                        self.deferred_shutdown_reason = Some(ShutdownReason::LowVoltage);
-                    } else {
+                    if self.acc_on && self.is_battery_proven_healthy(now_ms) {
                         self.safe_shutdown_seen = false;
+                    } else {
+                        self.deferred_shutdown_reason = Some(ShutdownReason::LowVoltage);
                     }
                 }
             }
@@ -732,14 +751,12 @@ impl PowerSupervisor {
                 && now_ms.saturating_sub(ss_t0) >= SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS
             {
                 self.safe_shutdown_since_ms = None;
-                let critical_batt = self.is_battery_fresh(now_ms)
-                    && self.battery_mv.is_some_and(|mv| mv <= CRITICAL_BATTERY_MV);
-                if !self.acc_on || critical_batt {
+                if self.acc_on && self.is_battery_proven_healthy(now_ms) {
+                    // Transient crank-inrush 0x00E1 cleared (ACC ON & fresh healthy battery).
+                    self.safe_shutdown_seen = false;
+                } else {
                     self.release_client_hold_state();
                     actions.extend(self.begin_quiesce(ShutdownReason::LowVoltage, now_ms));
-                } else {
-                    // Transient crank-inrush 0x00E1 cleared (ACC ON & no critical battery).
-                    self.safe_shutdown_seen = false;
                 }
             }
         }
@@ -1582,5 +1599,68 @@ mod tests {
                 deadline_ms: GUEST_QUIESCE_BUDGET_MS,
             }]
         );
+
+        // (e) Fail-closed 0x00E1 when acc_on == true and battery_mv is None (bench/no-CAN) or
+        //     stale (> BATTERY_MAX_AGE_MS): MUST fire LowVoltage at +3,000 ms, NEVER cancel!
+        let mut p_nobatt = PowerSupervisor::new(PowerConfig::default());
+        assert!(p_nobatt.on_safe_shutdown(2_000).is_empty());
+        assert!(p_nobatt.is_safe_shutdown_pending());
+        assert!(p_nobatt.tick(4_999, false).is_empty());
+        assert_eq!(
+            p_nobatt.tick(5_000, false),
+            vec![PowerAction::EmitShutdown {
+                reason: ShutdownReason::LowVoltage,
+                deadline_ms: GUEST_QUIESCE_BUDGET_MS,
+            }]
+        );
+        assert!(p_nobatt.quiescing);
+
+        let mut p_stale = PowerSupervisor::new(PowerConfig::default());
+        let _ = p_stale.on_battery_sample(12_600, 1_000, false);
+        assert!(p_stale.on_safe_shutdown(20_000).is_empty());
+        assert!(p_stale.tick(22_999, false).is_empty());
+        assert_eq!(
+            p_stale.tick(23_000, false),
+            vec![PowerAction::EmitShutdown {
+                reason: ShutdownReason::LowVoltage,
+                deadline_ms: GUEST_QUIESCE_BUDGET_MS,
+            }]
+        );
+        assert!(p_stale.quiescing);
+
+        // Reverse-deferred expiry with battery_mv == None also fails closed to LowVoltage!
+        let mut p_rev_nobatt = PowerSupervisor::new(PowerConfig::default());
+        assert!(p_rev_nobatt
+            .on_safe_shutdown_with_reverse(2_000, true)
+            .is_empty());
+        assert!(p_rev_nobatt.tick(5_000, true).is_empty());
+        assert!(p_rev_nobatt.has_deferred_shutdown());
+        assert_eq!(
+            p_rev_nobatt.on_reverse_changed(false, 5_100),
+            vec![PowerAction::EmitShutdown {
+                reason: ShutdownReason::LowVoltage,
+                deadline_ms: GUEST_QUIESCE_BUDGET_MS,
+            }]
+        );
+
+        // (f) Pending crank-debounced 0x00E1 while acc_on == true preserves change-driven
+        //     Start -> Run ignition updates without allowing CAN ignition to cancel 0x00E1!
+        let mut p_ign = PowerSupervisor::new(PowerConfig::default());
+        let _ = p_ign.on_ignition(IgnitionState::Start, 1_000);
+        assert_eq!(p_ign.ignition, IgnitionState::Start);
+        assert!(p_ign.on_safe_shutdown(2_000).is_empty());
+        assert!(p_ign.is_safe_shutdown_pending());
+        // Engine catches -> CAN sends IgnitionState::Run: updates ignition, does NOT cancel 0x00E1!
+        assert!(p_ign.on_ignition(IgnitionState::Run, 2_500).is_empty());
+        assert_eq!(p_ign.ignition, IgnitionState::Run);
+        assert!(p_ign.safe_shutdown_seen);
+        assert!(p_ign.is_safe_shutdown_pending());
+        // Fresh healthy 14.1 V cancels transient 0x00E1 cleanly at +3 s with ignition == Run!
+        let _ = p_ign.on_battery_sample(14_100, 3_000, false);
+        assert!(p_ign.tick(5_000, false).is_empty());
+        assert!(!p_ign.safe_shutdown_seen);
+        assert!(!p_ign.is_safe_shutdown_pending());
+        assert!(!p_ign.quiescing);
+        assert_eq!(p_ign.ignition, IgnitionState::Run);
     }
 }

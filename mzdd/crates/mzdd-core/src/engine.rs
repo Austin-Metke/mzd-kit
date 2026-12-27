@@ -1993,10 +1993,13 @@ impl MzdCoreEngine {
     fn sync_camera_power(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
         let rev = self.dual_rev.is_effective_reverse();
         let detected = self.is_camera_detected();
+        let camera_power_sleep = self.power.quiescing
+            || (self.power.safe_shutdown_seen && !self.power.is_safe_shutdown_pending())
+            || self.power.stealth_dark;
         if let Some(en) = self.cam_pwr.evaluate(
             now_ms,
             rev,
-            self.power.quiescing || self.power.safe_shutdown_seen || self.power.stealth_dark,
+            camera_power_sleep,
             detected,
             self.speed_kph_x10,
         ) {
@@ -13699,5 +13702,73 @@ mod tests {
             .power_logs
             .iter()
             .any(|l| l.contains("powerdown_ready vip_tx=0x0051:1,0x0043:0")));
+    }
+
+    #[test]
+    fn pending_crank_safe_shutdown_preserves_run_ignition_and_camera_warmup_until_cancel_or_fire() {
+        // 1. Transient crank 0x00E1 while acc_on == true + healthy 14.1 V recovery:
+        //    - keeps 6 V rear camera warm-up ON during the 3 s debounce (zero CameraPower(false))
+        //    - preserves change-driven IgnitionState::Run without cancelling 0x00E1 early
+        //    - keeps lifecycle flash interlock fail-closed while pending, then unlocks at +3 s!
+        let mut eng =
+            MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+        let init_cam = eng.tick(100);
+        assert!(init_cam.bus_tx.contains(&HwBusCommand::CameraPower(true)));
+
+        let _ = eng.on_bus_events(&[HwBusEvent::IgnitionChanged(IgnitionState::Start)], 1_000);
+        assert_eq!(eng.power.ignition, IgnitionState::Start);
+
+        let arm = eng.on_bus_events(&[HwBusEvent::SafeShutdown], 2_000);
+        assert!(eng.power.is_safe_shutdown_pending());
+        assert!(eng.power.safe_shutdown_seen);
+        assert!(!arm.bus_tx.contains(&HwBusCommand::CameraPower(false)));
+        let mid_tick = eng.tick(2_200);
+        assert!(
+            !mid_tick.bus_tx.contains(&HwBusCommand::CameraPower(false)),
+            "pending crank-debounced 0x00E1 must not cut 6 V rear camera warm-up"
+        );
+
+        let ign_run = eng.on_bus_events(&[HwBusEvent::IgnitionChanged(IgnitionState::Run)], 2_500);
+        assert_eq!(eng.power.ignition, IgnitionState::Run);
+        assert!(eng.power.safe_shutdown_seen);
+        assert!(eng.power.is_safe_shutdown_pending());
+        assert!(ign_run.hal_events.iter().any(|e| matches!(
+            e,
+            HalEvent::Power {
+                ignition: IgnitionState::Run,
+                ..
+            }
+        )));
+
+        let _ = eng.on_bus_events(&[HwBusEvent::BatteryMv(14_100)], 3_000);
+        let cancel = eng.tick(2_000 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS);
+        assert!(!eng.power.safe_shutdown_seen);
+        assert!(!eng.power.is_safe_shutdown_pending());
+        assert!(!eng.power.quiescing);
+        assert_eq!(eng.power.ignition, IgnitionState::Run);
+        assert!(!cancel.bus_tx.contains(&HwBusCommand::CameraPower(false)));
+        assert!(cancel
+            .power_logs
+            .iter()
+            .any(|l| l.contains("safe_shutdown_cancelled")));
+
+        // 2. Genuine hardware 0x00E1 with battery_mv == None (no CAN / bench) fails closed at +3 s
+        //    even after IgnitionChanged(Run), entering Quiescing(LowVoltage) and cutting camera power!
+        let mut nobatt =
+            MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+        let _ = nobatt.tick(100);
+        let _ = nobatt.on_bus_events(&[HwBusEvent::SafeShutdown], 2_000);
+        let _ = nobatt.on_bus_events(&[HwBusEvent::IgnitionChanged(IgnitionState::Run)], 2_500);
+        assert!(nobatt.power.is_safe_shutdown_pending());
+        let fire = nobatt.tick(2_000 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS);
+        assert!(nobatt.power.quiescing);
+        assert!(fire.hal_events.iter().any(|e| matches!(
+            e,
+            HalEvent::ShutdownRequested {
+                reason: ShutdownReason::LowVoltage,
+                ..
+            }
+        )));
+        assert!(fire.bus_tx.contains(&HwBusCommand::CameraPower(false)));
     }
 }
