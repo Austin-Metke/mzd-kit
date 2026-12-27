@@ -23,6 +23,7 @@ pub mod server;
 pub mod settings;
 pub mod time;
 pub mod tuner;
+pub mod warning_gate;
 
 use std::fmt;
 use std::io;

@@ -10,14 +10,16 @@ use crate::eco::{EcoMaintenanceState, EcoStepOutput};
 use crate::flight::{FlightRecorder, FLIGHT_RECORDER_CHUNK_BYTES};
 use crate::hud::HudTxController;
 use crate::power::{
-    evaluate_lifecycle_interlock, evaluate_usb_try_interlock, CameraPowerPolicy,
+    evaluate_lifecycle_interlock, evaluate_usb_try_interlock, BatteryFlashGate, CameraPowerPolicy,
     EarlyBootBackTrigger, InterlockInputs, PowerAction, PowerConfig, PowerPhase, PowerSupervisor,
-    ACC_OFF_DEBOUNCE_MS, SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS, VIP_ALIVE_MAX_AGE_MS,
+    StockBackupStatus, ACC_OFF_DEBOUNCE_MS, SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS, VIP_ALIVE_MAX_AGE_MS,
 };
 use crate::prefs::HwPrefs;
 use crate::reverse::{DualSourceReverse, VipReverseDebouncer};
 use crate::time::TimeSourceRegistry;
 use crate::tuner::{OemBusTxPolicy, OemControls, TunerController};
+use crate::warning_gate::WarningAllowableState;
+pub use crate::warning_gate::WARNING_IGNITION_SETTLE_MS;
 use mzd_protocol::{
     AckStatus, AudioStream, BluetoothDevice, BodyLightingWipersEvent, CameraSignalState,
     CapabilitySupport, CarKey, DrmYieldReason, GnssFixObservation, GuestStorageBacking,
@@ -40,11 +42,10 @@ use mzd_protocol::{
     SAFETY_VALID_CCM, SAFETY_VALID_SCBS, SAFETY_VALID_SMARTBRAKE, SAFETY_VALID_TPMS,
     VEHICLE_CLOCK_FLAG_HAS_GRT, VEHICLE_CLOCK_FLAG_HAS_IG_TIMER, VEHICLE_CLOCK_FLAG_HAS_POWER_MODE,
     VEH_CAP_BLK_BF01, VEH_CAP_BLK_BF05, VEH_CAP_BLK_BF10, VEH_CAP_BLK_C103, VEH_CAP_FEAT_BOSE,
-    WARN_ACTIVE_BONNET, WARN_AWD_4X4, WARN_BATTERY_CHARGING, WARN_BITS_MASK_0102,
-    WARN_BITS_MASK_0106, WARN_BITS_MASK_0143, WARN_BITS_MASK_0157, WARN_BITS_MASK_0158,
-    WARN_COOLANT_TEMP_HIGH, WARN_DPF, WARN_EPB_MALFUNCTION, WARN_FUEL_CAP_OFF, WARN_FUEL_FILTER,
-    WARN_GLOWPLUG, WARN_MIL, WARN_OIL_LEVEL, WARN_OIL_PRESSURE, WARN_REGEN_BRK_FAIL, WARN_SEDIMENT,
-    WARN_SRC_0102, WARN_SRC_0106, WARN_SRC_0143, WARN_SRC_0157, WARN_SRC_0158, WARN_TPMS,
+    WARN_ACTIVE_BONNET, WARN_BATTERY_CHARGING, WARN_BITS_MASK_0102, WARN_BITS_MASK_0106,
+    WARN_BITS_MASK_0143, WARN_BITS_MASK_0157, WARN_BITS_MASK_0158, WARN_COOLANT_TEMP_HIGH,
+    WARN_EPB_MALFUNCTION, WARN_SRC_0102, WARN_SRC_0106, WARN_SRC_0143, WARN_SRC_0157,
+    WARN_SRC_0158, WARN_TPMS,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,10 +76,6 @@ pub const VEHICLE_DYNAMICS_MIN_CADENCE_MS: u64 = 50;
 /// `CmdBtStartPairing` before failing loud with an explicit Bluetooth fault instead of faking a
 /// 120 s countdown.
 pub const BT_PAIRING_CONFIRM_TIMEOUT_MS: u64 = 3_000;
-/// Settled ignition dwell duration (`5.0 s`) matching the VIP MCU `0x0167` (`mask & 0x01`)
-/// 5-second warning-allowable timer, used as a monotonic fallback on mid-drive reboots where the
-/// one-shot `0x0167` pulse fired before `mzdd` booted.
-pub const WARNING_IGNITION_SETTLE_MS: u64 = 5_000;
 /// Default live-CAN warning assertion debounce (`1.0 s`) matching factory warning management
 /// (absorbs single-frame bus glitches and post-crank transition spikes).
 pub const WARNING_SET_DEBOUNCE_DEFAULT_MS: u64 = 1_000;
@@ -94,9 +91,6 @@ pub const WARNING_RESET_DEBOUNCE_DEFAULT_MS: u64 = 1_000;
 /// allowable; ignition loss still clears immediately (`0 ms`).
 pub const WARNING_RESET_DEBOUNCE_ACTIVE_BONNET_MS: u64 = 6_000;
 
-const WARN_ENGINE_RUN_NON_HEV_MASK: u64 =
-    WARN_MIL | WARN_BATTERY_CHARGING | WARN_FUEL_CAP_OFF | WARN_OIL_PRESSURE;
-const WARN_DIESEL_ONLY_MASK: u64 = WARN_GLOWPLUG | WARN_FUEL_FILTER | WARN_DPF | WARN_SEDIMENT;
 const WARN_ALL_KNOWN_BITS: u64 = WARN_BITS_MASK_0157
     | WARN_BITS_MASK_0106
     | WARN_BITS_MASK_0143
@@ -111,380 +105,6 @@ const _: () = assert!((WARN_ALL_KNOWN_BITS >> 29) == 0);
 const _: () = assert!(
     (SAFETY_SCBS_FAULT_BITS | SAFETY_SMARTBRAKE_FAULT_BITS | SAFETY_CCM_FAULT_BITS) == 0x7f
 );
-
-/// Factory-parity ignition-settle and vehicle-trim allowable state machine for live CAN warnings
-/// across `EvtVehicleWarnings` (`0x0022`), `EvtSafetyAndAdas` (`0x001B`), and
-/// `EvtBodyLightingWipers` (`0x001A`).
-///
-/// Starts strictly fail-closed at boot (`allowable_ig_on_5s = false`,
-/// `allowable_engine_run_5s = false`) so pre-5 s bulb-check frames and KOEO (`0x0118[9] == 4`)
-/// engine-off telltales (`MIL`, charging, oil pressure, fuel cap) never trigger false alerts.
-/// Trim/equipment gates (`fuel_type`, `regen_type`, `drive_type`, `pcs_mrcc_type`,
-/// `washer_lvl_equipped`) fail open while unobserved (`None`) and enforce exact factory trim
-/// preconditions once observed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WarningAllowableState {
-    acc_on: bool,
-    acc_off_since_ms: Option<u64>,
-    ig_raw: Option<u8>,
-    allowable_ig_on_5s: bool,
-    allowable_engine_run_5s: bool,
-    sustained_ig_on_since_ms: Option<u64>,
-    sustained_eng_run_since_ms: Option<u64>,
-    fuel_type_primary: Option<u8>,
-    fuel_type_fallback: Option<u8>,
-    regen_type: Option<u8>,
-    drive_type: Option<u8>,
-    pcs_mrcc_type: Option<u8>,
-    washer_lvl_equipped: Option<bool>,
-}
-
-impl WarningAllowableState {
-    fn new(acc_on: bool) -> Self {
-        Self {
-            acc_on,
-            acc_off_since_ms: None,
-            ig_raw: None,
-            allowable_ig_on_5s: false,
-            allowable_engine_run_5s: false,
-            sustained_ig_on_since_ms: None,
-            sustained_eng_run_since_ms: None,
-            fuel_type_primary: None,
-            fuel_type_fallback: None,
-            regen_type: None,
-            drive_type: None,
-            pcs_mrcc_type: None,
-            washer_lvl_equipped: None,
-        }
-    }
-
-    #[inline]
-    fn is_valid_ig_raw(raw: u8) -> bool {
-        matches!(raw, 0 | 2 | 4 | 5 | 6)
-    }
-
-    #[inline]
-    fn fuel_type(&self) -> Option<u8> {
-        self.fuel_type_primary.or(self.fuel_type_fallback)
-    }
-
-    fn expire_stale_ig_if_acc_off(&mut self, now_ms: u64) {
-        if !self.acc_on {
-            if let Some(since) = self.acc_off_since_ms {
-                if now_ms.saturating_sub(since) >= ACC_OFF_DEBOUNCE_MS {
-                    self.ig_raw = None;
-                    self.acc_off_since_ms = None;
-                }
-            }
-        }
-    }
-
-    fn on_shutdown_requested(&mut self) {
-        self.ig_raw = None;
-        self.acc_off_since_ms = None;
-        self.allowable_ig_on_5s = false;
-        self.allowable_engine_run_5s = false;
-        self.sustained_ig_on_since_ms = None;
-        self.sustained_eng_run_since_ms = None;
-    }
-
-    fn on_acc_changed(&mut self, acc_on: bool, now_ms: u64) -> bool {
-        let was_acc = self.acc_on;
-        self.acc_on = acc_on;
-        if !acc_on {
-            if was_acc {
-                self.acc_off_since_ms = Some(now_ms);
-            }
-            let cleared = self.allowable_ig_on_5s
-                || self.allowable_engine_run_5s
-                || self.sustained_ig_on_since_ms.is_some()
-                || self.sustained_eng_run_since_ms.is_some();
-            self.allowable_ig_on_5s = false;
-            self.allowable_engine_run_5s = false;
-            self.sustained_ig_on_since_ms = None;
-            self.sustained_eng_run_since_ms = None;
-            // Preserve `self.ig_raw` strictly across brief `< ACC_OFF_DEBOUNCE_MS` crank sags /
-            // ACC dips so recovery re-arms the 5 s fallback and accepts `0x0167` without waiting
-            // for a change-driven `0x0118` frame; expire stale `ig_raw` once sustained ACC-OFF
-            // reaches `ACC_OFF_DEBOUNCE_MS`.
-            self.expire_stale_ig_if_acc_off(now_ms);
-            return was_acc || cleared;
-        }
-        if !was_acc {
-            if let Some(since) = self.acc_off_since_ms.take() {
-                if now_ms.saturating_sub(since) >= ACC_OFF_DEBOUNCE_MS {
-                    self.ig_raw = None;
-                }
-            }
-            if !self.allowable_ig_on_5s
-                && matches!(self.ig_raw, Some(4 | 5))
-                && self.sustained_ig_on_since_ms.is_none()
-            {
-                self.sustained_ig_on_since_ms = Some(now_ms);
-            }
-            if !self.allowable_engine_run_5s
-                && self.ig_raw == Some(5)
-                && self.sustained_eng_run_since_ms.is_none()
-            {
-                self.sustained_eng_run_since_ms = Some(now_ms);
-            }
-            return true;
-        }
-        self.acc_off_since_ms = None;
-        false
-    }
-
-    fn on_ignition_state(&mut self, ign: IgnitionState) {
-        match ign {
-            IgnitionState::Off => {
-                self.ig_raw = Some(0);
-                self.acc_off_since_ms = None;
-                self.allowable_ig_on_5s = false;
-                self.allowable_engine_run_5s = false;
-                self.sustained_ig_on_since_ms = None;
-                self.sustained_eng_run_since_ms = None;
-            }
-            IgnitionState::Acc => {
-                self.ig_raw = Some(2);
-                self.acc_off_since_ms = None;
-                self.allowable_ig_on_5s = false;
-                self.allowable_engine_run_5s = false;
-                self.sustained_ig_on_since_ms = None;
-                self.sustained_eng_run_since_ms = None;
-            }
-            IgnitionState::Start => {
-                self.ig_raw = Some(6);
-                self.allowable_engine_run_5s = false;
-                self.sustained_ig_on_since_ms = None;
-                self.sustained_eng_run_since_ms = None;
-            }
-            IgnitionState::Run => {
-                // 1-bit `0x00E2` maps both KOEO (`4`) and Engine Running (`5`) to `Run`;
-                // leave multi-state ignition discrimination strictly to `0x0118[9]` & `0x0167`.
-            }
-        }
-    }
-
-    fn on_ignition_ctrl_raw(&mut self, raw: u8, now_ms: u64) {
-        if !Self::is_valid_ig_raw(raw) {
-            return;
-        }
-        self.ig_raw = Some(raw);
-        if !self.acc_on {
-            // While ACC is off, keep `4 | 5 | 6` only for the brief `< ACC_OFF_DEBOUNCE_MS`
-            // VIP-SPI vs `GPIO106` race window so a stray frame during `CmdPowerHold` or
-            // Stealth Pre-Wake cannot persist indefinitely.
-            self.acc_off_since_ms = if matches!(raw, 4..=6) {
-                Some(now_ms)
-            } else {
-                None
-            };
-            self.allowable_ig_on_5s = false;
-            self.allowable_engine_run_5s = false;
-            self.sustained_ig_on_since_ms = None;
-            self.sustained_eng_run_since_ms = None;
-            return;
-        }
-        self.acc_off_since_ms = None;
-        match raw {
-            0 | 2 => {
-                self.allowable_ig_on_5s = false;
-                self.allowable_engine_run_5s = false;
-                self.sustained_ig_on_since_ms = None;
-                self.sustained_eng_run_since_ms = None;
-            }
-            4 => {
-                self.allowable_engine_run_5s = false;
-                self.sustained_eng_run_since_ms = None;
-                if !self.allowable_ig_on_5s && self.sustained_ig_on_since_ms.is_none() {
-                    self.sustained_ig_on_since_ms = Some(now_ms);
-                }
-            }
-            5 => {
-                if !self.allowable_ig_on_5s && self.sustained_ig_on_since_ms.is_none() {
-                    self.sustained_ig_on_since_ms = Some(now_ms);
-                }
-                if !self.allowable_engine_run_5s && self.sustained_eng_run_since_ms.is_none() {
-                    self.sustained_eng_run_since_ms = Some(now_ms);
-                }
-            }
-            6 => {
-                self.allowable_engine_run_5s = false;
-                self.sustained_ig_on_since_ms = None;
-                self.sustained_eng_run_since_ms = None;
-            }
-            _ => {}
-        }
-        let _ = self.poll_timers(now_ms);
-    }
-
-    fn on_ignition_timer_5sec(&mut self, raw: u8, now_ms: u64) {
-        if !Self::is_valid_ig_raw(raw) {
-            return;
-        }
-        if !self.acc_on || matches!(self.ig_raw, Some(0 | 2)) {
-            // ACC is off or current ignition is already Off/Acc; ignore stale `0x0167` pulse.
-            return;
-        }
-        match raw {
-            0 | 2 => {
-                self.allowable_ig_on_5s = false;
-                self.allowable_engine_run_5s = false;
-                self.sustained_ig_on_since_ms =
-                    matches!(self.ig_raw, Some(4 | 5)).then_some(now_ms);
-                self.sustained_eng_run_since_ms = (self.ig_raw == Some(5)).then_some(now_ms);
-            }
-            4 | 6 => {
-                self.allowable_ig_on_5s = true;
-                self.sustained_ig_on_since_ms = None;
-                if self.ig_raw != Some(5) {
-                    self.allowable_engine_run_5s = false;
-                    self.sustained_eng_run_since_ms = None;
-                }
-                // If `ig_raw` already advanced to `5` (KOEO -> crank -> running), preserve
-                // `sustained_eng_run_since_ms` so the 5 s running fallback still unlocks cleanly.
-            }
-            5 => {
-                self.allowable_ig_on_5s = true;
-                self.sustained_ig_on_since_ms = None;
-                if matches!(self.ig_raw, None | Some(5)) {
-                    self.allowable_engine_run_5s = true;
-                    self.sustained_eng_run_since_ms = None;
-                } else {
-                    self.allowable_engine_run_5s = false;
-                    self.sustained_eng_run_since_ms = None;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn poll_timers(&mut self, now_ms: u64) -> bool {
-        if !self.acc_on {
-            self.expire_stale_ig_if_acc_off(now_ms);
-            return false;
-        }
-        let mut changed = false;
-        if !self.allowable_ig_on_5s {
-            if let Some(since) = self.sustained_ig_on_since_ms {
-                if matches!(self.ig_raw, Some(4 | 5))
-                    && now_ms.saturating_sub(since) >= WARNING_IGNITION_SETTLE_MS
-                {
-                    self.allowable_ig_on_5s = true;
-                    self.sustained_ig_on_since_ms = None;
-                    changed = true;
-                }
-            }
-        }
-        if !self.allowable_engine_run_5s {
-            if let Some(since) = self.sustained_eng_run_since_ms {
-                if self.ig_raw == Some(5)
-                    && now_ms.saturating_sub(since) >= WARNING_IGNITION_SETTLE_MS
-                {
-                    self.allowable_ig_on_5s = true;
-                    self.allowable_engine_run_5s = true;
-                    self.sustained_ig_on_since_ms = None;
-                    self.sustained_eng_run_since_ms = None;
-                    changed = true;
-                }
-            }
-        }
-        changed
-    }
-
-    fn allowed_vehicle_warning_bits(&self) -> u64 {
-        if !self.allowable_ig_on_5s {
-            return 0;
-        }
-        let fuel = self.fuel_type();
-        let is_hev = fuel == Some(5);
-        let diesel_allowed = fuel.map_or(true, |f| matches!(f, 3 | 4 | 11));
-        let ieloop_allowed = self.regen_type.map_or(true, |r| r == 2);
-        let awd_allowed = self.drive_type.map_or(true, |d| d == 4);
-
-        let mut allowed = WARN_BITS_MASK_0157
-            | WARN_BITS_MASK_0106
-            | WARN_BITS_MASK_0143
-            | WARN_BITS_MASK_0102
-            | WARN_BITS_MASK_0158;
-
-        if !self.allowable_engine_run_5s || is_hev {
-            allowed &= !WARN_ENGINE_RUN_NON_HEV_MASK;
-        }
-        if is_hev {
-            allowed &= !WARN_OIL_LEVEL;
-        } else if fuel.is_some() {
-            // Cluster-mediated `0x0143 p[8]` (`WARN_TPMS`) is strictly HEV (`fuel_type == 5`);
-            // non-HEV vehicles emit TPMS alerts on `0x0120 p[2]` (`EvtSafetyAndAdas.tpms_display`).
-            allowed &= !WARN_TPMS;
-        }
-        if !diesel_allowed {
-            allowed &= !WARN_DIESEL_ONLY_MASK;
-        }
-        if !ieloop_allowed {
-            allowed &= !WARN_REGEN_BRK_FAIL;
-        }
-        if !awd_allowed {
-            allowed &= !WARN_AWD_4X4;
-        }
-        allowed
-    }
-
-    #[inline]
-    fn allows_engine_run_non_hev(&self) -> bool {
-        self.allowable_ig_on_5s && self.allowable_engine_run_5s && self.fuel_type() != Some(5)
-    }
-
-    #[inline]
-    fn allows_tpms_0120(&self) -> bool {
-        self.allowable_ig_on_5s && self.fuel_type() != Some(5)
-    }
-
-    fn allowed_smartbrake_fault_bits(&self) -> u8 {
-        if !self.allowable_ig_on_5s {
-            return 0;
-        }
-        let mut allowed = 0u8;
-        if self
-            .pcs_mrcc_type
-            .map_or(true, |p| matches!(p, 2 | 7 | 8 | 9))
-        {
-            allowed |= ADAS_FAULT_ACC_FAIL;
-        }
-        if self
-            .pcs_mrcc_type
-            .map_or(true, |p| matches!(p, 2 | 4 | 5 | 7 | 8 | 9 | 11 | 12))
-        {
-            allowed |= ADAS_FAULT_PCS_FAIL;
-        }
-        allowed
-    }
-
-    fn allowed_ccm_fault_bits(&self) -> u8 {
-        if !self.allowable_ig_on_5s {
-            return 0;
-        }
-        let mut allowed = 0u8;
-        if self
-            .pcs_mrcc_type
-            .map_or(true, |p| matches!(p, 7 | 8 | 11 | 12))
-        {
-            allowed |= ADAS_FAULT_DRSS_FAIL;
-        }
-        if self
-            .pcs_mrcc_type
-            .map_or(true, |p| matches!(p, 2 | 4 | 5 | 7 | 8 | 9 | 11 | 12))
-        {
-            allowed |= ADAS_FAULT_RADAR_BLOCKED;
-        }
-        allowed
-    }
-
-    #[inline]
-    fn allows_washer_fluid_warn(&self) -> bool {
-        self.allowable_ig_on_5s && self.washer_lvl_equipped != Some(false)
-    }
-}
 
 /// Per-warning live-CAN Set/Reset debounce timer slot.
 ///
@@ -1108,7 +728,7 @@ impl MzdCoreEngine {
                 hud_status.hud_type = HUD_TYPE_NONE;
             }
         }
-        let mut vwm_allow = WarningAllowableState::new(power.acc_on);
+        let mut vwm_allow = WarningAllowableState::new(power.acc_on());
         if ieloop_equipped == Some(true) {
             vwm_allow.regen_type = Some(2);
         }
@@ -1576,9 +1196,9 @@ impl MzdCoreEngine {
                 let idx = bit.trailing_zeros() as usize;
                 let raw_asserted = (self.safety_adas_raw_faults & bit) != 0;
                 let allowable = if bit == ADAS_FAULT_CAM_OVERTEMP {
-                    self.vwm_allow.allowable_ig_on_5s && cam_corroborated
+                    self.vwm_allow.is_ig_on_allowed() && cam_corroborated
                 } else {
-                    self.vwm_allow.allowable_ig_on_5s
+                    self.vwm_allow.is_ig_on_allowed()
                 };
                 self.vwm_debounce.safety_adas_faults[idx].update(
                     raw_asserted,
@@ -1724,7 +1344,7 @@ impl MzdCoreEngine {
             self.vwm_debounce.body_brake_fluid.update(
                 raw_brake == 1,
                 1,
-                self.vwm_allow.allowable_ig_on_5s,
+                self.vwm_allow.is_ig_on_allowed(),
                 WARNING_SET_DEBOUNCE_DEFAULT_MS,
                 WARNING_RESET_DEBOUNCE_DEFAULT_MS,
                 now_ms,
@@ -1749,7 +1369,7 @@ impl MzdCoreEngine {
             self.vwm_debounce.body_headlight_fault.update(
                 raw_hl,
                 u8::from(raw_hl),
-                self.vwm_allow.allowable_ig_on_5s,
+                self.vwm_allow.is_ig_on_allowed(),
                 WARNING_SET_DEBOUNCE_DEFAULT_MS,
                 WARNING_RESET_DEBOUNCE_DEFAULT_MS,
                 now_ms,
@@ -1788,9 +1408,9 @@ impl MzdCoreEngine {
 
     fn record_warning_edges(&mut self, now_ms: u64) {
         let allow_cur = (
-            self.vwm_allow.ig_raw,
-            self.vwm_allow.allowable_ig_on_5s,
-            self.vwm_allow.allowable_engine_run_5s,
+            self.vwm_allow.ig_raw(),
+            self.vwm_allow.is_ig_on_allowed(),
+            self.vwm_allow.is_engine_run_allowed(),
         );
         if allow_cur != self.last_logged_vwm_allow {
             self.last_logged_vwm_allow = allow_cur;
@@ -1998,9 +1618,9 @@ impl MzdCoreEngine {
     fn sync_camera_power(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
         let rev = self.dual_rev.is_effective_reverse();
         let detected = self.is_camera_detected();
-        let camera_power_sleep = self.power.quiescing
-            || (self.power.safe_shutdown_seen && !self.power.is_safe_shutdown_pending())
-            || self.power.stealth_dark;
+        let camera_power_sleep = self.power.is_quiescing()
+            || (self.power.is_safe_shutdown_seen() && !self.power.is_safe_shutdown_pending())
+            || self.power.is_stealth_dark();
         if let Some(en) = self.cam_pwr.evaluate(
             now_ms,
             rev,
@@ -2183,10 +1803,10 @@ impl MzdCoreEngine {
     fn is_boot_prompt_eligible(&self) -> bool {
         if self.boot_ui_opt_out
             || self.dual_rev.is_effective_reverse()
-            || !self.power.acc_on
-            || self.power.quiescing
-            || self.power.safe_shutdown_seen
-            || self.power.stealth_dark
+            || !self.power.acc_on()
+            || self.power.is_quiescing()
+            || self.power.is_safe_shutdown_seen()
+            || self.power.is_stealth_dark()
             || self.speed_kph_x10 > 0
         {
             return false;
@@ -2225,7 +1845,7 @@ impl MzdCoreEngine {
         if !self.is_display_modeset_ready() {
             return 0;
         }
-        if self.power.quiescing && !self.dual_rev.is_effective_reverse() {
+        if self.power.is_quiescing() && !self.dual_rev.is_effective_reverse() {
             return 0;
         }
         self.backlight.hardware_pwm()
@@ -2236,9 +1856,9 @@ impl MzdCoreEngine {
     /// powerdown has not started).
     #[inline]
     fn is_tau_audio_allowed(&self) -> bool {
-        !self.power.stealth_dark
-            && self.power.acc_on
-            && !self.power.quiescing
+        !self.power.is_stealth_dark()
+            && self.power.acc_on()
+            && !self.power.is_quiescing()
             && self.power.power_phase() != crate::power::PowerPhase::PoweringDown
     }
 
@@ -2498,10 +2118,10 @@ impl MzdCoreEngine {
         if rev_eff {
             flags |= MzdFlags::REVERSE_ACTIVE;
         }
-        if self.power.acc_on {
+        if self.power.acc_on() {
             flags |= MzdFlags::ACC_ON;
         }
-        if self.power.stealth_dark {
+        if self.power.is_stealth_dark() {
             flags |= MzdFlags::STEALTH_DARK;
         }
         if self.backlight.effective_night_mode() {
@@ -2519,10 +2139,10 @@ impl MzdCoreEngine {
         if self.is_drm_failover_active() {
             flags |= MzdFlags::DRM_FAILOVER;
         }
-        if self.power.prewake_active {
+        if self.power.is_prewake_active() {
             flags |= MzdFlags::PREWAKE_ACTIVE;
         }
-        if self.power.quiescing {
+        if self.power.is_quiescing() {
             flags |= MzdFlags::QUIESCING;
         }
         if self.hal_ready {
@@ -2567,7 +2187,7 @@ impl MzdCoreEngine {
             seq: 0,
             flags,
             mono_ms: now_ms,
-            battery_mv: self.power.battery_mv.unwrap_or(0),
+            battery_mv: self.power.battery_mv().unwrap_or(0),
             speed_kph_x10: self.speed_kph_x10,
             steering_deg_x10: self.steering_deg_x10,
             backlight_pct: self.backlight.backlight_pct(),
@@ -2624,16 +2244,24 @@ impl MzdCoreEngine {
             || (self.cfg.allow_sim_inject
                 && self
                     .power
-                    .battery_mv
+                    .battery_mv()
                     .is_some_and(|mv| mv >= crate::power::MIN_SAFE_BATTERY_MV));
         InterlockInputs {
             reverse_active: self.dual_rev.is_effective_reverse(),
-            acc_on: self.power.acc_on,
-            safe_shutdown_seen: self.power.safe_shutdown_seen,
+            acc_on: self.power.acc_on(),
+            safe_shutdown: self.power.safe_shutdown(),
             vip_alive,
             speed_kph_x10: self.speed_kph_x10,
-            battery_safe,
-            stock_backup_ok: self.cfg.stock_backup_verified,
+            battery_gate: if battery_safe {
+                BatteryFlashGate::Safe
+            } else {
+                BatteryFlashGate::Insufficient
+            },
+            stock_backup: if self.cfg.stock_backup_verified {
+                StockBackupStatus::Verified
+            } else {
+                StockBackupStatus::Unverified
+            },
         }
     }
 
@@ -2643,7 +2271,11 @@ impl MzdCoreEngine {
 
     fn reboot_stock_interlock(&self, now_ms: u64) -> InterlockBlock {
         let mut inp = self.interlock_inputs(now_ms);
-        inp.stock_backup_ok = self.can_reboot_stock_available();
+        inp.stock_backup = if self.can_reboot_stock_available() {
+            StockBackupStatus::Verified
+        } else {
+            StockBackupStatus::Unverified
+        };
         evaluate_lifecycle_interlock(inp, false)
     }
 
@@ -2703,7 +2335,7 @@ impl MzdCoreEngine {
                         now_ms,
                         format!(
                             "shutdown_requested reason={reason:?} deadline_ms={deadline_ms} acc={} batt_mv={:?}",
-                            self.power.acc_on, self.power.battery_mv
+                            self.power.acc_on(), self.power.battery_mv()
                         ),
                         out,
                     );
@@ -2718,7 +2350,7 @@ impl MzdCoreEngine {
                         format!(
                             "powerdown_ready vip_tx=0x0051:1,0x0043:{} batt_mv={:?}",
                             u8::from(self.power.hw_power_hold()),
-                            self.power.battery_mv
+                            self.power.battery_mv()
                         ),
                         out,
                     );
@@ -2917,11 +2549,11 @@ impl MzdCoreEngine {
                     self.dual_rev.primary_source()
                 ),
             );
-            let was_quiescing = self.power.quiescing;
+            let was_quiescing = self.power.is_quiescing();
             if self.backlight.set_reverse(rev_now, now_ms) {
                 out.desired_pwm = Some(self.effective_lvds_pwm());
                 if rev_now
-                    && (self.power.stealth_dark || was_quiescing)
+                    && (self.power.is_stealth_dark() || was_quiescing)
                     && self.is_display_modeset_ready()
                 {
                     out.lvds_wake_requested = true;
@@ -3256,7 +2888,7 @@ impl MzdCoreEngine {
                     mono_ms: now_ms,
                     kind,
                     input_client_connected: self.input_client_count > 0,
-                    stealth_dark: self.power.stealth_dark,
+                    stealth_dark: self.power.is_stealth_dark(),
                     screen_off: self.backlight.is_screen_off(),
                 };
                 self.first_commander_rx = Some(rec);
@@ -3269,7 +2901,7 @@ impl MzdCoreEngine {
         if rev {
             ev.flags |= INPUT_FLAG_REVERSE_ACTIVE;
         }
-        if self.power.stealth_dark && !rev {
+        if self.power.is_stealth_dark() && !rev {
             ev.flags |= INPUT_FLAG_STEALTH_DARK;
         }
 
@@ -3290,7 +2922,7 @@ impl MzdCoreEngine {
                         return;
                     }
                     if ev.is_l1_volume_control() {
-                        if self.power.stealth_dark && !rev {
+                        if self.power.is_stealth_dark() && !rev {
                             // Suppress SWC mute/volume adjustments and hw-prefs writes during
                             // stealth-dark Door-Open Pre-Wake (audio is stealth-muted).
                             return;
@@ -3375,7 +3007,7 @@ impl MzdCoreEngine {
             }
             Ok(InputKind::Rotary) => {
                 if ev.is_l1_volume_control() {
-                    if self.power.stealth_dark && !rev {
+                    if self.power.is_stealth_dark() && !rev {
                         // Suppress volume-knob detents and hw-prefs writes during stealth-dark
                         // Door-Open Pre-Wake (audio is stealth-muted).
                         return;
@@ -3506,12 +3138,12 @@ impl MzdCoreEngine {
                     need_lifecycle = true;
                 }
                 HwBusEvent::IgnitionChanged(ign) => {
-                    let prev_acc = self.power.acc_on;
+                    let prev_acc = self.power.acc_on();
                     let prev_ign = self.power.ignition;
                     let prev_phase = self.power.power_phase();
                     let prev_acc_off_since = self.power.acc_off_since_ms();
-                    let was_stealth_dark = self.power.stealth_dark;
-                    let was_quiescing = self.power.quiescing;
+                    let was_stealth_dark = self.power.is_stealth_dark();
+                    let was_quiescing = self.power.is_quiescing();
                     let acts = self.power.on_ignition(*ign, now_ms);
                     let had_actions = !acts.is_empty();
                     let new_phase = self.power.power_phase();
@@ -3524,7 +3156,7 @@ impl MzdCoreEngine {
                             now_ms,
                             format!(
                                 "acc_off_debounce_cancel src=ign elapsed_ms={elapsed} batt_mv={:?}",
-                                self.power.battery_mv
+                                self.power.battery_mv()
                             ),
                             &mut out,
                         );
@@ -3538,18 +3170,18 @@ impl MzdCoreEngine {
                         &mut out,
                     );
                     if self.power.ignition != prev_ign
-                        || self.power.acc_on != prev_acc
+                        || self.power.acc_on() != prev_acc
                         || self.power.power_phase() != prev_phase
                         || had_actions
                     {
                         out.hal_events.push(self.power.to_hal_event(now_ms));
                     }
-                    if self.power.acc_on != prev_acc {
+                    if self.power.acc_on() != prev_acc {
                         self.sync_camera_power(now_ms, &mut out);
                         need_lifecycle = true;
                         self.evaluate_drm_failover(now_ms, &mut out);
                     }
-                    self.vwm_allow.on_acc_changed(self.power.acc_on, now_ms);
+                    self.vwm_allow.on_acc_changed(self.power.acc_on(), now_ms);
                     self.vwm_allow.on_ignition_state(*ign);
                     self.recompute_all_warning_gates(now_ms, &mut out);
                 }
@@ -3583,8 +3215,8 @@ impl MzdCoreEngine {
                             format!(
                                 "safe_shutdown_armed debounce_ms={SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS} phase={:?} acc={} batt_mv={:?}",
                                 self.power.power_phase(),
-                                self.power.acc_on,
-                                self.power.battery_mv
+                                self.power.acc_on(),
+                                self.power.battery_mv()
                             ),
                             &mut out,
                         );
@@ -3593,7 +3225,7 @@ impl MzdCoreEngine {
                             now_ms,
                             format!(
                                 "safe_shutdown_fired immediate=true phase={prev_phase:?} rev={rev} batt_mv={:?}",
-                                self.power.battery_mv
+                                self.power.battery_mv()
                             ),
                             &mut out,
                         );
@@ -4508,7 +4140,7 @@ impl MzdCoreEngine {
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) {
-        if self.power.acc_on && (!was_acc || was_stealth_dark || was_quiescing) {
+        if self.power.acc_on() && (!was_acc || was_stealth_dark || was_quiescing) {
             if was_quiescing {
                 self.audio.set_stealth_muted(false);
                 out.audio_hw = Some(self.audio.hw_target());
@@ -4533,7 +4165,7 @@ impl MzdCoreEngine {
                 out.hal_events
                     .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
             }
-        } else if was_acc && !self.power.acc_on {
+        } else if was_acc && !self.power.acc_on() {
             self.audio.tau_gate.on_acc_off();
             self.deferred_amp_status1 = None;
             self.clear_hud_for_safety("acc_off", now_ms, out);
@@ -4549,12 +4181,12 @@ impl MzdCoreEngine {
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) {
-        let was_acc = self.power.acc_on;
+        let was_acc = self.power.acc_on();
         let prev_phase = self.power.power_phase();
         let prev_acc_off_since = self.power.acc_off_since_ms();
         let was_ss_pending = self.power.is_safe_shutdown_pending();
-        let was_stealth_dark = self.power.stealth_dark;
-        let was_quiescing = self.power.quiescing;
+        let was_stealth_dark = self.power.is_stealth_dark();
+        let was_quiescing = self.power.is_quiescing();
         let rev = self.dual_rev.is_effective_reverse();
         let acts = if from_gpio106 {
             self.power.on_gpio106_acc(on, now_ms, rev)
@@ -4566,7 +4198,7 @@ impl MzdCoreEngine {
             now_ms,
             format!(
                 "acc_changed={on} src={source} phase={new_phase:?} batt_mv={:?}",
-                self.power.battery_mv
+                self.power.battery_mv()
             ),
             out,
         );
@@ -4575,7 +4207,7 @@ impl MzdCoreEngine {
                 now_ms,
                 format!(
                     "acc_off_debounce_start debounce_ms={ACC_OFF_DEBOUNCE_MS} batt_mv={:?}",
-                    self.power.battery_mv
+                    self.power.battery_mv()
                 ),
                 out,
             );
@@ -4587,21 +4219,21 @@ impl MzdCoreEngine {
                 now_ms,
                 format!(
                     "acc_off_debounce_cancel src={source} elapsed_ms={elapsed} batt_mv={:?}",
-                    self.power.battery_mv
+                    self.power.battery_mv()
                 ),
                 out,
             );
         }
         if was_ss_pending
             && !self.power.is_safe_shutdown_pending()
-            && !self.power.quiescing
+            && !self.power.is_quiescing()
             && !self.power.has_deferred_shutdown()
         {
             self.record_power_diag(
                 now_ms,
                 format!(
                     "safe_shutdown_cancelled reason=acc_recovery src={source} batt_mv={:?}",
-                    self.power.battery_mv
+                    self.power.battery_mv()
                 ),
                 out,
             );
@@ -4617,7 +4249,7 @@ impl MzdCoreEngine {
         self.sync_camera_power(now_ms, out);
         out.hal_events.push(self.power.to_hal_event(now_ms));
         self.evaluate_drm_failover(now_ms, out);
-        if self.vwm_allow.on_acc_changed(self.power.acc_on, now_ms) {
+        if self.vwm_allow.on_acc_changed(self.power.acc_on(), now_ms) {
             self.recompute_all_warning_gates(now_ms, out);
         } else {
             self.record_warning_edges(now_ms);
@@ -4713,7 +4345,7 @@ impl MzdCoreEngine {
         let rev = self.dual_rev.is_effective_reverse();
         let prev_phase = self.power.power_phase();
         let was_ss_pending = self.power.is_safe_shutdown_pending();
-        let was_ss_seen = self.power.safe_shutdown_seen;
+        let was_ss_seen = self.power.is_safe_shutdown_seen();
         let was_deferred = self.power.has_deferred_shutdown();
         let p_acts = self.power.tick(now_ms, rev);
         let new_phase = self.power.power_phase();
@@ -4729,7 +4361,8 @@ impl MzdCoreEngine {
                     now_ms,
                     format!(
                         "safe_shutdown_fired immediate=false acc={} rev={rev} batt_mv={:?}",
-                        self.power.acc_on, self.power.battery_mv
+                        self.power.acc_on(),
+                        self.power.battery_mv()
                     ),
                     &mut out,
                 );
@@ -4738,7 +4371,8 @@ impl MzdCoreEngine {
                     now_ms,
                     format!(
                         "safe_shutdown_cancelled reason=debounce_cleared acc={} batt_mv={:?}",
-                        self.power.acc_on, self.power.battery_mv
+                        self.power.acc_on(),
+                        self.power.battery_mv()
                     ),
                     &mut out,
                 );
@@ -4750,7 +4384,7 @@ impl MzdCoreEngine {
                     now_ms,
                     format!(
                         "acc_off_debounce_expire reason={reason:?} batt_mv={:?}",
-                        self.power.battery_mv
+                        self.power.battery_mv()
                     ),
                     &mut out,
                 );
@@ -4760,7 +4394,7 @@ impl MzdCoreEngine {
                 now_ms,
                 format!(
                     "low_voltage_trip phase={prev_phase:?}->{new_phase:?} batt_mv={:?}",
-                    self.power.battery_mv
+                    self.power.battery_mv()
                 ),
                 &mut out,
             );
@@ -4769,7 +4403,7 @@ impl MzdCoreEngine {
             self.apply_power_actions(p_acts, now_ms, &mut out);
             out.hal_events.push(self.power.to_hal_event(now_ms));
         }
-        if self.power.safe_shutdown_seen != was_ss_seen {
+        if self.power.is_safe_shutdown_seen() != was_ss_seen {
             out.hal_events.push(self.lifecycle_event(now_ms));
         }
 
@@ -5390,9 +5024,9 @@ impl MzdCoreEngine {
                             self.hud_nav_owner_client_id = Some(client_id);
                         }
                         let hud_tx_allowed = self.oem.policy.hud_live_tx
-                            && self.power.acc_on
-                            && !self.power.stealth_dark
-                            && !self.power.quiescing;
+                            && self.power.acc_on()
+                            && !self.power.is_stealth_dark()
+                            && !self.power.is_quiescing();
                         if hud_tx_allowed {
                             let use_imperial = self.hud_use_imperial();
                             let em = self.hud_tx.update(
@@ -5449,9 +5083,9 @@ impl MzdCoreEngine {
                         "hud live TX disabled by policy",
                     )
                 } else if self.power.ignition != IgnitionState::Run
-                    || !self.power.acc_on
-                    || self.power.stealth_dark
-                    || self.power.quiescing
+                    || !self.power.acc_on()
+                    || self.power.is_stealth_dark()
+                    || self.power.is_quiescing()
                 {
                     err_ack(
                         AckStatus::BlockedByInterlock,
@@ -5502,9 +5136,9 @@ impl MzdCoreEngine {
             },
             HalCommand::SetVehicleSetting { key_id, key, value } => {
                 let ignition_active = self.power.ignition == IgnitionState::Run
-                    && self.power.acc_on
-                    && !self.power.stealth_dark
-                    && !self.power.quiescing;
+                    && self.power.acc_on()
+                    && !self.power.is_stealth_dark()
+                    && !self.power.is_quiescing();
                 let is_parked = self.speed_kph_x10 == 0
                     && !matches!(
                         self.gear,
@@ -5549,9 +5183,9 @@ impl MzdCoreEngine {
                     } else if is_write
                         && (self.speed_kph_x10 > 0
                             || self.power.ignition != IgnitionState::Run
-                            || !self.power.acc_on
-                            || self.power.stealth_dark
-                            || self.power.quiescing)
+                            || !self.power.acc_on()
+                            || self.power.is_stealth_dark()
+                            || self.power.is_quiescing())
                     {
                         err_ack(
                             AckStatus::BlockedByInterlock,
@@ -6099,19 +5733,19 @@ impl MzdCoreEngine {
                 self.sync_reverse_change(now_ms, out);
             }
             SimInject::Acc { on, ignition } => {
-                let was_acc = self.power.acc_on;
+                let was_acc = self.power.acc_on();
                 let rev = self.dual_rev.is_effective_reverse();
                 let acts = self.power.on_ignition(ignition, now_ms);
                 self.apply_power_actions(acts, now_ms, out);
                 let acts2 = self.power.on_acc_changed_with_reverse(on, now_ms, rev);
                 self.apply_power_actions(acts2, now_ms, out);
-                if was_acc && !self.power.acc_on {
+                if was_acc && !self.power.acc_on() {
                     self.clear_hud_for_safety("acc_off", now_ms, out);
                     self.hud_tx.on_power_sleep();
-                } else if !was_acc && self.power.acc_on {
+                } else if !was_acc && self.power.acc_on() {
                     self.hud_tx.on_power_sleep();
                 }
-                if !was_acc && self.power.acc_on && self.backlight.on_acc_on(now_ms) {
+                if !was_acc && self.power.acc_on() && self.backlight.on_acc_on(now_ms) {
                     out.desired_pwm = Some(self.effective_lvds_pwm());
                     out.hal_events
                         .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
@@ -6120,7 +5754,7 @@ impl MzdCoreEngine {
                 out.hal_events.push(self.lifecycle_event(now_ms));
                 self.evaluate_drm_failover(now_ms, out);
                 self.vwm_allow.on_ignition_state(ignition);
-                self.vwm_allow.on_acc_changed(self.power.acc_on, now_ms);
+                self.vwm_allow.on_acc_changed(self.power.acc_on(), now_ms);
                 self.recompute_all_warning_gates(now_ms, out);
             }
             SimInject::DoorUnlockWake => {
@@ -6621,6 +6255,7 @@ fn err_ack(status: AckStatus, detail: &str) -> HalAck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mzd_protocol::*;
 
     #[test]
     fn real_hardware_engine_rejects_sim_inject_fail_closed() {
@@ -8095,8 +7730,8 @@ mod tests {
             ..EngineConfig::default()
         };
         let mut eng = MzdCoreEngine::new(cfg, Arc::new(DualSourceReverse::new()));
-        assert!(eng.power.prewake_active);
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_prewake_active());
+        assert!(eng.power.is_stealth_dark());
         assert!(eng.audio.is_muted_for_state());
         assert_eq!(eng.effective_lvds_pwm(), 0);
         assert_ne!(eng.snapshot(0).flags & MzdFlags::STEALTH_DARK, 0);
@@ -8142,15 +7777,15 @@ mod tests {
         // Exiting Reverse while ACC is still OFF returns cleanly to dark (PWM=0, camera OFF).
         let rev_off = eng.on_gpio43_edge(false, 3_000);
         assert_eq!(eng.effective_lvds_pwm(), 0);
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_stealth_dark());
         assert!(rev_off.bus_tx.contains(&HwBusCommand::CameraPower(false)));
 
         // Driver turns ACC ON (GPIO106 1 -> 0 debounced edge): exits stealth_dark + unmutes +
         // requests immediate LVDS cold-wake (mode 18) + restores bright PWM + powers 6 V camera!
         let wake_out = eng.on_gpio106_acc(true, 4_000);
-        assert!(!eng.power.prewake_active);
-        assert!(!eng.power.stealth_dark);
-        assert!(eng.power.acc_on);
+        assert!(!eng.power.is_prewake_active());
+        assert!(!eng.power.is_stealth_dark());
+        assert!(eng.power.acc_on());
         assert!(wake_out.lvds_wake_requested);
         assert!(eng.effective_lvds_pwm() > 0);
         assert_eq!(wake_out.desired_pwm, Some(eng.effective_lvds_pwm()));
@@ -8172,9 +7807,9 @@ mod tests {
             ..EngineConfig::default()
         };
         let mut normal = MzdCoreEngine::new(normal_cfg, Arc::new(DualSourceReverse::new()));
-        assert!(!normal.power.prewake_active);
-        assert!(!normal.power.stealth_dark);
-        assert!(normal.power.acc_on);
+        assert!(!normal.power.is_prewake_active());
+        assert!(!normal.power.is_stealth_dark());
+        assert!(normal.power.acc_on());
         assert_eq!(normal.snapshot(0).flags & MzdFlags::STEALTH_DARK, 0);
         let normal_tick = normal.tick(100);
         assert_eq!(normal_tick.bus_tx, vec![HwBusCommand::CameraPower(true)]);
@@ -8193,8 +7828,8 @@ mod tests {
             ..EngineConfig::default()
         };
         let mut eng = MzdCoreEngine::new(cfg, rev);
-        assert!(eng.power.prewake_active);
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_prewake_active());
+        assert!(eng.power.is_stealth_dark());
         // First tick activates DRM_FAILOVER ReverseCamera + powers 6 V camera rail ON.
         let t0 = eng.tick(10);
         assert!(eng.is_drm_failover_active());
@@ -8304,7 +7939,7 @@ mod tests {
         };
         let mut eng = MzdCoreEngine::new(cfg, Arc::new(DualSourceReverse::new()));
         assert_eq!(eng.input_client_count(), 0);
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_stealth_dark());
         assert!(eng.backlight.is_screen_off());
 
         let first = eng.on_bus_events(
@@ -8673,7 +8308,7 @@ mod tests {
             },
             Arc::new(DualSourceReverse::new()),
         );
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_stealth_dark());
         assert!(eng.audio.is_bose());
 
         // Pre-Wake: VBS Ready + LastMode arrive at 737/739 ms while TAU & Bose amp are powered off.
@@ -8691,16 +8326,16 @@ mod tests {
         assert_eq!(eng.next_poll_timeout_ms(1_500), 100);
         let dark_tick = eng.tick(1_500);
         assert!(!has_tau_route_cmd(&dark_tick.bus_tx));
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.audio.tau_gate.is_routed());
 
         // T_acc + 0 ms (23,496 ms): Driver turns ACC ON -> exits stealth_dark, arms wake gate,
         // emits ZERO TAU commands at T+0!
         let acc_out = eng.on_gpio106_acc(true, 23_496);
-        assert!(!eng.power.stealth_dark);
+        assert!(!eng.power.is_stealth_dark());
         assert!(!has_tau_route_cmd(&acc_out.bus_tx));
         let t0_tick = eng.tick(23_496);
         assert!(!has_tau_route_cmd(&t0_tick.bus_tx));
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.audio.tau_gate.is_routed());
         assert!(
             eng.next_poll_timeout_ms(23_496) <= 20,
             "tau_gate fallback deadline must wake reactor promptly"
@@ -8740,7 +8375,7 @@ mod tests {
         assert!(!has_tau_route_cmd(&bose_up.bus_tx));
         assert!(!has_tau_route_cmd(&eng.tick(24_320).bus_tx));
         assert!(!has_tau_route_cmd(&eng.tick(24_419).bus_tx));
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.audio.tau_gate.is_routed());
         assert_eq!(
             eng.next_poll_timeout_ms(24_415),
             5,
@@ -8757,7 +8392,7 @@ mod tests {
                 mute_type: crate::audio::MUTE_TYPE_EVENT,
             }]
         );
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.audio.tau_gate.is_routed());
         assert_eq!(eng.next_poll_timeout_ms(24_475), 5);
         assert!(!has_tau_route_cmd(&eng.tick(24_479).bus_tx));
         let step1 = eng.tick(24_480);
@@ -8770,7 +8405,7 @@ mod tests {
         );
         assert_eq!(eng.next_poll_timeout_ms(24_535), 5);
         let step2 = eng.tick(24_540);
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
         assert_eq!(
             step2.bus_tx,
             vec![HwBusCommand::TauMute {
@@ -8891,7 +8526,7 @@ mod tests {
             old_src: crate::audio::AUDIO_SRC_NONE,
         }));
         let _ = eng.tick(983);
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
 
         // Confirmation `AmpTrim(bose=true)` + `SoundSelectStatus(CMUMEDIA)` must NOT schedule a re-route.
         let _ = eng.on_bus_events(
@@ -8957,7 +8592,7 @@ mod tests {
             old_src: crate::audio::AUDIO_SRC_NONE,
         }));
         let _ = eng.tick(11_320);
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
 
         // Guest starts a Nav prompt at 11_350 (before slow Bose amp finishes waking at 11_500).
         let (_, nav_out) = eng.handle_command(
@@ -9073,7 +8708,7 @@ mod tests {
             old_src: crate::audio::AUDIO_SRC_NONE,
         }));
         let _ = non_bose.tick(6_020);
-        assert!(non_bose.audio.tau_gate.routed);
+        assert!(non_bose.audio.tau_gate.is_routed());
         let _ = non_bose.on_bus_events(
             &[HwBusEvent::SoundSelectStatus(
                 crate::bus::SoundSelectStatusSnapshot {
@@ -9122,7 +8757,7 @@ mod tests {
         let _ = moved.tick(11_200);
         let _ = moved.tick(11_260);
         let _ = moved.tick(11_320);
-        assert!(moved.audio.tau_gate.routed);
+        assert!(moved.audio.tau_gate.is_routed());
         let _ = moved.on_bus_events(
             &[HwBusEvent::SoundSelectStatus(
                 crate::bus::SoundSelectStatusSnapshot {
@@ -9182,20 +8817,20 @@ mod tests {
         assert!(has_tau_route_cmd(&eng.tick(803).bus_tx));
         let _ = eng.tick(863);
         let _ = eng.tick(923);
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
 
         // ACC drops OFF -> enters Quiescing after debounce (`ACC_OFF_DEBOUNCE_MS`).
         let _ = eng.on_gpio106_acc(false, 10_000);
         let q_at = 10_000 + ACC_OFF_DEBOUNCE_MS;
         let _ = eng.tick(q_at + 50);
-        assert!(eng.power.quiescing);
+        assert!(eng.power.is_quiescing());
 
         // ACC returns ON out of Quiescing: resets `tau_gate.routed = false` and does NOT emit
         // premature TAU commands at T_acc + 0 ms; waits for Bose wake (`+825 ms`) + 100 ms settle!
         let rec_at = q_at + 100;
         let rec = eng.on_gpio106_acc(true, rec_at);
-        assert!(!eng.power.quiescing);
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.power.is_quiescing());
+        assert!(!eng.audio.tau_gate.is_routed());
         assert!(!has_tau_route_cmd(&rec.bus_tx));
         assert!(!has_tau_route_cmd(&eng.tick(rec_at).bus_tx));
 
@@ -9209,7 +8844,7 @@ mod tests {
             old_src: crate::audio::AUDIO_SRC_NONE,
         }));
         let _ = eng.tick(rec_at + 1_045);
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
 
         // Aborted ACC-ON pulse (ACC OFF mid-wake while `bose=false` is deferred) cancels the
         // pending non-Bose drop so `bose_amp` never spuriously flips while ACC is OFF!
@@ -9282,7 +8917,7 @@ mod tests {
         assert!(!find_ui(&ph).user_initiated);
         let _ = pw.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], 23_725);
         let _ = pw.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], 24_320);
-        assert!(!pw.audio.tau_gate.routed);
+        assert!(!pw.audio.tau_gate.is_routed());
 
         // Pre-route Bose sync at T_acc + 830 ms (`24_326 ms`, `602 ms` after `first_amp_rx_ms`!):
         let early_sync = pw.on_bus_events(&[vol_frame(11)], 24_326);
@@ -9350,10 +8985,10 @@ mod tests {
         let _ = q.on_gpio106_acc(false, 10_000);
         let q_at = 10_000 + ACC_OFF_DEBOUNCE_MS;
         let _ = q.tick(q_at + 50);
-        assert!(q.power.quiescing);
+        assert!(q.power.is_quiescing());
         let rec_at = q_at + 100;
         let _ = q.on_gpio106_acc(true, rec_at);
-        assert!(!q.audio.tau_gate.routed);
+        assert!(!q.audio.tau_gate.is_routed());
 
         let q_placeholder = q.on_bus_events(&[vol_frame(0)], rec_at + 228);
         assert!(
@@ -9416,8 +9051,8 @@ mod tests {
         let _ = eng.on_bus_events(&[HwBusEvent::SafeShutdown], 10_400);
         let fire_at = 10_400 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS;
         let ss = eng.tick(fire_at);
-        assert!(eng.power.acc_on);
-        assert!(eng.power.quiescing);
+        assert!(eng.power.acc_on());
+        assert!(eng.power.is_quiescing());
         assert!(ss.bus_tx.contains(&HwBusCommand::TauMute {
             muted: true,
             mute_type: crate::audio::MUTE_TYPE_EVENT,
@@ -9442,7 +9077,7 @@ mod tests {
                 step.bus_tx
             );
         }
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.audio.tau_gate.is_routed());
         assert!(eng.audio.is_bose());
     }
 
@@ -9462,7 +9097,7 @@ mod tests {
             },
             Arc::new(DualSourceReverse::new()),
         );
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_stealth_dark());
 
         // 1. Pre-Wake: VBS Ready + LastMode + 0x0245 arrive while stealth_dark=true.
         let _ = eng.on_bus_events(&[HwBusEvent::VbsReady], 737);
@@ -9612,7 +9247,7 @@ mod tests {
         assert!(has_tau_route_cmd(&route_tick0.bus_tx));
         let _ = eng.tick(10_984);
         let _ = eng.tick(11_044);
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
     }
 
     #[test]
@@ -9866,7 +9501,7 @@ mod tests {
             },
             Arc::new(DualSourceReverse::new()),
         );
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_stealth_dark());
 
         let _ = eng.on_bus_events(&[HwBusEvent::VbsReady], 858);
         let _ = eng.on_bus_events(
@@ -9981,7 +9616,7 @@ mod tests {
                 mute_type: crate::audio::MUTE_TYPE_EVENT,
             }]
         );
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
         assert!(!eng.audio.tau_gate.is_route_confirmed());
 
         // 5. Waking TAU dropped Attempt #1 (`0x019D active_src=0x00 NONE` does NOT confirm!).
@@ -12662,11 +12297,6 @@ mod tests {
     #[test]
     #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
     fn warning_allowable_gating_boot_koeo_5s_fallback_shutdown_trim_and_sim_isolation() {
-        use mzd_protocol::{
-            DOOR_AJAR_DRIVER, EXT_LAMP_HIGH_BEAM, OCCUPANT_BUCKLE_DRIVER, SAFETY_VALID_RCM,
-            WARN_LOW_FUEL, WARN_OIL_LEVEL,
-        };
-
         let mut eng = MzdCoreEngine::new(
             EngineConfig {
                 allow_sim_inject: true,
@@ -13749,7 +13379,7 @@ mod tests {
 
         let arm = eng.on_bus_events(&[HwBusEvent::SafeShutdown], 2_000);
         assert!(eng.power.is_safe_shutdown_pending());
-        assert!(eng.power.safe_shutdown_seen);
+        assert!(eng.power.is_safe_shutdown_seen());
         assert!(!arm.bus_tx.contains(&HwBusCommand::CameraPower(false)));
         let mid_tick = eng.tick(2_200);
         assert!(
@@ -13759,7 +13389,7 @@ mod tests {
 
         let ign_run = eng.on_bus_events(&[HwBusEvent::IgnitionChanged(IgnitionState::Run)], 2_500);
         assert_eq!(eng.power.ignition, IgnitionState::Run);
-        assert!(eng.power.safe_shutdown_seen);
+        assert!(eng.power.is_safe_shutdown_seen());
         assert!(eng.power.is_safe_shutdown_pending());
         assert!(ign_run.hal_events.iter().any(|e| matches!(
             e,
@@ -13771,9 +13401,9 @@ mod tests {
 
         let _ = eng.on_bus_events(&[HwBusEvent::BatteryMv(14_100)], 3_000);
         let cancel = eng.tick(2_000 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS);
-        assert!(!eng.power.safe_shutdown_seen);
+        assert!(!eng.power.is_safe_shutdown_seen());
         assert!(!eng.power.is_safe_shutdown_pending());
-        assert!(!eng.power.quiescing);
+        assert!(!eng.power.is_quiescing());
         assert_eq!(eng.power.ignition, IgnitionState::Run);
         assert!(!cancel.bus_tx.contains(&HwBusCommand::CameraPower(false)));
         assert!(cancel
@@ -13790,7 +13420,7 @@ mod tests {
         let _ = nobatt.on_bus_events(&[HwBusEvent::IgnitionChanged(IgnitionState::Run)], 2_500);
         assert!(nobatt.power.is_safe_shutdown_pending());
         let fire = nobatt.tick(2_000 + SAFE_SHUTDOWN_CRANK_DEBOUNCE_MS);
-        assert!(nobatt.power.quiescing);
+        assert!(nobatt.power.is_quiescing());
         assert!(fire.hal_events.iter().any(|e| matches!(
             e,
             HalEvent::ShutdownRequested {

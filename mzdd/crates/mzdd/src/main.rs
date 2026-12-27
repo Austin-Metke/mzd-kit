@@ -921,14 +921,14 @@ fn main() {
         let _ = engine.time_sources.record(rtc_obs);
     }
     // Keep LVDS dark (0) at boot until DRM modeset completes (`CmdGuestReady` or `DRM_FAILOVER`).
-    if engine.power.prewake_active {
+    if engine.power.is_prewake_active() {
         eprintln!(
             "mzdd: Door-Open Stealth Pre-Wake active (GPIO106 ACC=OFF, timeout={}ms, LVDS sleep mode 6)",
             cli.prewake_timeout_ms
         );
     }
     let desired_pwm = Arc::new(AtomicU16::new(engine.effective_lvds_pwm()));
-    let stealth_dark = Arc::new(AtomicBool::new(engine.power.stealth_dark));
+    let stealth_dark = Arc::new(AtomicBool::new(engine.power.is_stealth_dark()));
     let lvds_wake_gen = Arc::new(AtomicU32::new(0));
     let lvds_sleep_on_stop = Arc::new(AtomicBool::new(false));
     let mut server = match MzdRuntimeServer::bind(&cli.run_dir, cli.guest_dir.clone(), engine) {
@@ -1177,8 +1177,8 @@ fn main() {
         // `lvds_wake_gen` bumps until strictly AFTER `server.dispatch_outputs(&mut agg)` so
         // Guests receive `EvtPower` / `EvtDisplay` ahead of Display MCU backlight wake!
         let pre_lvds_sleep_dark = compute_lvds_sleep_dark(
-            server.engine.power.stealth_dark,
-            server.engine.power.quiescing,
+            server.engine.power.is_stealth_dark(),
+            server.engine.power.is_quiescing(),
             eff_reverse,
         );
         pre_dispatch_lvds_blank(
@@ -1207,7 +1207,7 @@ fn main() {
             .bus_tx
             .iter()
             .any(|c| matches!(c, mzdd_core::bus::HwBusCommand::PowerHold(true)));
-        let acc_active = !server.engine.power.quiescing && server.engine.power.acc_on;
+        let acc_active = !server.engine.power.is_quiescing() && server.engine.power.acc_on();
         if !powerdown_pending {
             power_teardown.recover_on_acc_on(
                 acc_active,
@@ -1444,8 +1444,8 @@ fn main() {
         // strictly AFTER `dispatch_outputs` so Guests receive `EvtPower` / `EvtDisplay` ahead of
         // backlight wake and `Quiescing` never gets clobbered back to `stealth_dark = false`!
         let post_lvds_sleep_dark = compute_lvds_sleep_dark(
-            server.engine.power.stealth_dark,
-            server.engine.power.quiescing,
+            server.engine.power.is_stealth_dark(),
+            server.engine.power.is_quiescing(),
             server.engine.dual_rev.is_effective_reverse(),
         );
         post_dispatch_lvds_sync(
@@ -1568,8 +1568,8 @@ fn main() {
             lvds_sleep_on_stop.store(false, Ordering::Release);
             stealth_dark.store(
                 compute_lvds_sleep_dark(
-                    server.engine.power.stealth_dark,
-                    server.engine.power.quiescing,
+                    server.engine.power.is_stealth_dark(),
+                    server.engine.power.is_quiescing(),
                     server.engine.dual_rev.is_effective_reverse(),
                 ),
                 Ordering::Release,
@@ -1580,7 +1580,7 @@ fn main() {
                 stop_workers.store(false, Ordering::Release);
                 worker_handles = spawn_linux_workers(LinuxWorkerArgs {
                     dual_rev: Arc::clone(&dual_rev),
-                    init_acc: server.engine.power.acc_on,
+                    init_acc: server.engine.power.acc_on(),
                     desired_pwm: Arc::clone(&desired_pwm),
                     stealth_dark: Arc::clone(&stealth_dark),
                     lvds_wake_gen: Arc::clone(&lvds_wake_gen),

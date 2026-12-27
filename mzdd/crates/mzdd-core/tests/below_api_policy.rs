@@ -813,7 +813,7 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
     let _ = b.drain_hal_events();
     b.tick(20_000);
     assert!(b.server.engine.power.hw_power_hold());
-    assert!(!b.server.engine.power.quiescing);
+    assert!(!b.server.engine.power.is_quiescing());
     assert!(b.server.engine.power.has_deferred_shutdown());
     assert!(
         !has_shutdown(&b.drain_hal_events(), ShutdownReason::LowVoltage),
@@ -844,7 +844,7 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
     // Shift into Reverse at t=24_000 (2 s into 3 s debounce), stay in Reverse past 3 s until t=30_000
     b.gpio43(true, 24_000);
     b.tick(29_000);
-    assert!(!b.server.engine.power.quiescing);
+    assert!(!b.server.engine.power.is_quiescing());
     assert!(b.server.engine.power.hw_power_hold());
     let _ = b.drain_hal_events();
     // Exit Reverse at t=30_000 (ACC still OFF, > 3 s since t=22_000) -> immediately shuts down on tick!
@@ -855,7 +855,7 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
 
     // 6. Reverse engaging mid-Quiescing pauses shutdown and preserves deferred shutdown until exit!
     b.gpio43(true, 30_050);
-    assert!(!b.server.engine.power.quiescing);
+    assert!(!b.server.engine.power.is_quiescing());
     assert!(b.server.engine.power.has_deferred_shutdown());
     b.tick(35_000);
     assert!(b.server.engine.power.hw_power_hold());
@@ -920,7 +920,7 @@ fn acc_off_debounce_crank_ride_through_and_post_debounce_low_battery_fail_closed
     let mut b = FakeHwBench::new("pwr-acc-crit", true);
     b.send_bus(&[HwBusEvent::BatteryMv(11_450)], 1_000);
     assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Running);
-    assert!(!b.server.engine.power.quiescing);
+    assert!(!b.server.engine.power.is_quiescing());
 
     let _ = b.drain_hal_events();
     b.send_bus(&[HwBusEvent::AccChanged(false)], 2_000);
@@ -942,7 +942,7 @@ fn acc_off_debounce_crank_ride_through_and_post_debounce_low_battery_fail_closed
 
     // Engaging Reverse mid-LowVoltage Quiescing (without SafeShutdown) preserves exact LowVoltage reason!
     b.gpio43(true, 2_000 + ACC_OFF_DEBOUNCE_MS + 50);
-    assert!(!b.server.engine.power.quiescing);
+    assert!(!b.server.engine.power.is_quiescing());
     assert!(b.server.engine.power.has_deferred_shutdown());
     let _ = b.drain_hal_events();
     b.gpio43(false, 2_000 + ACC_OFF_DEBOUNCE_MS + 500);

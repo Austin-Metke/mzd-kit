@@ -5198,9 +5198,9 @@ fi
 #      mzdd-core, mzd-vm, Layer-0 mzd-boot-layout, and mzd-oem-prompt.sh (ZERO drifted 11,800 mV!)
 if grep -Fq 'pub const MIN_SAFE_BATTERY_MV: u16 = 11_000;' "${REPO_DIR}/sdk/crates/mzd-protocol/src/lib.rs" \
     && grep -Eq '^#define[[:space:]]+MZD_MIN_SAFE_BATTERY_MV[[:space:]]+11000u$' "${REPO_DIR}/sdk/include/mzd.h" \
-    && grep -Fq 'pub use mzd_protocol::' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power.rs" \
-    && grep -Fq 'MIN_SAFE_BATTERY_MV' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power.rs" \
-    && ! grep -Fq 'const MIN_SAFE_BATTERY_MV' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power.rs" \
+    && grep -Fq 'pub use mzd_protocol::' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power/mod.rs" \
+    && grep -Fq 'MIN_SAFE_BATTERY_MV' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power/mod.rs" \
+    && ! grep -Fq 'const MIN_SAFE_BATTERY_MV' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power/mod.rs" \
     && grep -Fq 'use mzd_protocol::' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server.rs" \
     && grep -Fq 'MIN_SAFE_BATTERY_MV' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server.rs" \
     && ! grep -Fq 'const MIN_SAFE_BATTERY_MV' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server.rs" \

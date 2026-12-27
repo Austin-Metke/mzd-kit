@@ -417,7 +417,7 @@ const EV_BACKLIGHT_CURVES: VerificationEvidence = VerificationEvidence {
 };
 
 const EV_AUDIO_EQ: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzdd-core/src/audio.rs",
+    file: "mzdd/crates/mzdd-core/src/audio/tests.rs",
     symbol: "fn audio_controller_enforces_bose_eq_music_mute_and_mic_bias",
 };
 
@@ -427,7 +427,7 @@ const EV_COEX_WL12XX: VerificationEvidence = VerificationEvidence {
 };
 
 const EV_ESCAPE_INTERLOCKS: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzdd-core/src/power.rs",
+    file: "mzdd/crates/mzdd-core/src/power/tests.rs",
     symbol: "fn interlocks_and_early_boot_back_and_camera_power_policy",
 };
 

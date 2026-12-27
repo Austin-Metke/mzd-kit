@@ -4926,7 +4926,7 @@ mod tests {
         }
         assert!(eng.snapshot(95).is_hal_ready());
         assert!(eng.snapshot(95).is_acc_on());
-        assert!(!eng.power.quiescing);
+        assert!(!eng.power.is_quiescing());
         assert!(matches!(
             last_lc,
             Some(HalEvent::Lifecycle {
@@ -5053,13 +5053,13 @@ mod tests {
         let _ = eng.on_gpio106_acc(false, 4_000);
         assert!(!eng.snapshot(4_000).is_acc_on());
         assert!(
-            !eng.power.quiescing,
+            !eng.power.is_quiescing(),
             "ACC-OFF debounce must hold before ACC_OFF_DEBOUNCE_MS"
         );
         let _ = eng.tick(4_000 + ACC_OFF_DEBOUNCE_MS - 1);
-        assert!(!eng.power.quiescing);
+        assert!(!eng.power.is_quiescing());
         let out_acc = eng.tick(4_000 + ACC_OFF_DEBOUNCE_MS);
-        assert!(eng.power.quiescing);
+        assert!(eng.power.is_quiescing());
         assert!(out_acc
             .hal_events
             .iter()
@@ -5159,7 +5159,7 @@ mod tests {
         );
         assert!(eng.snapshot(1_010).is_acc_on());
         assert_eq!(eng.power.ignition, IgnitionState::Off);
-        assert!(!eng.power.quiescing);
+        assert!(!eng.power.is_quiescing());
 
         // 3. Pre-DRM dark invariant (t=1250ms) -> CmdGuestReady (t=1605ms) -> exact 4-frame LVDS wake + PWM
         assert_eq!(eng.effective_lvds_pwm(), 0);
@@ -5262,7 +5262,7 @@ mod tests {
         );
         let t10 = eng.tick(10_000);
         assert!(eng.snapshot(10_000).is_acc_on());
-        assert!(!eng.power.quiescing);
+        assert!(!eng.power.is_quiescing());
         assert!(t10.bus_tx.contains(&HwBusCommand::CameraPower(true)));
 
         // 6. Real-car Bose 12-bit (`0x0FFF`, `ff 1f`) Nav-latch (`navi_vol_active=1`, vol 22 -> 25)
@@ -5411,7 +5411,7 @@ mod tests {
         let _ = eng.on_gpio106_acc(false, 20_000);
         assert!(!eng.snapshot(20_020).is_acc_on());
         let q_out = eng.tick(26_000);
-        assert!(eng.power.quiescing);
+        assert!(eng.power.is_quiescing());
         assert!(q_out
             .hal_events
             .iter()
@@ -5419,7 +5419,7 @@ mod tests {
 
         let _ = eng.on_gpio106_acc(true, 26_100);
         assert!(eng.snapshot(26_100).is_acc_on());
-        assert!(!eng.power.quiescing);
+        assert!(!eng.power.is_quiescing());
     }
 
     #[test]
@@ -5490,7 +5490,7 @@ mod tests {
         }
         assert!(tx_ids.contains(&MSG_AM_SOURCE_SELECT));
         assert!(tx_ids.contains(&MSG_AM_SET_LAST_MODE));
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
 
         // 2. Bose 0x019b Media vol=18, then Guest Nav focus + HUD hold + SwcMute + HUD release:
         let _ = eng.on_bus_events(
@@ -6617,7 +6617,7 @@ mod tests {
             ],
             "TauRouteGate must emit exact spaced Drive #8/#9a CMUMEDIA route + soft-unmute sequence when ent_muted=true"
         );
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
 
         // 4. Replay exact Drive #8 Bose `0x019b` + `0x019c` boot burst + `0x01aa` hardware unmute:
         //    TLV320 `hw_target().muted` MUST stay `false` on Bose ACC-ON even when `sw_mute=true`,
@@ -6766,7 +6766,7 @@ mod tests {
         );
 
         // During stealth dark, TLV320 IS muted (`stealth_muted == true`) even on Bose.
-        assert!(eng.power.stealth_dark);
+        assert!(eng.power.is_stealth_dark());
         assert!(eng.audio.hw_target().muted);
 
         // RX `MSG_SYS_HELLO` enqueues observe-only VBS/TAU probes (`0x0144`, `0x01d5`, `0x0241`).
@@ -6817,7 +6817,7 @@ mod tests {
             "stealth pre-wake must NEVER transmit TAU mute/source commands: {:?}",
             dark_tick.bus_tx
         );
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.audio.tau_gate.is_routed());
         assert!(eng.audio.hw_target().muted);
 
         // ACC turns ON via GPIO106: `SyncStealth` MUST immediately unmute TLV320 (`muted=false`)
@@ -6825,7 +6825,7 @@ mod tests {
         // `CMUMEDIA` until TAU/Bose finish ACC-ON boot (`0x019c bose=false` deferred at `+225 ms`,
         // `0x019c bose=true` at `+825 ms`, `CMUMEDIA` routed at `+925 ms`)!
         let acc_out = eng.on_gpio106_acc(true, 2_000);
-        assert!(!eng.power.stealth_dark);
+        assert!(!eng.power.is_stealth_dark());
         let hw_acc = acc_out
             .audio_hw
             .expect("ACC ON SyncStealth must emit audio_hw");
@@ -6837,7 +6837,7 @@ mod tests {
 
         let early_tick = eng.tick(2_010);
         assert!(
-            !eng.audio.tau_gate.routed,
+            !eng.audio.tau_gate.is_routed(),
             "must NOT fire CMUMEDIA at T_acc + 10 ms while TAU/Bose are still powered off"
         );
         assert!(early_tick.bus_tx.iter().all(|c| !matches!(
@@ -6865,7 +6865,7 @@ mod tests {
             &link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_1, &trim_true), 2_825),
             2_825,
         );
-        assert!(!eng.audio.tau_gate.routed);
+        assert!(!eng.audio.tau_gate.is_routed());
         assert!(eng.tick(2_924).bus_tx.is_empty());
 
         let route_tick0 = eng.tick(2_925);
@@ -6889,7 +6889,7 @@ mod tests {
             muted: false,
             mute_type: mzdd_core::audio::MUTE_TYPE_SOFT,
         }));
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
     }
 
     #[test]
@@ -7166,7 +7166,7 @@ mod tests {
         let _ = eng.on_bus_events(&lagging_e2, 10_450);
         assert!(!eng.snapshot(10_450).is_acc_on());
         let shut = eng.tick(10_000 + ACC_OFF_DEBOUNCE_MS);
-        assert!(eng.power.quiescing);
+        assert!(eng.power.is_quiescing());
         assert_eq!(eng.effective_lvds_pwm(), 0);
         assert!(shut.bus_tx.contains(&HwBusCommand::TauMute {
             muted: true,
@@ -7191,15 +7191,15 @@ mod tests {
             },
             Arc::new(DualSourceReverse::new()),
         );
-        assert!(pw_eng.power.stealth_dark);
+        assert!(pw_eng.power.is_stealth_dark());
         for (ts, b9) in [(500u64, 4u8), (1_000, 5), (1_500, 2)] {
             let hec = [
                 0x1f, 0x00, 0x01, 0x00, 0x64, 0x00, 0x01, 0x00, 0x00, b9, 0x00,
             ];
             let evs = link.handle_rx(VipMessage::new(MSG_HEC_ILLUMINATION_STATUS, &hec), ts);
             let _ = pw_eng.on_bus_events(&evs, ts);
-            assert!(pw_eng.power.stealth_dark);
-            assert!(!pw_eng.power.acc_on);
+            assert!(pw_eng.power.is_stealth_dark());
+            assert!(!pw_eng.power.acc_on());
             assert_eq!(pw_eng.effective_lvds_pwm(), 0);
         }
     }
@@ -7294,7 +7294,7 @@ mod tests {
         for t in [879u64, 939, 999] {
             let _ = eng.tick(t);
         }
-        assert!(eng.audio.tau_gate.routed);
+        assert!(eng.audio.tau_gate.is_routed());
 
         let bose_019b = |nav: u8, bthf: u8, ring: u8, sw_mute: u8, vol: u8| {
             VipMessage::new(

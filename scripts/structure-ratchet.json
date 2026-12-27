@@ -166,11 +166,6 @@
       "clippy::cognitive_complexity": 1,
       "clippy::too_many_lines": 1
     },
-    "mzdd/crates/mzdd-core/src/audio.rs": {
-      "clippy::cognitive_complexity": 4,
-      "clippy::struct_excessive_bools": 1,
-      "clippy::too_many_lines": 1
-    },
     "mzdd/crates/mzdd-core/src/backlight.rs": {
       "clippy::cognitive_complexity": 2,
       "clippy::struct_excessive_bools": 1
@@ -187,11 +182,6 @@
     },
     "mzdd/crates/mzdd-core/src/hud.rs": {
       "clippy::cognitive_complexity": 1
-    },
-    "mzdd/crates/mzdd-core/src/power.rs": {
-      "clippy::cognitive_complexity": 5,
-      "clippy::struct_excessive_bools": 2,
-      "clippy::too_many_lines": 1
     },
     "mzdd/crates/mzdd-core/src/rds.rs": {
       "clippy::too_many_lines": 1
@@ -373,12 +363,12 @@
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 142,
+    "clippy::cognitive_complexity": 133,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
-    "clippy::struct_excessive_bools": 21,
+    "clippy::struct_excessive_bools": 18,
     "clippy::too_many_arguments": 22,
-    "clippy::too_many_lines": 268
+    "clippy::too_many_lines": 266
   },
   "rs_files": {
     "boot/crates/mzd-boot-cli/src/main.rs": {
@@ -545,10 +535,6 @@
       "max_inline_test_loc": 407,
       "max_prod_loc": 3195
     },
-    "mzdd/crates/mzdd-core/src/audio.rs": {
-      "max_inline_test_loc": 1074,
-      "max_prod_loc": 1790
-    },
     "mzdd/crates/mzdd-core/src/backlight.rs": {
       "max_inline_test_loc": 249,
       "max_prod_loc": 844
@@ -562,8 +548,8 @@
       "max_prod_loc": 695
     },
     "mzdd/crates/mzdd-core/src/engine.rs": {
-      "max_inline_test_loc": 7183,
-      "max_prod_loc": 6620
+      "max_inline_test_loc": 7179,
+      "max_prod_loc": 6254
     },
     "mzdd/crates/mzdd-core/src/gnss.rs": {
       "max_inline_test_loc": 200,
@@ -572,10 +558,6 @@
     "mzdd/crates/mzdd-core/src/hud.rs": {
       "max_inline_test_loc": 312,
       "max_prod_loc": 600
-    },
-    "mzdd/crates/mzdd-core/src/power.rs": {
-      "max_inline_test_loc": 558,
-      "max_prod_loc": 1115
     },
     "mzdd/crates/mzdd-core/src/server.rs": {
       "max_inline_test_loc": 1316,
