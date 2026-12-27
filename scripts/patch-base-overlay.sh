@@ -196,8 +196,8 @@ cleanup_container() {
 trap cleanup_container EXIT
 
 T_START="$(date +%s)"
-# Create container with zero writable host mounts; stage inputs via docker cp so
-# arbitrary host paths (including /tmp on macOS Colima) work identically.
+# Create container with zero writable host mounts; stage inputs via docker cp
+# (Darwin /tmp & /private/tmp paths are rejected up front by reject_darwin_tmp_path).
 CID="$(docker create \
   -v "${REPO_DIR}:/src:ro" \
   -w /src \

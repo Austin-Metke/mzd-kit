@@ -63,6 +63,7 @@ jobs:
       - name: Enforce Structural LOC & Clippy Suppression Ratchet + ShellCheck
         run: |
           ./scripts/check-structure.sh
+          python3 -B -m unittest scripts/lib/test_build_tools.py
           shellcheck -S warning \
             scripts/build-armhf-bins.sh \
             scripts/patch-base-overlay.sh \
@@ -231,12 +232,16 @@ jobs:
             ${{ steps.armhf_key.outputs.cargo_cache_key }}-
 
       - name: Build Pinned Bookworm ARMv7 Cross-Builder (Dockerfile.rust-armhf)
+        env:
+          IMAGE_TAG: ${{ steps.armhf_key.outputs.image_tag }}
         run: |
           set -euo pipefail
           docker build -f bsp/docker/Dockerfile.rust-armhf \
-            -t "${{ steps.armhf_key.outputs.image_tag }}" bsp/docker
+            -t "${IMAGE_TAG}" bsp/docker
 
       - name: Cross-Compile ARMv7 Release ELFs & Enforce mzd-check elf (--max-glibc 2.34)
+        env:
+          IMAGE_TAG: ${{ steps.armhf_key.outputs.image_tag }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/mzd-armv7-cargo/registry" \
@@ -251,7 +256,7 @@ jobs:
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -w /src \
-            "${{ steps.armhf_key.outputs.image_tag }}" \
+            "${IMAGE_TAG}" \
             bash -c '
               set -euo pipefail
               trap "chown -R \"${HOST_UID}:${HOST_GID}\" /cargo-target /usr/local/cargo/registry /usr/local/cargo/git 2>/dev/null || true" EXIT

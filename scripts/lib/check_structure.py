@@ -216,7 +216,7 @@ def strip_rust_comments_and_strings(src: str) -> str:
     return "".join(out)
 
 
-CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*test\b)")
+CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*test\b)")
 
 
 def measure_rs_file(src: str) -> RsMetrics:
@@ -256,28 +256,48 @@ def measure_rs_file(src: str) -> RsMetrics:
         while p < n:
             while p < n and clean[p].isspace():
                 p += 1
-            if p + 1 < n and clean[p] == "#" and clean[p + 1] == "[":
-                bracket_depth = 0
-                while p < n:
-                    if clean[p] == "[":
-                        bracket_depth += 1
-                    elif clean[p] == "]":
-                        bracket_depth -= 1
-                        if bracket_depth == 0:
-                            p += 1
-                            break
-                    p += 1
-                continue
+            if p < n and clean[p] == "#":
+                j = p + 1
+                while j < n and clean[j].isspace():
+                    j += 1
+                if j < n and clean[j] == "[":
+                    bracket_depth = 0
+                    p = j
+                    while p < n:
+                        if clean[p] == "[":
+                            bracket_depth += 1
+                        elif clean[p] == "]":
+                            bracket_depth -= 1
+                            if bracket_depth == 0:
+                                p += 1
+                                break
+                        p += 1
+                    continue
             break
 
-        # Find either `{` (inline block item) or `;` (external `mod tests;`) at depth 0.
+        # Determine whether the attributed construct is a top-level/block item keyword
+        # (`mod`, `fn`, `struct`, `enum`, `trait`, `impl`) which may have `where` commas
+        # before `{ ... }` / `;`, versus a field/variant/expr that terminates on `,` or `}`.
+        head_slice = clean[p : min(n, p + 128)]
+        head_m = re.match(
+            r"^(?:pub(?:\s*\([^)]*\))?\s+)?"
+            r"(?:default\s+|async\s+|unsafe\s+|const\s+|extern\s+(?:\"[^\"]*\"\s+)?)?"
+            r"(mod|fn|struct|enum|trait|impl)\b",
+            head_slice,
+        )
+        is_block_item = head_m is not None
+
+        # Find `{` (inline block item), `;` (`mod tests;`), or (for non-block-items such as
+        # struct fields / enum variants) `,` / `}` at depth 0.
         brace_open = -1
-        semi_pos = -1
+        term_end_pos = -1
         paren_depth = 0
         bracket_depth = 0
+        angle_depth = 0
         q = p
         while q < n:
             c = clean[q]
+            prev_c = clean[q - 1] if q > p else ""
             if c == "(":
                 paren_depth += 1
             elif c == ")":
@@ -286,17 +306,28 @@ def measure_rs_file(src: str) -> RsMetrics:
                 bracket_depth += 1
             elif c == "]":
                 bracket_depth = max(0, bracket_depth - 1)
-            elif paren_depth == 0 and bracket_depth == 0:
+            elif c == "<" and paren_depth == 0 and bracket_depth == 0:
+                angle_depth += 1
+            elif c == ">" and prev_c not in ("-", "=") and paren_depth == 0 and bracket_depth == 0:
+                angle_depth = max(0, angle_depth - 1)
+            elif paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
                 if c == "{":
                     brace_open = q
                     break
                 if c == ";":
-                    semi_pos = q
+                    term_end_pos = q
                     break
+                if not is_block_item:
+                    if c == ",":
+                        term_end_pos = q
+                        break
+                    if c == "}":
+                        term_end_pos = max(m.start(), q - 1)
+                        break
             q += 1
 
-        if semi_pos != -1:
-            end_line = offset_to_line(semi_pos)
+        if term_end_pos != -1:
+            end_line = offset_to_line(term_end_pos)
             for idx in range(attr_line, min(len(test_line_mask), end_line + 1)):
                 test_line_mask[idx] = True
             continue
@@ -385,10 +416,15 @@ def scan_lint_suppressions(src: str) -> tuple[list[tuple[int, str]], dict[str, i
     i = 0
     while i < n:
         if clean[i] == "#":
-            is_inner = i + 1 < n and clean[i + 1] == "!"
-            j = i + 2 if is_inner else i + 1
+            j = i + 1
             while j < n and clean[j].isspace():
                 j += 1
+            is_inner = False
+            if j < n and clean[j] == "!":
+                is_inner = True
+                j += 1
+                while j < n and clean[j].isspace():
+                    j += 1
             if j < n and clean[j] == "[":
                 depth = 1
                 k = j + 1

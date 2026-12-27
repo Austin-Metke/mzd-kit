@@ -367,7 +367,7 @@ Options:
   --mzd-boot-bin <PATH>        Optional prebuilt ARMv7 mzd-boot binary staged into /bin/mzd-boot (else built from boot/crates/mzd-boot-cli).
   --mzdd-bin <PATH>            Optional prebuilt ARMv7 mzdd HAL daemon staged into /bin/mzdd (else built if mzdd/crates/mzdd exists).
   --guest-overlay <DIR>        Optional guest rootfs overlay directory staged into the base initramfs.
-  --kit-version <VER>          mzd-kit base release version tag (default: 0.2.0).
+  --kit-version <VER>          mzd-kit base release version tag (default: Cargo.toml [workspace.package].version).
   --emit-base-tarball <PATH>   Emit reproducible mzd-kit-base-<ver>.tar.zst (or .tar.gz) bundle at end of build.
   --pack-base-bundle           Offline reproducible pack mode: bundle existing --zimage, --dtb, --initramfs,
                                optional --kexec-ko, --stage1-bin, --stage2-overlay, --slot-initramfs,

@@ -50,8 +50,11 @@ INITRAMFS_BIN_MAP: dict[str, tuple[str, int]] = {
     "option-a2-ffx00": ("bin/option-a2-ffx00", 0o100755),
 }
 
+# Stage 2 overlay (`/mzd-boot` PID-1 under Stock Linux 3.0.35) carries static ARMv7 musl
+# `option-a2-ffx00` at `/mzd-boot` and `mzd-carrier` at `/bin/mzd-carrier`
+# (matching `bsp/scripts/build-base-image.sh::build_stage2_overlay_cpio_gz`).
 STAGE2_OVERLAY_BIN_MAP: dict[str, tuple[str, int]] = {
-    "mzd-boot": ("mzd-boot", 0o100755),
+    "option-a2-ffx00": ("mzd-boot", 0o100755),
     "mzd-carrier": ("bin/mzd-carrier", 0o100755),
 }
 
@@ -470,6 +473,30 @@ def compress_blob(data: bytes, fmt: str) -> bytes:
     return data
 
 
+def validate_base_tar_path(name: str, is_dir: bool) -> tuple[str, str]:
+    if not name or "\x00" in name or "\\" in name:
+        raise ValueError(f"unsafe tar member path in base bundle: {name!r}")
+    if name.startswith("/"):
+        raise ValueError(f"absolute tar member path forbidden in base bundle: {name!r}")
+    raw = name
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if is_dir:
+        raw = raw.rstrip("/")
+        if not raw or raw == ".":
+            return "", ""
+        segs = raw.split("/")
+        if any(s in ("", ".", "..") for s in segs):
+            raise ValueError(f"unsafe directory path in base bundle: {name!r}")
+        return segs[0], "/".join(segs[1:])
+    if raw.endswith("/"):
+        raise ValueError(f"regular tar member path ends with '/': {name!r}")
+    segs = raw.split("/")
+    if len(segs) < 2 or any(s in ("", ".", "..") for s in segs):
+        raise ValueError(f"unsafe or malformed tar member path: {name!r}")
+    return segs[0], "/".join(segs[1:])
+
+
 def read_base_tar(base_path: str) -> tuple[str, dict[str, bytes]]:
     raw = read_regular_no_symlink(base_path)
     tar_bytes, _ = decompress_blob(raw, base_path)
@@ -479,17 +506,24 @@ def read_base_tar(base_path: str) -> tuple[str, dict[str, bytes]]:
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
         for ti in tf.getmembers():
             if ti.isdir():
+                top, _ = validate_base_tar_path(ti.name, is_dir=True)
+                if top:
+                    if prefix is None:
+                        prefix = top
+                    elif top != prefix:
+                        raise ValueError(
+                            f"mixed top-level directories in base bundle: {prefix!r} vs {top!r}"
+                        )
                 continue
             if not ti.isfile():
                 raise ValueError(f"unexpected non-regular tar member in base bundle: {ti.name!r}")
-            parts = ti.name.strip("./").split("/", 1)
-            if len(parts) != 2 or not parts[0] or not parts[1]:
-                raise ValueError(f"unexpected tar member path: {ti.name!r}")
-            top, rel = parts
+            top, rel = validate_base_tar_path(ti.name, is_dir=False)
             if prefix is None:
                 prefix = top
             elif top != prefix:
                 raise ValueError(f"mixed top-level directories in base bundle: {prefix!r} vs {top!r}")
+            if rel in members:
+                raise ValueError(f"duplicate tar member in base bundle: {rel!r}")
             fh = tf.extractfile(ti)
             if fh is None:
                 raise ValueError(f"unable to read tar member: {ti.name!r}")
@@ -505,7 +539,10 @@ def read_base_tar(base_path: str) -> tuple[str, dict[str, bytes]]:
             parts = trimmed.split(None, 1)
             if len(parts) != 2:
                 raise ValueError(f"malformed SHA256SUMS line in base bundle: {line!r}")
-            expected_hex, rel = parts[0], parts[1].lstrip("*").lstrip("./")
+            expected_hex = parts[0]
+            rel = parts[1].lstrip("*")
+            while rel.startswith("./"):
+                rel = rel[2:]
             if rel not in members:
                 raise ValueError(f"base bundle SHA256SUMS references missing member {rel!r}")
             actual_hex = sha256_bytes(members[rel])
