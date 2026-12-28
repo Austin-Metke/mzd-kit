@@ -68,6 +68,27 @@ jobs:
             scripts/build-armhf-bins.sh \
             scripts/patch-base-overlay.sh \
             scripts/check-structure.sh
+          for f in \
+            bsp/mazda-gen1/init/init \
+            bsp/mazda-gen1/init/drive-diag.sh \
+            bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh; do
+            shellcheck -S warning -x -P . -s sh "$f"
+          done
+          for f in bsp/mazda-gen1/init/lib-*.sh; do
+            shellcheck -S warning -e SC2034,SC2154 -x -P . -s sh "$f"
+          done
+          for f in \
+            bsp/scripts/build-base-image.sh \
+            bsp/scripts/build-etnaviv-userspace.sh \
+            bsp/scripts/lib/base-image-container.sh \
+            bsp/scripts/lib/etnaviv-bookworm-lean.sh \
+            bsp/scripts/lib/etnaviv-trixie-lean.sh \
+            bsp/scripts/lib/etnaviv-deb.sh; do
+            shellcheck -S warning -x -P . -s bash "$f"
+          done
+          for f in bsp/scripts/lib/*.sh; do
+            shellcheck -S warning -e SC2034,SC2154 -x -P . -s bash "$f"
+          done
 
       - name: Verify Target POSIX Scripts with BusyBox ash
         run: |

@@ -24,6 +24,7 @@ import io
 import json
 import os
 import posixpath
+import re
 import shutil
 import stat
 import struct
@@ -58,15 +59,10 @@ STAGE2_OVERLAY_BIN_MAP: dict[str, tuple[str, int]] = {
     "mzd-carrier": ("bin/mzd-carrier", 0o100755),
 }
 
-INIT_SCRIPT_MAP: dict[str, tuple[str, int]] = {
-    "init": ("init", 0o100755),
-    "lib-boot-fast.sh": ("etc/mzd/init/lib-boot-fast.sh", 0o100755),
-    "lib-runtime.sh": ("etc/mzd/init/lib-runtime.sh", 0o100755),
-    "udhcpd-lease-sync.sh": ("etc/mzd/init/udhcpd-lease-sync.sh", 0o100755),
-    "supervise.sh": ("etc/mzd/init/supervise.sh", 0o100755),
-    "settle-boot.sh": ("etc/mzd/init/settle-boot.sh", 0o100755),
-    "drive-diag.sh": ("etc/mzd/init/drive-diag.sh", 0o100755),
-}
+# Matches `bsp/scripts/lib/base-image-container-pack.sh`: `/init` plus every
+# `*.sh` helper script under `bsp/mazda-gen1/init/` staged into `/etc/mzd/init/`.
+INIT_SH_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.sh$")
+INIT_SCRIPT_MODE = 0o100755
 
 STATIC_MUSL_BINS = frozenset({"mzd-boot", "mzd-carrier", "option-a2-ffx00"})
 
@@ -432,10 +428,19 @@ def collect_replacements(
         st = os.lstat(init_dir)
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
             raise ValueError(f"--init-dir must be a real non-symlink directory: {init_dir}")
-        for name, (dst_path, mode) in INIT_SCRIPT_MAP.items():
+        init_entry = os.path.join(init_dir, "init")
+        if os.path.lexists(init_entry):
+            initramfs_repl["init"] = (read_regular_no_symlink(init_entry), INIT_SCRIPT_MODE)
+        for name in sorted(os.listdir(init_dir)):
+            if not name.endswith(".sh"):
+                continue
+            if not INIT_SH_NAME_RE.fullmatch(name):
+                raise ValueError(f"unsafe init script filename in --init-dir: {name!r}")
             full = os.path.join(init_dir, name)
-            if os.path.lexists(full):
-                initramfs_repl[dst_path] = (read_regular_no_symlink(full), mode)
+            initramfs_repl[f"etc/mzd/init/{name}"] = (
+                read_regular_no_symlink(full),
+                INIT_SCRIPT_MODE,
+            )
 
     if not initramfs_repl:
         raise ValueError("nothing to patch: supply at least one binary in --bins-dir or script in --init-dir")

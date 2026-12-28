@@ -114,6 +114,42 @@ class PatchBaseCpioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ANTI-SKEW GUARDRAIL"):
             pbc.patch_base_bundle(base_tar, bins_skew, None, os.path.join(self.tmp, "out.tar"))
 
+    def test_init_dir_stages_init_and_all_modular_sh_helpers(self) -> None:
+        base_tar = self._make_two_stage_base()
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        init_dir = os.path.join(repo_root, "bsp", "mazda-gen1", "init")
+        expected_sh = sorted(
+            name for name in os.listdir(init_dir) if name.endswith(".sh")
+        )
+        self.assertGreaterEqual(len(expected_sh), 20)
+        self.assertIn("lib-identity.sh", expected_sh)
+        self.assertIn("lib-boot-core.sh", expected_sh)
+        self.assertIn("lib-runtime-boot.sh", expected_sh)
+        self.assertIn("lib-diag-mount.sh", expected_sh)
+
+        out_tar = os.path.join(self.tmp, "out-init.tar")
+        self.assertEqual(pbc.patch_base_bundle(base_tar, None, init_dir, out_tar), 0)
+        _, members = pbc.read_base_tar(out_tar)
+        ir_map = {
+            e.raw_name: (e.mode, e.data)
+            for e in pbc.parse_newc_cpio(members["initramfs/base.cpio"])
+        }
+        self.assertIn("init", ir_map)
+        self.assertEqual(ir_map["init"][0], 0o100755)
+        for name in expected_sh:
+            dst = f"etc/mzd/init/{name}"
+            self.assertIn(dst, ir_map, f"missing staged init helper {dst}")
+            self.assertEqual(ir_map[dst][0], 0o100755)
+            with open(os.path.join(init_dir, name), "rb") as fh:
+                self.assertEqual(ir_map[dst][1], fh.read())
+
+        # Symlinked .sh in --init-dir must fail closed.
+        bad_init = os.path.join(self.tmp, "bad-init")
+        os.makedirs(bad_init)
+        os.symlink("/etc/passwd", os.path.join(bad_init, "evil.sh"))
+        with self.assertRaisesRegex(ValueError, "non-symlink"):
+            pbc.patch_base_bundle(base_tar, None, bad_init, os.path.join(self.tmp, "bad.tar"))
+
     def test_read_base_tar_rejects_traversal_leading_slash_and_duplicates(self) -> None:
         cases = [
             [("/etc/passwd", b"x"), ("mzd-kit-base-0.4.3/manifest.json", b"{}")],

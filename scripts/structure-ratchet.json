@@ -46,32 +46,11 @@
     "boot/usb-bootstrapper/tests/test-mzd-bootstrap.sh": {
       "max_loc": 2923
     },
-    "bsp/mazda-gen1/init/drive-diag.sh": {
-      "max_loc": 2671
-    },
-    "bsp/mazda-gen1/init/init": {
-      "max_loc": 1369
-    },
-    "bsp/mazda-gen1/init/lib-boot-fast.sh": {
-      "max_loc": 2343
-    },
-    "bsp/mazda-gen1/init/lib-runtime.sh": {
-      "max_loc": 1645
-    },
-    "bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh": {
-      "max_loc": 849
-    },
-    "bsp/scripts/build-base-image.sh": {
-      "max_loc": 3784
-    },
-    "bsp/scripts/build-etnaviv-userspace.sh": {
-      "max_loc": 949
-    },
     "scripts/check-safety-invariants.sh": {
       "max_loc": 2116
     },
     "scripts/test-offline-init.sh": {
-      "max_loc": 7887
+      "max_loc": 7881
     }
   }
 }

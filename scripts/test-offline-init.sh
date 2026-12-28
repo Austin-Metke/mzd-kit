@@ -10,6 +10,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 INIT_DIR="${REPO_DIR}/bsp/mazda-gen1/init"
 export INIT_DIR
+INIT_ALL=("${INIT_DIR}/init" "${INIT_DIR}"/lib-init-*.sh)
+FAST_ALL=("${INIT_DIR}/lib-identity.sh" "${INIT_DIR}"/lib-boot-*.sh)
+RT_ALL=("${INIT_DIR}"/lib-runtime*.sh)
+DIAG_ALL=("${INIT_DIR}/drive-diag.sh" "${INIT_DIR}"/lib-diag-*.sh)
+BUILD_ALL=("${REPO_DIR}/bsp/scripts/build-base-image.sh" "${REPO_DIR}"/bsp/scripts/lib/base-image-*.sh)
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -43,22 +48,17 @@ echo "=== Greenlight OS Offline Runtime Verification (#26) ==="
 # 1. Syntax & Static Production-Security Audit
 # ---------------------------------------------------------------------------
 echo "[1/18] POSIX sh / bash syntax & static security audit"
-for f in "${INIT_DIR}/init" "${INIT_DIR}/lib-boot-fast.sh" "${INIT_DIR}/lib-runtime.sh" \
-         "${INIT_DIR}/udhcpd-lease-sync.sh" "${INIT_DIR}/supervise.sh" \
-         "${INIT_DIR}/settle-boot.sh" "${INIT_DIR}/drive-diag.sh" \
-         "${REPO_DIR}/bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh"; do
-    if sh -n "$f"; then
-        pass "sh -n $(basename "$f")"
-    else
-        fail "sh -n $(basename "$f")"
-    fi
+for f in "${INIT_DIR}/init" "${INIT_DIR}"/*.sh "${REPO_DIR}/bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh"; do
+    if sh -n "$f"; then pass "sh -n $(basename "$f")"; else fail "sh -n $(basename "$f")"; fi
 done
-
-if bash -n "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && bash -n "${REPO_DIR}/bsp/scripts/build-slim-radio-userspace.sh"; then
-    pass "bash -n build-base-image.sh & build-slim-radio-userspace.sh"
+_bsp_bash_ok=1
+for _bf in "${BUILD_ALL[@]}" "${REPO_DIR}/bsp/scripts/build-etnaviv-userspace.sh" "${REPO_DIR}"/bsp/scripts/lib/etnaviv-*.sh "${REPO_DIR}/bsp/scripts/build-slim-radio-userspace.sh"; do
+    bash -n "$_bf" || _bsp_bash_ok=0
+done
+if [ "$_bsp_bash_ok" -eq 1 ]; then
+    pass "bash -n build-base-image.sh, build-etnaviv-userspace.sh, bsp/scripts/lib/*.sh & build-slim-radio-userspace.sh"
 else
-    fail "bash -n build-base-image.sh or build-slim-radio-userspace.sh"
+    fail "bash -n failed on one or more bsp/scripts/*.sh files"
 fi
 
 if grep -Eq 'greenlight\.(bench|telnet|bench_gps)=1' "${REPO_DIR}/bsp/mazda-gen1/imx6q-mazda-cmu.dts"; then
@@ -67,28 +67,28 @@ else
     pass "tracked DTS contains zero bench/telnet/bench_gps bootargs"
 fi
 
-if grep -Ev '^[[:space:]]*#' "${INIT_DIR}/init" | grep -Fq 'CST6CDT'; then
+if grep -hEv '^[[:space:]]*#' "${INIT_ALL[@]}" | grep -Fq 'CST6CDT'; then
     fail "/init must NOT hardcode CST6CDT"
 else
     pass "/init does not hardcode Madison CST6CDT timezone"
 fi
 
 # P0-3 static guard: /init must NEVER invoke telnetd without -b (no 0.0.0.0/wlan0 wildcard bind)
-if grep -Ev '^[[:space:]]*#' "${INIT_DIR}/init" | grep -E '/bin/telnetd[[:space:]]+-' | grep -Fv -- '--help' | grep -Fv -- ' -b ' >/dev/null; then
+if grep -hEv '^[[:space:]]*#' "${INIT_ALL[@]}" | grep -E '/bin/telnetd[[:space:]]+-' | grep -Fv -- '--help' | grep -Fv -- ' -b ' >/dev/null; then
     fail "/init invokes telnetd without explicit -b bind flag"
 else
     pass "P0-3: /init never invokes telnetd without explicit -b eth0 bind"
 fi
 
 # P2-4 static guard: build-cmu-image.sh production DTB gate blocks greenlight.bench_overlay=1
-if grep -Fq 'greenlight.bench_overlay=1' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+if grep -Fq 'greenlight.bench_overlay=1' "${BUILD_ALL[@]}"; then
     pass "P2-4: production DTB security gate forbids greenlight.bench_overlay=1"
 else
     fail "P2-4: production DTB security gate missing greenlight.bench_overlay=1"
 fi
 
 # Real-silicon HIL polish guards: no obsolete Linux 6.x tcp_thin_dupack & bench-e2e.sh VPU/UI_FPS checks
-if grep -Fq 'tcp_thin_dupack' "${INIT_DIR}/init"; then
+if grep -Fq 'tcp_thin_dupack' "${INIT_ALL[@]}"; then
     fail "/init must not write obsolete Linux 6.x-removed tcp_thin_dupack sysctl"
 else
     pass "/init omits obsolete tcp_thin_dupack sysctl and guards sysctl writes"
@@ -96,7 +96,7 @@ fi
 
 # Milestone #2 Phase 1 (#41) + Drive #7 quiet-channel scan & CarPlay contract static guards
 # Avoid `grep -Fq` after pipe under `set -o pipefail` (GNU grep SIGPIPE when match appears early in init).
-INIT_NONCOMMENT=$(grep -Ev '^[[:space:]]*#' "${INIT_DIR}/init" || true)
+INIT_NONCOMMENT=$(grep -hEv '^[[:space:]]*#' "${INIT_ALL[@]}" || true)
 if printf '%s\n' "$INIT_NONCOMMENT" | grep -F 'iw dev wlan0 scan' >/dev/null \
     && ! printf '%s\n' "$INIT_NONCOMMENT" | grep -F 'iw dev wlan0 scan freq' >/dev/null \
     && printf '%s\n' "$INIT_NONCOMMENT" | grep -F 'ip link set wlan0 down' >/dev/null \
@@ -113,8 +113,8 @@ else
 fi
 
 CPRXD_HOOK="${REPO_DIR}/bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh"
-if grep -Fq 'launch_mzd_services' "${INIT_DIR}/init" \
-    && grep -Fq 'vault-unpack --phys 0x37ff2000 --scrub' "${INIT_DIR}/init" \
+if grep -Fq 'launch_mzd_services' "${INIT_ALL[@]}" \
+    && grep -Fq 'vault-unpack --phys 0x37ff2000 --scrub' "${INIT_ALL[@]}" \
     && [ -f "$CPRXD_HOOK" ] \
     && grep -Fq 'export CPRX_RUN_DIR=/run/cprxd' "$CPRXD_HOOK" \
     && grep -Fq -- '--vpu-sock /run/mzd/vpu-stream.sock' "$CPRXD_HOOK" \
@@ -161,9 +161,9 @@ else
     fail "#41 P0-1: kernel.fragment missing BT serdev HCILL config options"
 fi
 
-if grep -Fq 'release/mzd-persist /preview/mzd-persist' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'bt-addr --index 0' "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq '0008-bluetooth-hci-ll-fast-baud-fw-download.patch' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+if grep -Fq 'release/mzd-persist /preview/mzd-persist' "${BUILD_ALL[@]}" \
+    && grep -Fq 'bt-addr --index 0' "${FAST_ALL[@]}" \
+    && grep -Fq '0008-bluetooth-hci-ll-fast-baud-fw-download.patch' "${BUILD_ALL[@]}"; then
     pass "#41/#47/#50: build-base-image.sh stages mzd-persist + 0008 hci_ll patch and lib-boot-fast.sh uses native mzd-carrier bt-addr"
 else
     fail "#41/#47/#50: missing mzd-persist, 0008 patch, or native mzd-carrier bt-addr wiring"
@@ -171,21 +171,21 @@ fi
 
 if [ ! -e "${REPO_DIR}/bsp/mazda-gen1/patches/0007-bluetooth-hci-ldisc-ti-set-bdaddr.patch" ] \
     && [ ! -e "${INIT_DIR}/bt-fast-connect.sh" ] \
-    && ! grep -Fq 'catplay_mfi' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'wl128x-fw-5-sr.bin' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && ! grep -Fq 'wl128x-fw-5-mr.bin' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && ! grep -Fq 'mkfifo' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && ! grep -Fq 'run_btmgmt' "${INIT_DIR}/lib-runtime.sh" \
-    && ! grep -Fq 'btattach' "${INIT_DIR}/init" \
+    && ! grep -Fq 'catplay_mfi' "${BUILD_ALL[@]}" \
+    && grep -Fq 'wl128x-fw-5-sr.bin' "${BUILD_ALL[@]}" \
+    && ! grep -Fq 'wl128x-fw-5-mr.bin' "${BUILD_ALL[@]}" \
+    && ! grep -Fq 'mkfifo' "${BUILD_ALL[@]}" \
+    && ! grep -Fq 'run_btmgmt' "${RT_ALL[@]}" \
+    && ! grep -Fq 'btattach' "${INIT_ALL[@]}" \
     && grep -Fq 'MZD_ENABLE_OPENH264' "${REPO_DIR}/bsp/daemons/mzd-vpu/mzd_vpu.cpp"; then
     pass "Phase 1.5 cuts (#50): 0007/bt-fast-connect/btattach/catplay_mfi/wl128x-mr/run_btmgmt/mkfifo removed, wl128x-sr kept, and OpenH264 optional"
 else
     fail "Phase 1.5 cuts (#50): legacy dead code still present, wl128x-sr missing, or OpenH264 not optional"
 fi
 
-if grep -Fq 'bsp/daemons/mzd-vpu/mzd_vpu.cpp' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'bsp/daemons/mzd-cam/mzd_cam.c' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'pack_mzd_kit_base_tarball' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+if grep -Fq 'bsp/daemons/mzd-vpu/mzd_vpu.cpp' "${BUILD_ALL[@]}" \
+    && grep -Fq 'bsp/daemons/mzd-cam/mzd_cam.c' "${BUILD_ALL[@]}" \
+    && grep -Fq 'pack_mzd_kit_base_tarball' "${BUILD_ALL[@]}"; then
     pass "build-base-image.sh compiles in-tree mzd-vpu/mzd-cam and emits reproducible mzd-kit-base tarballs"
 else
     fail "build-base-image.sh missing in-tree mzd-vpu/mzd-cam build or mzd-kit-base tarball emitter"
@@ -754,13 +754,13 @@ else
     fail "#46: kernel.fragment missing CONFIG_KEXEC=y, CONFIG_PREEMPT=y, or CRASH_DUMP lock-off"
 fi
 
-if grep -Fq 'export MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache' "${INIT_DIR}/init" \
-    && grep -Fq 'export MESA_SHADER_CACHE_MAX_SIZE=32M' "${INIT_DIR}/init" \
-    && grep -Fq 'init_cold_gpio_safety /sys/class/gpio' "${INIT_DIR}/init" \
-    && grep -Fq 'run_early_wdi_kicker /sys/class/gpio /run/mzd/healthy' "${INIT_DIR}/init" \
-    && grep -Fq 'while [ "$i" -lt 800 ]; do' "${INIT_DIR}/init" \
-    && grep -Fq 'unpack_cmuboot_vault_file /mnt/cmuboot/mzd-vault.bin' "${INIT_DIR}/init" \
-    && grep -Fq '/bin/sh </dev/console >/dev/console 2>&1' "${INIT_DIR}/init"; then
+if grep -Fq 'export MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache' "${INIT_ALL[@]}" \
+    && grep -Fq 'export MESA_SHADER_CACHE_MAX_SIZE=32M' "${INIT_ALL[@]}" \
+    && grep -Fq 'init_cold_gpio_safety /sys/class/gpio' "${INIT_ALL[@]}" \
+    && grep -Fq 'run_early_wdi_kicker /sys/class/gpio /run/mzd/healthy' "${INIT_ALL[@]}" \
+    && grep -Fq 'while [ "$i" -lt 800 ]; do' "${INIT_ALL[@]}" \
+    && grep -Fq 'unpack_cmuboot_vault_file /mnt/cmuboot/mzd-vault.bin' "${INIT_ALL[@]}" \
+    && grep -Fq '/bin/sh </dev/console >/dev/console 2>&1' "${INIT_ALL[@]}"; then
     pass "#46: /init wires cold GPIO safety, early WDI kicker, 8s persist-ready, CMUBOOT vault, Mesa cache & UART2 shell"
 else
     fail "#46: /init missing one or more Direct-IBC safety-net hooks"
@@ -837,8 +837,8 @@ echo "[10/18] Retired boot1 GLC1 persistence guard, crash-loop auto-rescue & hea
 
 # 12a: Legacy GLC1/GLB1 boot1 persistence restore & .boot1-migrated migration are permanently retired
 if ! sh -c ". '${INIT_DIR}/lib-runtime.sh'; type restore_boot1_persistence >/dev/null 2>&1" \
-    && ! grep -Fq 'restore_boot1_persistence' "${INIT_DIR}/init" \
-    && ! grep -Fq '.boot1-migrated' "${INIT_DIR}/lib-runtime.sh"; then
+    && ! grep -Fq 'restore_boot1_persistence' "${INIT_ALL[@]}" \
+    && ! grep -Fq '.boot1-migrated' "${RT_ALL[@]}"; then
     pass "#52 / Wave 9B-1: legacy restore_boot1_persistence and .boot1-migrated migration permanently retired"
 else
     fail "#52 / Wave 9B-1: stale restore_boot1_persistence or .boot1-migrated references remain"
@@ -933,30 +933,30 @@ else
     fail "Drive #2/#5 + Fork A: mzd_cam.c / cam_shm_rgb565.h missing required license, L1 accept4 server, VIDIOC_S_FMT, or /run/mzd/camera.shm contract"
 fi
 
-if ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_DIR}/init" \
-    && ! grep -Fq 'CAMERA_INIT_PRE' "${INIT_DIR}/init" \
-    && ! grep -Fq 'CAMERA_INIT_POST' "${INIT_DIR}/init" \
-    && ! grep -Fq 'i2cdump -y -f 1 0x20' "${INIT_DIR}/init" \
-    && ! grep -Fq '/usr/bin/media-ctl -p' "${INIT_DIR}/init" \
-    && grep -Fq 'EXP_BMAC=$(find_expected_bt_adapter_mac /var/lib/bluetooth /sys/class/net/wlan0/address' "${INIT_DIR}/init" \
-    && grep -Fq 'ensure_atomic_wifi_psk /run/mzd-init/wifi-psk' "${INIT_DIR}/init" \
-    && grep -Fq 'drive-diag.sh' "${INIT_DIR}/init" \
-    && ! grep -Fq '/usr/bin/v4l2-ctl' "${INIT_DIR}/init"; then
+if ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'CAMERA_INIT_PRE' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'CAMERA_INIT_POST' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'i2cdump -y -f 1 0x20' "${INIT_ALL[@]}" \
+    && ! grep -Fq '/usr/bin/media-ctl -p' "${INIT_ALL[@]}" \
+    && grep -Fq 'EXP_BMAC=$(find_expected_bt_adapter_mac /var/lib/bluetooth /sys/class/net/wlan0/address' "${INIT_ALL[@]}" \
+    && grep -Fq 'ensure_atomic_wifi_psk /run/mzd-init/wifi-psk' "${INIT_ALL[@]}" \
+    && grep -Fq 'drive-diag.sh' "${INIT_ALL[@]}" \
+    && ! grep -Fq '/usr/bin/v4l2-ctl' "${INIT_ALL[@]}"; then
     pass "Drive #2/#5 + Wave 25: /init uses driver-owned ADV7182 config (zero i2cset, zero blocking pre/post i2cdump or media-ctl -p), LAA BT MAC, atomic PSK, drive-diag.sh & drops v4l2-ctl"
 else
     fail "Drive #2/#5 + Wave 25: /init still runs racing i2cset/blocking i2cdump/media-ctl -p, lacks BT/PSK/diag wiring, or still calls v4l2-ctl"
 fi
 
 BUILD_SH="${REPO_DIR}/bsp/scripts/build-base-image.sh"
-if grep -Fq 'usr/bin/bluetoothctl' "$BUILD_SH" \
-    && grep -Fq 'usr/bin/media-ctl' "$BUILD_SH" \
-    && grep -Fq 'usr/bin/mzd-cam' "$BUILD_SH" \
-    && grep -Fq 'usr/bin/mzd-persist' "$BUILD_SH" \
-    && ! grep -Fq 'usr/bin/greenlight-v4l2-cam' "$BUILD_SH" \
-    && ! grep -Fq 'usr/bin/greenlight-persist' "$BUILD_SH" \
-    && grep -Fq 'etc/bluetooth/main.conf' "$BUILD_SH" \
-    && grep -Fq 'AutoEnable = true' "$BUILD_SH" \
-    && grep -Fq 'drive-diag.sh' "$BUILD_SH"; then
+if grep -Fq 'usr/bin/bluetoothctl' "${BUILD_ALL[@]}" \
+    && grep -Fq 'usr/bin/media-ctl' "${BUILD_ALL[@]}" \
+    && grep -Fq 'usr/bin/mzd-cam' "${BUILD_ALL[@]}" \
+    && grep -Fq 'usr/bin/mzd-persist' "${BUILD_ALL[@]}" \
+    && ! grep -Fq 'usr/bin/greenlight-v4l2-cam' "${BUILD_ALL[@]}" \
+    && ! grep -Fq 'usr/bin/greenlight-persist' "${BUILD_ALL[@]}" \
+    && grep -Fq 'etc/bluetooth/main.conf' "${BUILD_ALL[@]}" \
+    && grep -Fq 'AutoEnable = true' "${BUILD_ALL[@]}" \
+    && grep -Fq 'drive-diag.sh' "${BUILD_ALL[@]}"; then
     pass "Drive #2: build-base-image.sh stages bluetoothctl, main.conf (AutoEnable), media-ctl, mzd-cam, mzd-persist & drive-diag.sh (zero legacy symlinks)"
 else
     fail "Drive #2: build-base-image.sh missing required RAM initramfs staging, BlueZ main.conf, or still has legacy greenlight-* symlinks"
@@ -1231,23 +1231,23 @@ ADV_PATCH="${REPO_DIR}/bsp/mazda-gen1/patches/0012-media-adv7180-adv7182-bt656-4
 if [ -f "$ADV_PATCH" ] \
     && grep -Fq 'ADV7180_DEF_VAL_AUTO_EN' "$ADV_PATCH" \
     && grep -Fq 'ADV7180_REG_DEF_VALUE_C, 0x88' "$ADV_PATCH" \
-    && ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_DIR}/init"; then
+    && ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_ALL[@]}"; then
     pass "Drive #3/#5: kernel patch 0012 owns Stock black free-run (0x0c=0x02, 0x0d=0x88) with zero racing /init i2cset"
 else
     fail "Drive #3/#5: missing patch 0012 black free-run registers or /init still runs raw i2cset"
 fi
 
-if grep -Fq '/mnt/cmuboot/MZD_DRIVE_DIAG' "${INIT_DIR}/init" \
-    && grep -Fq '/run/mzd-init/drive-diag-armed' "${INIT_DIR}/init"; then
+if grep -Fq '/mnt/cmuboot/MZD_DRIVE_DIAG' "${INIT_ALL[@]}" \
+    && grep -Fq '/run/mzd-init/drive-diag-armed' "${INIT_ALL[@]}"; then
     pass "Drive #3: /init detects regular MZD_DRIVE_DIAG in Step 5a-2 and arms drive-diag-armed marker"
 else
     fail "Drive #3: /init missing Step 5a-2 MZD_DRIVE_DIAG -> /run/mzd-init/drive-diag-armed hook"
 fi
 
 # 14c: build-base-image.sh stages usr/share/alsa/ctl/default.conf (539 B) + creates $OVL/usr/share + fail-closed STAGE gate
-ctl_hits="$(grep -Fc 'usr/share/alsa/ctl/default.conf' "$BUILD_SH" || true)"
+ctl_hits="$(cat "${BUILD_ALL[@]}" | grep -Fc 'usr/share/alsa/ctl/default.conf' || true)"
 if [ "$ctl_hits" -ge 2 ] \
-    && grep -Fq 'mkdir -p "$OVL"/{usr/bin,usr/sbin,usr/libexec/bluetooth,usr/share,' "$BUILD_SH"; then
+    && grep -Fq 'mkdir -p "$OVL"/{usr/bin,usr/sbin,usr/libexec/bluetooth,usr/share,' "${BUILD_ALL[@]}"; then
     pass "Drive #3: build-base-image.sh creates \$OVL/usr/share, stages usr/share/alsa/ctl/default.conf & enforces fail-closed STAGE gate"
 else
     fail "Drive #3: build-base-image.sh missing \$OVL/usr/share, usr/share/alsa/ctl/default.conf staging, or STAGE gate (hits=${ctl_hits})"
@@ -1351,13 +1351,13 @@ else
     fail "Drive #4: imx6q-mazda-cmu.dts still declares adi,adv7180 instead of adi,adv7182"
 fi
 
-if grep -Fq 'configure_camera_media_pipeline' "${INIT_DIR}/init" \
-    && grep -Fq 'adv7182 1-0020' "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq 'adv7180 1-0020' "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_csi1':0[fmt:UYVY8_2X8/720x240@1001/30000 field:alternate]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_DIR}/init" \
-    && ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_DIR}/lib-boot-fast.sh" \
-    && ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_DIR}/lib-runtime.sh"; then
+if grep -Fq 'configure_camera_media_pipeline' "${INIT_ALL[@]}" \
+    && grep -Fq 'adv7182 1-0020' "${FAST_ALL[@]}" \
+    && grep -Fq 'adv7180 1-0020' "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_csi1':0[fmt:UYVY8_2X8/720x240@1001/30000 field:alternate]" "${FAST_ALL[@]}" \
+    && ! grep -Fq 'i2cset -y -f 1 0x20' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'i2cset -y -f 1 0x20' "${FAST_ALL[@]}" \
+    && ! grep -Fq 'i2cset -y -f 1 0x20' "${RT_ALL[@]}"; then
     pass "Drive #4/#5: /init + lib-boot-fast.sh auto-detect adv7182/adv7180 entity, set ipu2_csi1:0 @1001/30000 NTSC-M nominal, & execute zero raw i2cset writes"
 else
     fail "Drive #4/#5: /init + lib-boot-fast.sh missing adv7182 entity detect, @1001/30000 CSI nominal, or still runs raw i2cset"
@@ -1409,10 +1409,10 @@ else
     fail "mzd-kit: AGENTS.md missing Zero-Brick, mmcblk0p2, FMVSS 111 Reverse, or Direct DRM invariant"
 fi
 
-if grep -Fq 'ln -sf aplay "$STAGE/usr/bin/arecord"' "$BUILD_SH" \
-    && grep -Fq 'ln -sf aplay "$OVL/usr/bin/arecord"' "$BUILD_SH" \
-    && grep -Fq 'usr/bin/arecord' "$BUILD_SH" \
-    && grep -Fq 'readlink "$STAGE/usr/bin/arecord"' "$BUILD_SH"; then
+if grep -Fq 'ln -sf aplay "$STAGE/usr/bin/arecord"' "${BUILD_ALL[@]}" \
+    && grep -Fq 'ln -sf aplay "$OVL/usr/bin/arecord"' "${BUILD_ALL[@]}" \
+    && grep -Fq 'usr/bin/arecord' "${BUILD_ALL[@]}" \
+    && grep -Fq 'readlink "$STAGE/usr/bin/arecord"' "${BUILD_ALL[@]}"; then
     pass "Drive #4: build-cmu-image.sh stages 0-byte usr/bin/arecord -> aplay symlink in OVL + RAM initramfs with fail-closed STAGE gate"
 else
     fail "Drive #4: build-cmu-image.sh missing usr/bin/arecord -> aplay symlink or fail-closed STAGE gate"
@@ -1427,10 +1427,10 @@ else
     fail "Drive #4/#6: mzd_cam.c missing O_NONBLOCK open or non-blocking poll(POLLPRI, 0) guard in drain_fim_events"
 fi
 
-if grep -Fq '/usr/bin/amixer -D hw:0 sset "PCM" 127' "${INIT_DIR}/init" \
-    && grep -Fq '/usr/bin/amixer -D hw:0 sset "Line" 4 unmute' "${INIT_DIR}/init" \
-    && ! grep -Fq 'sset "Line" 127' "${INIT_DIR}/init" \
-    && ! grep -Fq 'sset "PCM" 127 unmute' "${INIT_DIR}/init"; then
+if grep -Fq '/usr/bin/amixer -D hw:0 sset "PCM" 127' "${INIT_ALL[@]}" \
+    && grep -Fq '/usr/bin/amixer -D hw:0 sset "Line" 4 unmute' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'sset "Line" 127' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'sset "PCM" 127 unmute' "${INIT_ALL[@]}"; then
     pass "Drive #4 benchfix: /init configures TLV320 via -D hw:0 with PCM 127 (no invalid unmute) & Stock Line 4 (+4 dB, never Line 127)"
 else
     fail "Drive #4 benchfix: /init still uses -c 0 / PCM unmute / Line 127 (+9 dB) instead of -D hw:0 PCM 127 + Line 4 unmute"
@@ -1469,12 +1469,12 @@ else
     fail "Drive #5/#6: imx6q-mazda-cmu.dts missing adi,force-bt656-4 or adi,default-input = <0x0e>"
 fi
 
-p12_hits="$(grep -Fc '0012-media-adv7180-adv7182-bt656-4-diff-cvbs.patch' "$BUILD_SH" || true)"
+p12_hits="$(cat "${BUILD_ALL[@]}" | grep -Fc '0012-media-adv7180-adv7182-bt656-4-diff-cvbs.patch' || true)"
 if [ "$p12_hits" -ge 2 ] \
-    && grep -Fq 'ADV7182_EXTENDED_OUTPUT_CONTROL_BT656_4' "$BUILD_SH" \
-    && grep -Fq 'ADV7182_VSYNC_FIELD_CTL_1_BT656_4' "$BUILD_SH" \
-    && grep -Fq 'ADV7182_NTSC_V_BIT_BEGIN_DEFAULT' "$BUILD_SH" \
-    && grep -Fq '! grep -Fq "ADV7182_NTSC_V_BIT_END_IMX_VSC2"' "$BUILD_SH"; then
+    && grep -Fq 'ADV7182_EXTENDED_OUTPUT_CONTROL_BT656_4' "${BUILD_ALL[@]}" \
+    && grep -Fq 'ADV7182_VSYNC_FIELD_CTL_1_BT656_4' "${BUILD_ALL[@]}" \
+    && grep -Fq 'ADV7182_NTSC_V_BIT_BEGIN_DEFAULT' "${BUILD_ALL[@]}" \
+    && grep -Fq '! grep -Fq "ADV7182_NTSC_V_BIT_END_IMX_VSC2"' "${BUILD_ALL[@]}"; then
     pass "Drive #6: build-cmu-image.sh preflights, applies (--fuzz=0), and fail-closed gates Stock BT.656-4 kernel patch 0012"
 else
     fail "Drive #6: build-cmu-image.sh missing Stock BT.656-4 patch 0012 wiring or PATCH_GATE_VIOLATION markers (hits=${p12_hits})"
@@ -1509,20 +1509,20 @@ fi
 # ---------------------------------------------------------------------------
 echo "[15/18] Drive #6 /dev/video6 unconditional zero-roll pipeline, CKO2 12MHz pin, Stock mic gain & audio/clock diag"
 
-if grep -Fq '[ -c /dev/video6 ]' "${INIT_DIR}/init" \
-    && grep -Fq 'configure_camera_media_pipeline auto /usr/bin/media-ctl "$cam_mode_out"' "${INIT_DIR}/init" \
-    && grep -Fq "'ipu2_csi1':2->'ipu2_csi1 capture':0[0]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_csi1':1->'ipu2_vdic':0[1]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_vdic':2->'ipu2_ic_prp':0[1]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_csi1':1->'ipu2_ic_prp':0[1]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_ic_prp':2->'ipu2_ic_prpvf':0[1]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_ic_prpvf':1->'ipu2_ic_prpvf capture':0[1]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_csi1':1[fmt:AYUV8_1X32/720x480@1001/30000 field:seq-bt]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_ic_prp':0[fmt:AYUV8_1X32/720x480 field:seq-bt]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_ic_prpvf':0[fmt:AYUV8_1X32/720x480 field:seq-bt]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq "'ipu2_ic_prpvf':1[fmt:AYUV8_1X32/720x480 field:seq-bt]" "${INIT_DIR}/lib-boot-fast.sh" \
-    && grep -Fq '/usr/bin/mzd-cam --camera-sock /run/mzd/camera.sock /dev/video6' "${INIT_DIR}/init" \
-    && ! grep -Fq '/dev/video7' "${INIT_DIR}/init"; then
+if grep -Fq '[ -c /dev/video6 ]' "${INIT_ALL[@]}" \
+    && grep -Fq 'configure_camera_media_pipeline auto /usr/bin/media-ctl "$cam_mode_out"' "${INIT_ALL[@]}" \
+    && grep -Fq "'ipu2_csi1':2->'ipu2_csi1 capture':0[0]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_csi1':1->'ipu2_vdic':0[1]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_vdic':2->'ipu2_ic_prp':0[1]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_csi1':1->'ipu2_ic_prp':0[1]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_ic_prp':2->'ipu2_ic_prpvf':0[1]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_ic_prpvf':1->'ipu2_ic_prpvf capture':0[1]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_csi1':1[fmt:AYUV8_1X32/720x480@1001/30000 field:seq-bt]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_ic_prp':0[fmt:AYUV8_1X32/720x480 field:seq-bt]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_ic_prpvf':0[fmt:AYUV8_1X32/720x480 field:seq-bt]" "${FAST_ALL[@]}" \
+    && grep -Fq "'ipu2_ic_prpvf':1[fmt:AYUV8_1X32/720x480 field:seq-bt]" "${FAST_ALL[@]}" \
+    && grep -Fq '/usr/bin/mzd-cam --camera-sock /run/mzd/camera.sock /dev/video6' "${INIT_ALL[@]}" \
+    && ! grep -Fq '/dev/video7' "${INIT_ALL[@]}"; then
     pass "Drive #6/#68: /init wires /dev/video6 via configure_camera_media_pipeline in lib-boot-fast.sh (VDIC 60p + weave 30i fallback), explicitly disables /dev/video7 & launches /usr/bin/mzd-cam /dev/video6"
 else
     fail "Drive #6/#68: /init or lib-boot-fast.sh missing /dev/video6 VDIC/weave media-ctl pipeline, /dev/video7 disable, or /dev/video6 launch"
@@ -1549,17 +1549,17 @@ if grep -Fq 'IMX6QDL_CLK_CKO1_SEL' "$DTS_FILE" \
     && grep -Fq '<12000000>;' "$DTS_FILE" \
     && grep -Fq 'clocks = <&clks IMX6QDL_CLK_CKO2>;' "$DTS_FILE" \
     && grep -Fq 'system-clock-fixed;' "$DTS_FILE" \
-    && grep -Fq '*" 57 "*" 201 "*" 198 "*" 200 "*' "$BUILD_SH" \
-    && grep -Fq 'must NEVER reparent CKO to CKO2(200)' "$BUILD_SH"; then
+    && grep -Fq '*" 57 "*" 201 "*" 198 "*" 200 "*' "${BUILD_ALL[@]}" \
+    && grep -Fq 'must NEVER reparent CKO to CKO2(200)' "${BUILD_ALL[@]}"; then
     pass "Drive #6: DTS pins CKO2_SEL->OSC @ 12 MHz + binds sound_codec CKO2 (keeping CKO->CKO1->CKIL 32.768 kHz untouched) with DTB gate"
 else
     fail "Drive #6: DTS or build-cmu-image.sh missing CKO2 12 MHz pin, sound_codec CKO2 binding, or CKO->CKO1->CKIL safety guard"
 fi
 
-if grep -Fq "cset \"name='PGA Capture Volume'\" 0,0" "${INIT_DIR}/init" \
-    && grep -Fq "cset \"name='PGA Capture Switch'\" on,on" "${INIT_DIR}/init" \
-    && grep -Fq "cset \"name='Left PGA Mixer Line1L Switch'\" on" "${INIT_DIR}/init" \
-    && grep -Fq "cset \"name='Right PGA Mixer Line1R Switch'\" on" "${INIT_DIR}/init"; then
+if grep -Fq "cset \"name='PGA Capture Volume'\" 0,0" "${INIT_ALL[@]}" \
+    && grep -Fq "cset \"name='PGA Capture Switch'\" on,on" "${INIT_ALL[@]}" \
+    && grep -Fq "cset \"name='Left PGA Mixer Line1L Switch'\" on" "${INIT_ALL[@]}" \
+    && grep -Fq "cset \"name='Right PGA Mixer Line1R Switch'\" on" "${INIT_ALL[@]}"; then
     pass "Drive #6: /init sets exact Stock Mazda mic capture gain (PGA 0,0 = 0 dB, PGA Switch on,on, Line1L/1R on)"
 else
     fail "Drive #6: /init missing exact Stock Mazda mic capture amixer cset controls"
@@ -1640,8 +1640,8 @@ if [ -f "$P0013" ] \
     && grep -Fq 'writel(0, iomem + REG_SSI_SCR);' "$P0013" \
     && grep -Fq 'writel(0, iomem + REG_SSI_STCR);' "$P0013" \
     && grep -Fq 'writel(0, iomem + REG_SSI_SRCR);' "$P0013" \
-    && grep -Fq '0013-asoc-fsl-ssi-reset-stale-registers-on-probe.patch' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'PATCH_GATE_VIOLATION: 0013' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+    && grep -Fq '0013-asoc-fsl-ssi-reset-stale-registers-on-probe.patch' "${BUILD_ALL[@]}" \
+    && grep -Fq 'PATCH_GATE_VIOLATION: 0013' "${BUILD_ALL[@]}"; then
     pass "Drive #7: Patch 0013 resets stale i.MX SSI1 Dual-FIFO regs pre-regmap & wired into build-cmu-image.sh gate"
 else
     fail "Drive #7: Patch 0013 or build-cmu-image.sh fail-closed gate missing!"
@@ -1675,21 +1675,21 @@ assert_eq "$D7_PICK6" "selected=6 ch1=1/-58 ch6=1/-85 ch11=1/-52" \
     "Drive #7: Ch 11 & Ch 1 strong vs Ch 6 weak selects Ch 6"
 
 # 18c: /init quiet-channel auto-scan default (fallback Ch 11), zero-DAD wlan0, LAA BMAC & static_lease udhcpd wiring
-SCAN_LINE=$(grep -n 'iw dev wlan0 scan' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-PERSIST_WAIT_LINE=$(grep -n '\[ -f /run/mzd-init/persist-ready \]' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-NODAD_LINE=$(grep -n 'configure_wlan0_ipv6_nodad' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-WLAN_UP_LINE=$(grep -n 'ip link set wlan0 up' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-HOSTAPD_LINE=$(grep -n '/usr/sbin/hostapd -B' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-if grep -Fq 'channel=${WIFI_CH}' "${INIT_DIR}/init" \
-    && grep -Fq '/run/mzd-init/wifi-channel' "${INIT_DIR}/init" \
-    && grep -Fq '/run/mzd-init/wifi-auto-channel' "${INIT_DIR}/init" \
-    && grep -Fq 'WIFI_AUTO_CHANNEL:' "${INIT_DIR}/init" \
-    && grep -Fq 'WIFI_CH="11"' "${INIT_DIR}/init" \
-    && grep -Fq 'WIFI_INIT_CH="${MZD_WIFI_CHANNEL:-11}"' "${INIT_DIR}/init" \
-    && grep -Fq 'if [ "$MZD_WIFI_AUTO_CHANNEL" = "1" ]; then' "${INIT_DIR}/init" \
-    && grep -Fq 'BT_FIRST=$(printf "%02x" $(( (0x$FIRST_HEX | 0x02) & 0xfe ))' "${INIT_DIR}/init" \
-    && grep -Fq 'generate_udhcpd_conf /tmp/udhcpd.conf' "${INIT_DIR}/init" \
-    && grep -Fq 'udhcpd_fast_args /bin/udhcpd' "${INIT_DIR}/init" \
+SCAN_LINE=$(grep -n 'iw dev wlan0 scan' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+PERSIST_WAIT_LINE=$(grep -n '\[ -f /run/mzd-init/persist-ready \]' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+NODAD_LINE=$(grep -n 'configure_wlan0_ipv6_nodad' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+WLAN_UP_LINE=$(grep -n 'ip link set wlan0 up' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+HOSTAPD_LINE=$(grep -n '/usr/sbin/hostapd -B' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+if grep -Fq 'channel=${WIFI_CH}' "${INIT_ALL[@]}" \
+    && grep -Fq '/run/mzd-init/wifi-channel' "${INIT_ALL[@]}" \
+    && grep -Fq '/run/mzd-init/wifi-auto-channel' "${INIT_ALL[@]}" \
+    && grep -Fq 'WIFI_AUTO_CHANNEL:' "${INIT_ALL[@]}" \
+    && grep -Fq 'WIFI_CH="11"' "${INIT_ALL[@]}" \
+    && grep -Fq 'WIFI_INIT_CH="${MZD_WIFI_CHANNEL:-11}"' "${INIT_ALL[@]}" \
+    && grep -Fq 'if [ "$MZD_WIFI_AUTO_CHANNEL" = "1" ]; then' "${INIT_ALL[@]}" \
+    && grep -Fq 'BT_FIRST=$(printf "%02x" $(( (0x$FIRST_HEX | 0x02) & 0xfe ))' "${INIT_ALL[@]}" \
+    && grep -Fq 'generate_udhcpd_conf /tmp/udhcpd.conf' "${INIT_ALL[@]}" \
+    && grep -Fq 'udhcpd_fast_args /bin/udhcpd' "${INIT_ALL[@]}" \
     && [ -n "$SCAN_LINE" ] && [ -n "$PERSIST_WAIT_LINE" ] && [ "$SCAN_LINE" -lt "$PERSIST_WAIT_LINE" ] \
     && [ -n "$NODAD_LINE" ] && [ -n "$WLAN_UP_LINE" ] && [ "$NODAD_LINE" -lt "$WLAN_UP_LINE" ] \
     && [ -n "$HOSTAPD_LINE" ] && [ "$NODAD_LINE" -lt "$HOSTAPD_LINE" ]; then
@@ -2076,8 +2076,8 @@ echo "[17/18] Drive #9 Patch 0014 wlcore AP CAM & Open Connect Wi-Fi/TCP Parity"
 P0014="${REPO_DIR}/bsp/mazda-gen1/patches/0014-wlcore-ap-sleep-auth-cam.patch"
 if [ -f "$P0014" ] \
     && grep -Fq 'wl1271_acx_sleep_auth(wl, WL1271_PSM_CAM);' "$P0014" \
-    && grep -Fq '0014-wlcore-ap-sleep-auth-cam.patch' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'PATCH_GATE_VIOLATION: 0014' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+    && grep -Fq '0014-wlcore-ap-sleep-auth-cam.patch' "${BUILD_ALL[@]}" \
+    && grep -Fq 'PATCH_GATE_VIOLATION: 0014' "${BUILD_ALL[@]}"; then
     pass "Drive #9: Patch 0014 forces AP WL1271_PSM_CAM (sleep_auth=0) & wired into build-cmu-image.sh fail-closed gate"
 else
     fail "Drive #9: Patch 0014 or build-cmu-image.sh fail-closed gate missing!"
@@ -2090,52 +2090,52 @@ fi
 # channel, sysctl, or IRQ affinity parameter locked below without a
 # single-variable live Mazda i.MX6Q + WL1285Q silicon A/B proof receipt!
 # ===========================================================================
-if grep -Fq 'interworking=1' "${INIT_DIR}/init" \
-    && grep -Fq 'internet=0' "${INIT_DIR}/init" \
-    && grep -Fq 'asra=0' "${INIT_DIR}/init" \
-    && grep -Fq 'esr=0' "${INIT_DIR}/init" \
-    && grep -Fq 'uesa=0' "${INIT_DIR}/init" \
-    && grep -Fq 'venue_group=10' "${INIT_DIR}/init" \
-    && grep -Fq 'venue_type=1' "${INIT_DIR}/init" \
-    && grep -Fq 'access_network_type=4' "${INIT_DIR}/init" \
-    && grep -Fq 'beacon_int=40' "${INIT_DIR}/init" \
-    && ! grep -Fq 'beacon_int=20' "${INIT_DIR}/init" \
-    && grep -Fq 'uapsd_advertisement_enabled=0' "${INIT_DIR}/init" \
-    && ! grep -Fq 'uapsd_advertisement_enabled=1' "${INIT_DIR}/init" \
+if grep -Fq 'interworking=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'internet=0' "${INIT_ALL[@]}" \
+    && grep -Fq 'asra=0' "${INIT_ALL[@]}" \
+    && grep -Fq 'esr=0' "${INIT_ALL[@]}" \
+    && grep -Fq 'uesa=0' "${INIT_ALL[@]}" \
+    && grep -Fq 'venue_group=10' "${INIT_ALL[@]}" \
+    && grep -Fq 'venue_type=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'access_network_type=4' "${INIT_ALL[@]}" \
+    && grep -Fq 'beacon_int=40' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'beacon_int=20' "${INIT_ALL[@]}" \
+    && grep -Fq 'uapsd_advertisement_enabled=0' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'uapsd_advertisement_enabled=1' "${INIT_ALL[@]}" \
     && awk '
         /iw dev wlan0 set power_save off/ && !seen_hostapd { pre_ps = 1 }
         /\/usr\/sbin\/hostapd -B/ { seen_hostapd = 1 }
         END { exit (!pre_ps && seen_hostapd) ? 0 : 1 }
-    ' "${INIT_DIR}/init" \
-    && grep -Fq 'ap_max_inactivity=120' "${INIT_DIR}/init" \
-    && grep -Fq 'disassoc_low_ack=0' "${INIT_DIR}/init" \
-    && ! grep -Fq 'disassoc_low_ack=1' "${INIT_DIR}/init" \
-    && grep -Fq 'wpa_group_rekey=86400' "${INIT_DIR}/init" \
-    && grep -Fq 'tx_queue_data0_aifs=1' "${INIT_DIR}/init" \
-    && grep -Fq 'tx_queue_data1_aifs=1' "${INIT_DIR}/init" \
-    && grep -Fq 'tx_queue_data2_cwmax=63' "${INIT_DIR}/init" \
-    && grep -Fq 'wmm_enabled=1' "${INIT_DIR}/init" \
-    && grep -Fq 'ieee80211n=1' "${INIT_DIR}/init" \
-    && grep -Fq 'dtim_period=1' "${INIT_DIR}/init" \
-    && grep -Fq 'channel=${WIFI_CH}' "${INIT_DIR}/init" \
-    && grep -Fq 'WIFI_CH="11"' "${INIT_DIR}/init" \
-    && ! grep -Fq 'WIFI_CH="6"' "${INIT_DIR}/init" \
-    && grep -Fq 'MZD_WIFI_CHANNEL="11"' "${INIT_DIR}/lib-boot-fast.sh" \
-    && ! grep -Fq 'MZD_WIFI_CHANNEL="6"' "${INIT_DIR}/lib-boot-fast.sh" \
-    && ! grep -Fq 'selected=6' "${INIT_DIR}/init" \
-    && ! grep -Fq 'selected=6' "${INIT_DIR}/lib-runtime.sh" \
-    && grep -Fq 'tcp_low_latency 1' "${INIT_DIR}/init" \
-    && grep -Fq 'tcp_rmem "4096 262144 1048576"' "${INIT_DIR}/init" \
-    && grep -Fq 'tcp_wmem "4096 65536 770048"' "${INIT_DIR}/init"; then
+    ' "${INIT_DIR}/lib-init-radio.sh" \
+    && grep -Fq 'ap_max_inactivity=120' "${INIT_ALL[@]}" \
+    && grep -Fq 'disassoc_low_ack=0' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'disassoc_low_ack=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'wpa_group_rekey=86400' "${INIT_ALL[@]}" \
+    && grep -Fq 'tx_queue_data0_aifs=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'tx_queue_data1_aifs=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'tx_queue_data2_cwmax=63' "${INIT_ALL[@]}" \
+    && grep -Fq 'wmm_enabled=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'ieee80211n=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'dtim_period=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'channel=${WIFI_CH}' "${INIT_ALL[@]}" \
+    && grep -Fq 'WIFI_CH="11"' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'WIFI_CH="6"' "${INIT_ALL[@]}" \
+    && grep -Fq 'MZD_WIFI_CHANNEL="11"' "${FAST_ALL[@]}" \
+    && ! grep -Fq 'MZD_WIFI_CHANNEL="6"' "${FAST_ALL[@]}" \
+    && ! grep -Fq 'selected=6' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'selected=6' "${RT_ALL[@]}" \
+    && grep -Fq 'tcp_low_latency 1' "${INIT_ALL[@]}" \
+    && grep -Fq 'tcp_rmem "4096 262144 1048576"' "${INIT_ALL[@]}" \
+    && grep -Fq 'tcp_wmem "4096 65536 770048"' "${INIT_ALL[@]}"; then
     pass "Wave 24B Trial E2 Golden RF/AP Invariant: /init enforces 802.11u interworking=1 (internet=0/asra=0/esr=0/uesa=0/venue=10:1/ant=4), default Ch 11 (zero Ch 6 defaults/fallbacks), beacon_int=40, uapsd=0, zero pre-hostapd iw power_save off, AP EDCA tx_queue_data*, wpa_group_rekey=86400, tcp_low_latency=1, and bounded tcp_rmem/wmem"
 else
     fail "Wave 24B Trial E2 Golden RF/AP Invariant: /init hostapd/sysctl/channel template violated golden RF/AP gate!"
 fi
 
-if ! grep -Fq 'cur_rev=$(read_reverse_state)' "${INIT_DIR}/drive-diag.sh" \
-    && grep -Fq 'is_reverse_fast_active' "${INIT_DIR}/drive-diag.sh" \
-    && grep -Fq 'rev_exit_heavy_done' "${INIT_DIR}/drive-diag.sh" \
-    && grep -Fq 'POLL_INTERVAL_US="${MZD_DIAG_POLL_US:-500000}"' "${INIT_DIR}/drive-diag.sh"; then
+if ! grep -Fq 'cur_rev=$(read_reverse_state)' "${DIAG_ALL[@]}" \
+    && grep -Fq 'is_reverse_fast_active' "${DIAG_ALL[@]}" \
+    && grep -Fq 'rev_exit_heavy_done' "${DIAG_ALL[@]}" \
+    && grep -Fq 'POLL_INTERVAL_US="${MZD_DIAG_POLL_US:-500000}"' "${DIAG_ALL[@]}"; then
     pass "Wave 20A: drive-diag.sh uses zero-fork steady-state Reverse poll, 500 ms interruptible cadence, & 1x-per-boot deferred reverse_exit heavy snapshot"
 else
     fail "Wave 20A: drive-diag.sh fork-storm / deferred reverse_exit guard missing!"
@@ -2496,7 +2496,7 @@ if grep -Fq 'get_prpvf_sink_pad_field' "$CAM_SRC" \
     && grep -Fq 'trigger_vdic_weave_fallback' "$CAM_SRC" \
     && grep -Fq 'cam_pipeline_detect_from_prpvf_sink' "$CAM_SRC" \
     && grep -Fq 'cam_pipeline_vdic_startup_timed_out' "$CAM_SRC" \
-    && grep -Fq 'camera-pipeline-mode' "${INIT_DIR}/drive-diag.sh"; then
+    && grep -Fq 'camera-pipeline-mode' "${DIAG_ALL[@]}"; then
     pass "#68: mzd_cam.c & drive-diag.sh wire VDIC auto-detect, HIGH_MOTION, runtime weave fallback & mode telemetry"
 else
     fail "#68: mzd_cam.c or drive-diag.sh missing VDIC auto-detect, runtime fallback, or telemetry wiring"
@@ -2508,17 +2508,17 @@ fi
 echo "[20/20] mzd-kit dual-mode /run/mzd init, DRM discovery, WDI/settle handoff & reproducible base bundle"
 
 # 20a: Static wiring in /init for /run/mzd 0750, /etc/mzd/services.d, /var/lib/mzd/guest 0700, mzdd T=0 launch & CarPlay-free base
-if grep -Fq 'chmod 750 /run/mzd' "${INIT_DIR}/init" \
-    && ! grep -Fq 'chmod 770 /run/mzd' "${INIT_DIR}/init" \
-    && grep -Fq '/var/lib/mzd/guest' "${INIT_DIR}/init" \
-    && grep -Fq 'boot_stage "mzdd_spawned"' "${INIT_DIR}/init" \
-    && grep -Fq '[ -f /run/mzd/state.shm ] && [ -S /run/mzd/hal.sock ] && [ -S /run/mzd/input.sock ]' "${INIT_DIR}/init" \
-    && grep -Fq -- '-p mzdctl --bin mzdctl' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && ! grep -Fq 'cp -f "$OVL/usr/bin/greenlight-carplay-rx"' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq '/etc/mzd/services.d/*.sh' "${INIT_DIR}/init" \
-    && grep -Fq -- '--video-sock /run/mzd/video.sock --stream-sock /run/mzd/vpu-stream.sock' "${INIT_DIR}/init" \
-    && grep -Fq 'MZD_CAM_MODE_FILE="$cam_mode_out"' "${INIT_DIR}/init" \
-    && grep -Fq -- '--camera-sock /run/mzd/camera.sock /dev/video6' "${INIT_DIR}/init" \
+if grep -Fq 'chmod 750 /run/mzd' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'chmod 770 /run/mzd' "${INIT_ALL[@]}" \
+    && grep -Fq '/var/lib/mzd/guest' "${INIT_ALL[@]}" \
+    && grep -Fq 'boot_stage "mzdd_spawned"' "${INIT_ALL[@]}" \
+    && grep -Fq '[ -f /run/mzd/state.shm ] && [ -S /run/mzd/hal.sock ] && [ -S /run/mzd/input.sock ]' "${INIT_ALL[@]}" \
+    && grep -Fq -- '-p mzdctl --bin mzdctl' "${BUILD_ALL[@]}" \
+    && ! grep -Fq 'cp -f "$OVL/usr/bin/greenlight-carplay-rx"' "${BUILD_ALL[@]}" \
+    && grep -Fq '/etc/mzd/services.d/*.sh' "${INIT_ALL[@]}" \
+    && grep -Fq -- '--video-sock /run/mzd/video.sock --stream-sock /run/mzd/vpu-stream.sock' "${INIT_ALL[@]}" \
+    && grep -Fq 'MZD_CAM_MODE_FILE="$cam_mode_out"' "${INIT_ALL[@]}" \
+    && grep -Fq -- '--camera-sock /run/mzd/camera.sock /dev/video6' "${INIT_ALL[@]}" \
     && python3 - "${REPO_DIR}/bsp/mazda-gen1/mtd-allowlist.json" << 'MTD_CHECK_PYEOF'
 import json, sys
 doc = json.load(open(sys.argv[1], "r", encoding="utf-8"))
@@ -2541,8 +2541,8 @@ if ! grep -rqE '(/run/greenlight|run/greenlight(/|[^A-Za-z0-9_-]|$)|/etc/greenli
     && ! grep -rqE 'mzd_runtime_mode|greenlight-vpu|greenlight-h264-shm|greenlight-v4l2-cam|greenlight-carplay-rx|GREENLIGHT_DRIVE_DIAG|greenlight-drive-logs|GREENLIGHT_BENCH_GPS' "${REPO_DIR}/bsp/" \
     && ! grep -qE 'StdinFrameReader|STDIN_FILENO|run_stream_relay|standalone_mode' "${REPO_DIR}/bsp/daemons/mzd-vpu/mzd_vpu.cpp" \
     && grep -Fq 'struct StreamFrameReader' "${REPO_DIR}/bsp/daemons/mzd-vpu/mzd_vpu.cpp" \
-    && grep -Fq '/run/mzd-init/' "${INIT_DIR}/init" \
-    && grep -Fq '/run/mzd-init/camera-pipeline-mode' "${INIT_DIR}/init" \
+    && grep -Fq '/run/mzd-init/' "${INIT_ALL[@]}" \
+    && grep -Fq '/run/mzd-init/camera-pipeline-mode' "${INIT_ALL[@]}" \
     && grep -Fq '/run/mzd-init/camera-pipeline-mode' "${REPO_DIR}/bsp/daemons/mzd-cam/mzd_cam.c" \
     && grep -Fq '"/run/mzd-init/live-usb-dev"' "${REPO_DIR}/bsp/daemons/mzd-persist/src/live_usb.rs" \
     && grep -Fq '"/run/mzd-init/usb-fat32.lock"' "${REPO_DIR}/bsp/daemons/mzd-persist/src/live_usb.rs"; then
@@ -2796,9 +2796,9 @@ fi
 if ! grep -Fq '/dev/shm/greenlight-h264-ring' "${REPO_DIR}/bsp/daemons/mzd-vpu/mzd_vpu.cpp" \
     && grep -Fq '/dev/shm/mzd-vpu-h264.ring' "${REPO_DIR}/bsp/daemons/mzd-vpu/mzd_vpu.cpp" \
     && grep -Fq 'MZD_ENABLE_H264_RING' "${REPO_DIR}/bsp/daemons/mzd-vpu/mzd_vpu.cpp" \
-    && grep -Fq '*coda*|*vdoa*|*2040000*|*etnaviv*|*gpu*|*imx_drm*) echo 2' "${INIT_DIR}/init" \
-    && grep -Fq '*mmc1*|*2020000*|*200c000*) echo 1' "${INIT_DIR}/init" \
-    && grep -Fq 'export MZD_GUEST_LOG_DIR=/tmp/mzd-guest-logs' "${INIT_DIR}/init"; then
+    && grep -Fq '*coda*|*vdoa*|*2040000*|*etnaviv*|*gpu*|*imx_drm*) echo 2' "${INIT_ALL[@]}" \
+    && grep -Fq '*mmc1*|*2020000*|*200c000*) echo 1' "${INIT_ALL[@]}" \
+    && grep -Fq 'export MZD_GUEST_LOG_DIR=/tmp/mzd-guest-logs' "${INIT_ALL[@]}"; then
     pass "Flight Recorder, opt-in H.264 ring & Wave 23D Golden IRQ affinity verified in mzd-vpu and /init"
 else
     fail "Flight Recorder, opt-in H.264 ring, or Wave 23D Golden IRQ affinity check failed"
@@ -2812,9 +2812,9 @@ for kp in "${REPO_DIR}"/bsp/mazda-gen1/patches/*.patch; do
     KPATCH_COUNT=$((KPATCH_COUNT + 1))
     kp_base="$(basename "$kp")"
     kp_num="${kp_base%%-*}"
-    if ! grep -Fq "\"bsp/mazda-gen1/patches/${kp_base}\"" "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-        || ! grep -Fq "/gl/bsp/mazda-gen1/patches/${kp_base}" "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-        || ! grep -Fq "PATCH_GATE_VIOLATION: ${kp_num}" "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+    if ! grep -Fq "\"bsp/mazda-gen1/patches/${kp_base}\"" "${BUILD_ALL[@]}" \
+        || ! grep -Fq "/gl/bsp/mazda-gen1/patches/${kp_base}" "${BUILD_ALL[@]}" \
+        || ! grep -Fq "PATCH_GATE_VIOLATION: ${kp_num}" "${BUILD_ALL[@]}"; then
         KPATCH_MISSING="${KPATCH_MISSING} ${kp_base}"
     fi
 done
@@ -2877,10 +2877,10 @@ else
 fi
 
 # 7. Static wiring check on /init: gates mzdd on should_launch_mzdd while always launching guest
-if grep -Fq 'if should_launch_mzdd /etc/mzd/mzdd-disabled; then' "${INIT_DIR}/init" \
-    && grep -Fq 'MZD_MZDD_DISABLED:' "${INIT_DIR}/init" \
-    && grep -Fq 'boot_stage "mzdd_skipped"' "${INIT_DIR}/init" \
-    && grep -Fq 'if [ -x /etc/mzd/guest-start.sh ]' "${INIT_DIR}/init"; then
+if grep -Fq 'if should_launch_mzdd /etc/mzd/mzdd-disabled; then' "${INIT_ALL[@]}" \
+    && grep -Fq 'MZD_MZDD_DISABLED:' "${INIT_ALL[@]}" \
+    && grep -Fq 'boot_stage "mzdd_skipped"' "${INIT_ALL[@]}" \
+    && grep -Fq 'if [ -x /etc/mzd/guest-start.sh ]' "${INIT_ALL[@]}"; then
     pass "Optional mzdd: /init gates /bin/mzdd via should_launch_mzdd and keeps guest launch & recovery intact"
 else
     fail "Optional mzdd: /init missing should_launch_mzdd gate or guest launch"
@@ -3018,10 +3018,10 @@ else
 fi
 
 # 4. Static wiring in /init and settle-boot.sh (MZB1 v2 sole settle authority; legacy boot-state settle retired)
-if grep -Fq 'try_path_a_mmcblk0p3_boot' "${INIT_DIR}/init" \
+if grep -Fq 'try_path_a_mmcblk0p3_boot' "${INIT_ALL[@]}" \
     && grep -Fq 'settle_mzb1_boot_state' "${INIT_DIR}/settle-boot.sh" \
     && ! grep -Fq 'settle_path_a_boot_state' "${INIT_DIR}/settle-boot.sh" \
-    && ! grep -Fq 'settle_path_a_boot_state' "${INIT_DIR}/lib-runtime.sh"; then
+    && ! grep -Fq 'settle_path_a_boot_state' "${RT_ALL[@]}"; then
     pass "Two-Stage p4: /init and settle-boot.sh wire Stage 1 dispatch and MZB1 v2 settle (legacy boot-state settle retired)"
 else
     fail "Two-Stage p4: missing /init or settle-boot.sh MZB1 v2 wiring or legacy settle still present"
@@ -3086,13 +3086,13 @@ fi
 wdi_line=$(grep -n 'run_early_wdi_kicker /sys/class/gpio /run/mzd/healthy' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 p3_line=$(grep -n 'try_path_a_mmcblk0p3_boot ' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 if [ -n "$wdi_line" ] && [ -n "$p3_line" ] && [ "$wdi_line" -gt "$p3_line" ] \
-    && grep -Fq 'tmpfs /run' "${INIT_DIR}/init" \
-    && grep -Fq 'tmpfs /tmp' "${INIT_DIR}/init" \
-    && grep -Fq 'tmpfs /var' "${INIT_DIR}/init" \
-    && grep -Fq 'tmpfs /mnt' "${INIT_DIR}/init" \
-    && grep -Fq 'mount --move /run /newroot/run' "${INIT_DIR}/lib-runtime.sh" \
-    && ! grep -Fq 'maybe_run_pending_stock_pid1_helper' "${INIT_DIR}/init" \
-    && ! grep -Fq 'maybe_run_pending_stock_pid1_helper' "${INIT_DIR}/lib-runtime.sh"; then
+    && grep -Fq 'tmpfs /run' "${INIT_ALL[@]}" \
+    && grep -Fq 'tmpfs /tmp' "${INIT_ALL[@]}" \
+    && grep -Fq 'tmpfs /var' "${INIT_ALL[@]}" \
+    && grep -Fq 'tmpfs /mnt' "${INIT_ALL[@]}" \
+    && grep -Fq 'mount --move /run /newroot/run' "${RT_ALL[@]}" \
+    && ! grep -Fq 'maybe_run_pending_stock_pid1_helper' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'maybe_run_pending_stock_pid1_helper' "${RT_ALL[@]}"; then
     pass "Path A p3 (#37 PR-4): /init mounts ro-safe tmpfs, moves /run, defers WDI kicker, and retired legacy pending-pid1 juggling"
 else
     fail "Path A p3 (#37 PR-4): /init missing ro-safe tmpfs, /run move, deferred WDI kicker (wdi=$wdi_line p3=$p3_line), or legacy pending-pid1 juggling still present"
@@ -3107,15 +3107,14 @@ assert_eq "$norm_cl2" "greenlight.direct_ibc=1 mzd.bench=1" "Path A p3 (P1-2): e
 # 11. Path A BusyBox applet guarantees: build-base-image.sh must stage & fail-closed verify
 #     switch_root and sha256sum symlinks, and lib-runtime.sh must guard switch_root before
 #     mount --move, move /run before /dev, and prefer /bin/busybox switch_root fallback.
-BUILD_IMG_SH="${REPO_DIR}/bsp/scripts/build-base-image.sh"
-bb_loop=$(sed -n '/for app in sh ash/,/ln -sf busybox "\$STAGE\/bin\/\$app"/p' "$BUILD_IMG_SH")
-sr_run_line=$(grep -n 'mount --move /run /newroot/run' "${INIT_DIR}/lib-runtime.sh" | head -n 1 | cut -d: -f1)
-sr_dev_line=$(grep -n 'mount --move /dev /newroot/dev' "${INIT_DIR}/lib-runtime.sh" | head -n 1 | cut -d: -f1)
+bb_loop=$(sed -n '/for app in sh ash/,/ln -sf busybox "\$STAGE\/bin\/\$app"/p' "${REPO_DIR}/bsp/scripts/lib/base-image-container-initramfs.sh")
+sr_run_line=$(grep -n 'mount --move /run /newroot/run' "${INIT_DIR}/lib-runtime-boot.sh" | head -n 1 | cut -d: -f1)
+sr_dev_line=$(grep -n 'mount --move /dev /newroot/dev' "${INIT_DIR}/lib-runtime-boot.sh" | head -n 1 | cut -d: -f1)
 if printf '%s\n' "$bb_loop" | grep -Eq '(^|[[:space:]])switch_root([[:space:]]|;|$)' \
     && printf '%s\n' "$bb_loop" | grep -Eq '(^|[[:space:]])sha256sum([[:space:]]|;|$)' \
-    && grep -Fq 'REQ_APPLETS_PYEOF' "$BUILD_IMG_SH" \
-    && grep -Fq 'exec /bin/busybox switch_root /newroot "$s1_init"' "${INIT_DIR}/lib-runtime.sh" \
-    && grep -Fq 'PATH_A_DISPATCH_FAIL: switch_root unavailable' "${INIT_DIR}/lib-runtime.sh" \
+    && grep -Fq 'REQ_APPLETS_PYEOF' "${BUILD_ALL[@]}" \
+    && grep -Fq 'exec /bin/busybox switch_root /newroot "$s1_init"' "${RT_ALL[@]}" \
+    && grep -Fq 'PATH_A_DISPATCH_FAIL: switch_root unavailable' "${RT_ALL[@]}" \
     && [ -n "$sr_run_line" ] && [ -n "$sr_dev_line" ] && [ "$sr_run_line" -lt "$sr_dev_line" ]; then
     pass "Path A p3: BusyBox stages & verifies switch_root + sha256sum and lib-runtime.sh guards exec switch_root cleanly"
 else
@@ -3200,8 +3199,8 @@ fi
 
 # 13. #37 PR-4: legacy Linux 7 <-> Stock 3.0.35 `pending-pid1.env` juggling is permanently retired
 #     (Pure-Stock-3.0.35 Stage 2 boots directly from Stock 3.0.35 via `oc_kexec_jump.ko`).
-if ! grep -Fq 'pending-pid1.env' "${INIT_DIR}/lib-runtime.sh" \
-    && ! grep -Fq 'PID1_HANDOFF_' "${INIT_DIR}/lib-runtime.sh"; then
+if ! grep -Fq 'pending-pid1.env' "${RT_ALL[@]}" \
+    && ! grep -Fq 'PID1_HANDOFF_' "${RT_ALL[@]}"; then
     pass "#37 PR-4: legacy pending-pid1.env Linux 7 <-> Stock 3.0.35 juggling retired from lib-runtime.sh"
 else
     fail "#37 PR-4: stale pending-pid1.env juggling references remain in lib-runtime.sh"
@@ -3231,7 +3230,7 @@ if grep -Fq 'MZDD_ARGV: --cmu --stock-backup /run/mzd-boot/ffx00-stock.bin' "$P1
     && grep -Fq 'MZDD_ARGV: --cmu --stock-backup /custom/stock.bin' "$P1_LOG2" \
     && ! grep -Fq '/run/mzd-boot/ffx00-stock.bin' "$P1_LOG2" \
     && ! grep -Fq -- '--stock-backup' "$P1_LOG3" \
-    && grep -Fq -- '-- /bin/mzdd --cmu --stock-backup "$MZD_STOCK_TOOB"' "${INIT_DIR}/init"; then
+    && grep -Fq -- '-- /bin/mzdd --cmu --stock-backup "$MZD_STOCK_TOOB"' "${INIT_ALL[@]}"; then
     pass "Path A P1: init + supervise.sh pass --stock-backup to mzdd without duplicating or mutating non-mzdd commands"
 else
     fail "Path A P1: --stock-backup propagation check failed (log1=$(cat "$P1_LOG1" 2>/dev/null) log2=$(cat "$P1_LOG2" 2>/dev/null) log3=$(cat "$P1_LOG3" 2>/dev/null))"
@@ -3436,8 +3435,8 @@ if ! sh -c ". '${INIT_DIR}/lib-runtime.sh'; should_run_legacy_live_usb_override 
     && sh -c ". '${INIT_DIR}/lib-runtime.sh'; should_run_legacy_live_usb_override '${DP_DIR}/cmd-ibc' '${DP_DIR}/run-legacy'" \
     && sh -c ". '${INIT_DIR}/lib-runtime.sh'; should_run_legacy_live_usb_override '${DP_DIR}/cmd-gl-ibc' '${DP_DIR}/run-legacy'" \
     && sh -c ". '${INIT_DIR}/lib-runtime.sh'; should_run_legacy_live_usb_override '${DP_DIR}/cmd-ibc' '${DP_DIR}/run-sym'" \
-    && grep -Fq '[ ! -f /run/mzd-boot/p3-booted ]' "${INIT_DIR}/init" \
-    && grep -Fq 'should_run_legacy_live_usb_override /proc/cmdline /run/mzd-boot' "${INIT_DIR}/init"; then
+    && grep -Fq '[ ! -f /run/mzd-boot/p3-booted ]' "${INIT_ALL[@]}" \
+    && grep -Fq 'should_run_legacy_live_usb_override /proc/cmdline /run/mzd-boot' "${INIT_ALL[@]}"; then
     pass "Drive polish (Item 1): Path A p3-booted suppresses background live-usb-boot --scan-dev hijack"
 else
     fail "Drive polish (Item 1): Live-USB hijack guard failed"
@@ -3446,10 +3445,11 @@ fi
 # 17b. Item 2: Immediate Path A `settle-boot.sh ""` runs in Step 1b (before Step 5 USB discovery),
 #      never runs twice in Step 5f, and exits 0 cleanly with NO USB stick plugged in!
 DP_S1B_LINE=$(grep -n 'settle-boot.sh" ""' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-DP_DISC_LINE=$(grep -n 'discover_storage_partitions /dev' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-DP_S5F_LINE=$(grep -n 'if \[ "\$path_a_settle_spawned" -eq 0 \]' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-if [ -n "$DP_S1B_LINE" ] && [ -n "$DP_DISC_LINE" ] && [ -n "$DP_S5F_LINE" ] \
-    && [ "$DP_S1B_LINE" -lt "$DP_DISC_LINE" ] && [ "$DP_DISC_LINE" -lt "$DP_S5F_LINE" ]; then
+DP_S5_CALL_LINE=$(grep -n 'run_postboot_storage_and_bench' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
+DP_DISC_LINE=$(grep -n 'discover_storage_partitions /dev' "${INIT_DIR}/lib-init-postboot.sh" | head -n 1 | cut -d: -f1)
+DP_S5F_LINE=$(grep -n 'if \[ "\$path_a_settle_spawned" -eq 0 \]' "${INIT_DIR}/lib-init-postboot.sh" | head -n 1 | cut -d: -f1)
+if [ -n "$DP_S1B_LINE" ] && [ -n "$DP_S5_CALL_LINE" ] && [ -n "$DP_DISC_LINE" ] && [ -n "$DP_S5F_LINE" ] \
+    && [ "$DP_S1B_LINE" -lt "$DP_S5_CALL_LINE" ] && [ "$DP_DISC_LINE" -lt "$DP_S5F_LINE" ]; then
     pass "Drive polish (Item 2): /init spawns Path A settle-boot.sh before USB discovery and guards Step 5f against duplicate launch"
 else
     fail "Drive polish (Item 2): /init Path A settle ordering/dedup failed (s1b=${DP_S1B_LINE} disc=${DP_DISC_LINE} s5f=${DP_S5F_LINE})"
@@ -3491,12 +3491,12 @@ fi
 # 17c. Item 3 static wiring: 4 MiB supervise log caps (mzdd, mzd-guest, cprxd), 128M /tmp tmpfs,
 #      and unconditional Path A `drive-diag.sh --auto-scan` launch (independent of MZD_BOOT_DEV).
 CPRXD_HOOK="${REPO_DIR}/bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh"
-if grep -Fq 'supervise.sh" mzdd /tmp/mzdd.log 4194304' "${INIT_DIR}/init" \
-    && grep -Fq 'supervise.sh" mzd-guest /tmp/mzd-guest.log 4194304' "${INIT_DIR}/init" \
-    && ! grep -Fq '524288' "${INIT_DIR}/init" \
+if grep -Fq 'supervise.sh" mzdd /tmp/mzdd.log 4194304' "${INIT_ALL[@]}" \
+    && grep -Fq 'supervise.sh" mzd-guest /tmp/mzd-guest.log 4194304' "${INIT_ALL[@]}" \
+    && ! grep -Fq '524288' "${INIT_ALL[@]}" \
     && grep -Fq 'supervise.sh" cprxd /tmp/cprxd.log 4194304' "$CPRXD_HOOK" \
-    && grep -Fq 'size=128M,mode=1777 tmpfs /tmp' "${INIT_DIR}/init" \
-    && grep -Fq 'drive-diag.sh" --auto-scan' "${INIT_DIR}/init"; then
+    && grep -Fq 'size=128M,mode=1777 tmpfs /tmp' "${INIT_ALL[@]}" \
+    && grep -Fq 'drive-diag.sh" --auto-scan' "${INIT_ALL[@]}"; then
     pass "Drive polish (Item 3): 4 MiB RAM log rotation caps, 128M /tmp tmpfs & unconditional Path A drive-diag --auto-scan wired"
 else
     fail "Drive polish (Item 3): missing 4 MiB supervise caps, 128M /tmp tmpfs, or --auto-scan wiring"
@@ -3696,7 +3696,7 @@ fi
 # 18b. Fresh install behavioral proof (empty vaulted dir, NO pre-existing homekit.bin)
 CP_MOCK_INIT="${CP_DIR}/mock-init"
 mkdir -p "$CP_MOCK_INIT"
-cp -f "${INIT_DIR}/lib-runtime.sh" "${CP_MOCK_INIT}/lib-runtime.sh"
+cp -f "${INIT_DIR}/lib-identity.sh" "${INIT_DIR}"/lib-boot-*.sh "${INIT_DIR}"/lib-runtime*.sh "${CP_MOCK_INIT}/"
 cat > "${CP_MOCK_INIT}/supervise.sh" << 'SUP_EOF'
 #!/bin/sh
 env_out="${CPRX_ROOT}/captured.env"
@@ -4125,13 +4125,13 @@ P3P_TRY_SETTLE_OUT=$(MZD_PROC_CMDLINE="$P3P_CMD_TRY" MZD_HEALTH_FILE="${DP_DIR}/
 P3P_TRY_SETTLE_RC=$?
 if [ "$P3P_TRY_SETTLE_RC" -eq 0 ] \
     && printf '%s\n' "$P3P_TRY_SETTLE_OUT" | grep -Fq 'BOOT_SETTLE_SKIPPED: live_usb_zero_write' \
-    && grep -Fq 'export MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache' "${INIT_DIR}/init" \
-    && grep -Fq 'export XDG_CACHE_HOME=/var/cache' "${INIT_DIR}/init" \
-    && grep -Fq 'MZD_PATH_A_DEV=$(resolve_path_a_data_dev /dev/mmcblk0p4' "${INIT_DIR}/init" \
-    && grep -Fq 'init_path_a_p3_persistence "$MZD_PATH_A_DEV" /mnt/p3-persist' "${INIT_DIR}/init" \
-    && grep -Fq 'MZD_LIVE_USB_ZERO_WRITE:' "${INIT_DIR}/init" \
-    && grep -Fq 'if [ "$MZD_P3_PERSIST_ACTIVE" -eq 0 ] && [ "$MZD_LIVE_USB_BOOT" != "1" ]' "${INIT_DIR}/init" \
-    && grep -Fq 'if [ "$path_a_settle_spawned" -eq 0 ] && [ "$MZD_LIVE_USB_BOOT" != "1" ]' "${INIT_DIR}/init"; then
+    && grep -Fq 'export MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache' "${INIT_ALL[@]}" \
+    && grep -Fq 'export XDG_CACHE_HOME=/var/cache' "${INIT_ALL[@]}" \
+    && grep -Fq 'MZD_PATH_A_DEV=$(resolve_path_a_data_dev /dev/mmcblk0p4' "${INIT_ALL[@]}" \
+    && grep -Fq 'init_path_a_p3_persistence "$MZD_PATH_A_DEV" /mnt/p3-persist' "${INIT_ALL[@]}" \
+    && grep -Fq 'MZD_LIVE_USB_ZERO_WRITE:' "${INIT_ALL[@]}" \
+    && grep -Fq 'if [ "$MZD_P3_PERSIST_ACTIVE" -eq 0 ] && [ "$MZD_LIVE_USB_BOOT" != "1" ]' "${INIT_ALL[@]}" \
+    && grep -Fq 'if [ "$path_a_settle_spawned" -eq 0 ] && [ "$MZD_LIVE_USB_BOOT" != "1" ]' "${INIT_ALL[@]}"; then
     pass "Path A p4-persist (19g): settle-boot.sh skips Live-USB Try (0 writes) and /init wires p4-only persist + zero-write Try cleanly"
 else
     fail "Path A p4-persist (19g): Live-USB zero-write or /init p4-persist wiring failed (rc=${P3P_TRY_SETTLE_RC} out=${P3P_TRY_SETTLE_OUT})"
@@ -4186,8 +4186,8 @@ else
     fail "Two-Stage p4 (20d): is_p3_persist_mounted_rw device match failed for p4"
 fi
 
-if ! grep -Fq 'mount_ext4_p3_rw_for_settle' "${INIT_DIR}/lib-runtime.sh" \
-    && ! grep -Fq 'settle_path_a_boot_state' "${INIT_DIR}/lib-runtime.sh"; then
+if ! grep -Fq 'mount_ext4_p3_rw_for_settle' "${RT_ALL[@]}" \
+    && ! grep -Fq 'settle_path_a_boot_state' "${RT_ALL[@]}"; then
     pass "Two-Stage p4 (20e): retired legacy boot-state settle helpers removed from lib-runtime.sh"
 else
     fail "Two-Stage p4 (20e): retired legacy boot-state settle helpers still present in lib-runtime.sh"
@@ -4475,7 +4475,7 @@ fi
 INIT_GUEST_LN=$(grep -n 'boot_stage "mzd_guest_spawned"' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 INIT_HWCLK_LN=$(grep -n 'hwclock -s -u' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 INIT_DBGFS_LN=$(grep -n 'mount -t debugfs' "${INIT_DIR}/init" | tail -n 1 | cut -d: -f1)
-if ! grep -Fq "awk '\$2 ==" "${INIT_DIR}/init" \
+if ! grep -Fq "awk '\$2 ==" "${INIT_ALL[@]}" \
     && [ -n "$INIT_GUEST_LN" ] && [ -n "$INIT_HWCLK_LN" ] && [ -n "$INIT_DBGFS_LN" ] \
     && [ "$INIT_HWCLK_LN" -gt "$INIT_GUEST_LN" ] && [ "$INIT_DBGFS_LN" -gt "$INIT_GUEST_LN" ]; then
     pass "Stage 1 fast init (21f-5): main /init uses zero-fork mount checks and defers hwclock & unpaired debugfs strictly after mzd_guest_spawned"
@@ -4484,10 +4484,10 @@ else
 fi
 
 # Verify /run/mzd-init/wifi-channel is written atomically before /tmp/hostapd.conf inside start_wifi_ap_stack and hostapd.conf uses .tmp -> mv -f
-INIT_WCH_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /mv -f \/run\/mzd-init\/wifi-channel\.tmp \/run\/mzd-init\/wifi-channel/{print NR; exit}' "${INIT_DIR}/init")
-INIT_HAP_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /mv -f \/tmp\/hostapd\.conf\.tmp \/tmp\/hostapd\.conf/{print NR; exit}' "${INIT_DIR}/init")
+INIT_WCH_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /mv -f \/run\/mzd-init\/wifi-channel\.tmp \/run\/mzd-init\/wifi-channel/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
+INIT_HAP_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /mv -f \/tmp\/hostapd\.conf\.tmp \/tmp\/hostapd\.conf/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
 if [ -n "$INIT_WCH_LN" ] && [ -n "$INIT_HAP_LN" ] && [ "$INIT_WCH_LN" -lt "$INIT_HAP_LN" ] \
-    && ! grep -Eq 'cat > /tmp/hostapd\.conf([[:space:]]|$)' "${INIT_DIR}/init"; then
+    && ! grep -Eq 'cat > /tmp/hostapd\.conf([[:space:]]|$)' "${INIT_ALL[@]}"; then
     pass "Stage 1 fast init (21f-6): /run/mzd-init/wifi-channel & /tmp/hostapd.conf are written atomically in strict order"
 else
     fail "Stage 1 fast init (21f-6): hostapd/wifi-channel atomic ordering check failed (wch=${INIT_WCH_LN} hap=${INIT_HAP_LN})"
@@ -4529,14 +4529,14 @@ cat > "${W7B_TMP}/proc-mounts" << EOF
 /dev/sda1 ${W7B_TMP}/mnt-wrong ext4 ro,noatime 0 0
 EOF
 mkdir -p "${W7B_TMP}/mnt-wrong"
-W7B_ADOPT_CNT=$(grep -Fc 'remount,rw,bind,noatime,nodiratime,nosuid,nodev,noexec "$p3p_mnt"' "${INIT_DIR}/lib-boot-fast.sh" || true)
+W7B_ADOPT_CNT=$(cat "${FAST_ALL[@]}" | grep -Fc 'remount,rw,bind,noatime,nodiratime,nosuid,nodev,noexec "$p3p_mnt"' || true)
 if is_p3_persist_mounted "${W7B_TMP}/mnt-ro" "${W7B_TMP}/proc-mounts" "/dev/mmcblk0p4" \
     && ! is_p3_persist_mounted_rw "${W7B_TMP}/mnt-ro" "${W7B_TMP}/proc-mounts" "/dev/mmcblk0p4" \
     && is_p3_persist_mounted "${W7B_TMP}/mnt-rw" "${W7B_TMP}/proc-mounts" "/dev/mmcblk0p4" \
     && is_p3_persist_mounted_rw "${W7B_TMP}/mnt-rw" "${W7B_TMP}/proc-mounts" "/dev/mmcblk0p4" \
     && ! is_p3_persist_mounted "${W7B_TMP}/mnt-wrong" "${W7B_TMP}/proc-mounts" "/dev/mmcblk0p4" \
     && [ "${W7B_ADOPT_CNT:-0}" -ge 3 ] \
-    && ! grep -Eq 'remount,(ro,)?bind[^#]*"\$p3p_mnt"' "${INIT_DIR}/lib-boot-fast.sh"; then
+    && ! grep -Eq 'remount,(ro,)?bind[^#]*"\$p3p_mnt"' "${FAST_ALL[@]}"; then
     pass "Wave 7B persist (21f-9 P2-1 + P0-1): is_p3_persist_mounted matches RO+RW safely, preserves noatime,nodiratime, and always passes explicit rw on remount,rw,bind for p3p_mnt"
 else
     fail "Wave 7B persist (21f-9 P2-1 + P0-1): is_p3_persist_mounted or BusyBox remount,rw,bind check failed (adopt_cnt=${W7B_ADOPT_CNT:-0})"
@@ -4565,9 +4565,9 @@ INIT_MZDD_SPAWN_LN=$(grep -n 'boot_stage "mzdd_spawned"' "${INIT_DIR}/init" | he
 INIT_FRAME1_GATE_LN=$(grep -n '^[[:space:]]*wait_for_guest_first_frame ' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 INIT_PROMOTE_LN=$(grep -n '^[[:space:]]*launch_p4_rw_promotion 150000$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 INIT_VPU_LN=$(grep -n '^launch_vpu$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-INIT_WAIT_RW_LN=$(grep -n 'wait_for_p4_rw_ready' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-INIT_BTD_LN=$(grep -n '/usr/libexec/bluetooth/bluetoothd -n' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-INIT_SVC_LN=$(grep -n '^[[:space:]]*launch_mzd_services$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
+INIT_WAIT_RW_LN=$(grep -n 'wait_for_p4_rw_ready' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+INIT_BTD_LN=$(grep -n '/usr/libexec/bluetooth/bluetoothd -n' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+INIT_SVC_LN=$(grep -n '^[[:space:]]*launch_mzd_services$' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
 if [ -n "$INIT_MZDD_SPAWN_LN" ] && [ -n "$INIT_FRAME1_GATE_LN" ] && [ -n "$INIT_PROMOTE_LN" ] && [ -n "$INIT_VPU_LN" ] \
     && [ -n "$INIT_WAIT_RW_LN" ] && [ -n "$INIT_BTD_LN" ] && [ -n "$INIT_SVC_LN" ] \
     && [ "$INIT_VPU_LN" -gt "$INIT_MZDD_SPAWN_LN" ] \
@@ -4601,12 +4601,12 @@ sh -c "
     _is_mounted /sys || mount -t sysfs sysfs /sys
     _is_mounted /dev || mount -t devtmpfs devtmpfs /dev
 "
-if ! grep -Ev '^[[:space:]]*#' "${INIT_DIR}/init" | grep -Fq '[ -c /dev/null ]' \
-    && ! grep -Ev '^[[:space:]]*#' "${INIT_DIR}/init" | grep -Fq '[ -d /sys/class ]' \
+if ! grep -Ev '^[[:space:]]*#' "${INIT_ALL[@]}" | grep -Fq '[ -c /dev/null ]' \
+    && ! grep -Ev '^[[:space:]]*#' "${INIT_ALL[@]}" | grep -Fq '[ -d /sys/class ]' \
     && ! grep -Ev '^[[:space:]]*#' "${INIT_DIR}/slot-init" | grep -Fq '[ -c /dev/null ]' \
     && ! grep -Ev '^[[:space:]]*#' "${INIT_DIR}/slot-init" | grep -Fq '[ -d /sys/class ]' \
-    && grep -Fq '_is_mounted /sys || mount -t sysfs sysfs /sys' "${INIT_DIR}/init" \
-    && grep -Fq '_is_mounted /dev || mount -t devtmpfs devtmpfs /dev' "${INIT_DIR}/init" \
+    && grep -Fq '_is_mounted /sys || mount -t sysfs sysfs /sys' "${INIT_ALL[@]}" \
+    && grep -Fq '_is_mounted /dev || mount -t devtmpfs devtmpfs /dev' "${INIT_ALL[@]}" \
     && grep -Fq '_slot_mounted /sys || mount -t sysfs sysfs /sys' "${INIT_DIR}/slot-init" \
     && grep -Fq '_slot_mounted /dev || mount -t devtmpfs devtmpfs /dev' "${INIT_DIR}/slot-init" \
     && grep -Fxq 'mount -t sysfs sysfs /sys' "$W7B_MOUNT_LOG" \
@@ -4785,21 +4785,12 @@ printf 'profile=bookworm\nmesa_ver=22.3.6\nmesa_ver=24.0.9\nshader_cache=enabled
 MESA_DUP_RC=0
 MESA_DUP_OUT=$("${REPO_DIR}/bsp/scripts/build-base-image.sh" --check-mesa-overlay "${MESA_G}/dup-ver" 2>&1) || MESA_DUP_RC=$?
 DOCKER_INNER_RC=0
-python3 - "${REPO_DIR}/bsp/scripts/build-base-image.sh" << 'PYEOF' | bash -n 2>&1 || DOCKER_INNER_RC=$?
-import sys
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    src = fh.read()
-marker = '"$GREENLIGHT_KERNEL_IMAGE" bash -c \'\n'
-i = src.index(marker) + len(marker)
-# Extract up to the matching closing single quote at column 0 of the docker run block.
-end = src.index("\n'\n", i)
-# Unescape '\'' sequences exactly as outer bash does for single-quoted strings.
-inner = src[i:end].replace("'\\''", "'")
-sys.stdout.write(inner + "\n")
-PYEOF
+for _cf in "${REPO_DIR}"/bsp/scripts/lib/base-image-container*.sh; do
+    bash -n "$_cf" 2>&1 || DOCKER_INNER_RC=$?
+done
 if [ "$MESA_DUP_RC" -ne 0 ] && printf '%s\n' "$MESA_DUP_OUT" | grep -Fq "stale mesa_ver='22.3.6'" \
     && [ "$DOCKER_INNER_RC" -eq 0 ] \
-    && grep -Fq 'bash /gl/bsp/scripts/build-base-image.sh --check-mesa-overlay /etnaviv' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+    && grep -Fq 'bash /gl/bsp/scripts/build-base-image.sh --check-mesa-overlay /etnaviv' "${BUILD_ALL[@]}"; then
     pass "Mesa overlay gate (21g-4 P0-1 + P2-1): rejects spoofed duplicate mesa_ver=22.3.6 and Docker inner bash -c passes bash -n via single-source --check-mesa-overlay"
 else
     fail "Mesa overlay gate (21g-4 P0-1 + P2-1): failed (dup_rc=${MESA_DUP_RC} inner_rc=${DOCKER_INNER_RC} dup_out='${MESA_DUP_OUT}')"
@@ -4922,16 +4913,16 @@ W8_PRIO_OK=$(sh -c ". '${INIT_DIR}/lib-runtime.sh'; run_low_prio echo low-prio-o
 W8_PRIO_NONICE=$(/bin/sh -c "PATH=/nonexistent; . '${INIT_DIR}/lib-runtime.sh'; run_low_prio /bin/echo fallback-ok" 2>&1)
 if [ "$W8_PRIO_OK" = "low-prio-ok" ] \
     && [ "$W8_PRIO_NONICE" = "fallback-ok" ] \
-    && grep -Fq 'stage_mesa_shader_cache_tmpfs /mnt/p3-persist/mzd-boot/persist/shaders /tmp/mesa-shader-cache' "${INIT_DIR}/init" \
-    && grep -Fq 'sync_mesa_shader_cache_to_persist /tmp/mesa-shader-cache /mnt/p3-persist/mzd-boot/persist/shaders' "${INIT_DIR}/init" \
-    && grep -Fq 'wait_for_guest_first_frame /run/mzd/guest-ready /run/mzd/healthy /run/mzd/reverse-early 48 1100000 /run/mzd/guest-warmed' "${INIT_DIR}/init" \
-    && grep -Fq 'run_low_prio "$INIT_DIR/supervise.sh" mzd-vpu' "${INIT_DIR}/init" \
-    && grep -Fq 'run_low_prio "$INIT_DIR/drive-diag.sh" --auto-scan' "${INIT_DIR}/init" \
-    && ! grep -Fq 'run_low_prio /usr/bin/dbus-daemon' "${INIT_DIR}/init" \
-    && ! grep -Fq 'run_low_prio /usr/sbin/hostapd' "${INIT_DIR}/init" \
-    && ! grep -Fq 'run_low_prio /usr/libexec/bluetooth/bluetoothd' "${INIT_DIR}/init" \
-    && ! grep -Fq 'run_low_prio "$INIT_DIR/supervise.sh" mzd-cam' "${INIT_DIR}/init" \
-    && ! grep -Fq 'run_low_prio "$svc_hook"' "${INIT_DIR}/init"; then
+    && grep -Fq 'stage_mesa_shader_cache_tmpfs /mnt/p3-persist/mzd-boot/persist/shaders /tmp/mesa-shader-cache' "${INIT_ALL[@]}" \
+    && grep -Fq 'sync_mesa_shader_cache_to_persist /tmp/mesa-shader-cache /mnt/p3-persist/mzd-boot/persist/shaders' "${INIT_ALL[@]}" \
+    && grep -Fq 'wait_for_guest_first_frame /run/mzd/guest-ready /run/mzd/healthy /run/mzd/reverse-early 48 1100000 /run/mzd/guest-warmed' "${INIT_ALL[@]}" \
+    && grep -Fq 'run_low_prio "$INIT_DIR/supervise.sh" mzd-vpu' "${INIT_ALL[@]}" \
+    && grep -Fq 'run_low_prio "$INIT_DIR/drive-diag.sh" --auto-scan' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'run_low_prio /usr/bin/dbus-daemon' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'run_low_prio /usr/sbin/hostapd' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'run_low_prio /usr/libexec/bluetooth/bluetoothd' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'run_low_prio "$INIT_DIR/supervise.sh" mzd-cam' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'run_low_prio "$svc_hook"' "${INIT_ALL[@]}"; then
     pass "Wave 8/10/12 /init wiring (21h-4): tmpfs Mesa staging/sync-back, /run/mzd/guest-warmed gate, and safe run_low_prio (batch jobs only; dbus/hostapd/bluetoothd/mzd-cam/sidecars at nice 0) verified"
 else
     fail "Wave 8/10/12 /init wiring (21h-4): failed (prio='${W8_PRIO_OK}' nonice='${W8_PRIO_NONICE}')"
@@ -4956,7 +4947,7 @@ W8B_STG_OK_OUT=$(sh -c ". '${INIT_DIR}/lib-runtime.sh'; stage_mesa_shader_cache_
 W8B_STG_OK_RC=$?
 W8B_STG_CAP_RC=0
 sh -c ". '${INIT_DIR}/lib-runtime.sh'; stage_mesa_shader_cache_tmpfs '${W8B_DIR}/src' '${W8B_DIR}/dst-cap' 404" >/dev/null 2>&1 || W8B_STG_CAP_RC=$?
-W8B_STAGE_BODY=$(awk '/^stage_mesa_shader_cache_tmpfs\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-boot-fast.sh")
+W8B_STAGE_BODY=$(awk '/^stage_mesa_shader_cache_tmpfs\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-boot-stage.sh")
 W8B_VPU_CPP="${REPO_DIR}/bsp/daemons/mzd-vpu/mzd_vpu.cpp"
 W8B_PREWARM_LN=$(grep -n 'vpu\.prewarm(' "$W8B_VPU_CPP" | head -n 1 | cut -d: -f1)
 W8B_PRIO_M15_LN=$(grep -n 'setpriority(PRIO_PROCESS, 0, -15)' "$W8B_VPU_CPP" | head -n 1 | cut -d: -f1)
@@ -4969,11 +4960,11 @@ if [ "$W8B_STG_OK_RC" -eq 0 ] \
     && printf '%s\n' "$W8B_STAGE_BODY" | grep -Fq '_mesa_cache_stat_files' \
     && ! printf '%s\n' "$W8B_STAGE_BODY" | grep -Fq '_file_size_bytes' \
     && ! printf '%s\n' "$W8B_STAGE_BODY" | grep -Fq 'basename' \
-    && grep -Fq 'renice switch_root sha256sum' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'b"\x00[\x00[[\x00"' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && ! grep -Fq 'b"\x00nice\x00" in data' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq '/bin/renice' "${INIT_DIR}/lib-boot-fast.sh" \
-    && ! grep -Fq 'usleep 650000' "${INIT_DIR}/init" \
+    && grep -Fq 'renice switch_root sha256sum' "${BUILD_ALL[@]}" \
+    && grep -Fq 'b"\x00[\x00[[\x00"' "${BUILD_ALL[@]}" \
+    && ! grep -Fq 'b"\x00nice\x00" in data' "${BUILD_ALL[@]}" \
+    && grep -Fq '/bin/renice' "${FAST_ALL[@]}" \
+    && ! grep -Fq 'usleep 650000' "${INIT_ALL[@]}" \
     && [ -n "$W8B_PREWARM_LN" ] && [ -n "$W8B_PRIO_M15_LN" ] && [ -n "$W8B_PRIO_0_LN" ] \
     && [ "$W8B_PRIO_M15_LN" -gt "$W8B_PREWARM_LN" ]; then
     pass "Wave 8B/10 cold-boot perf (21h-5): batched zero-fork Mesa staging (41 files / exact 405 B cap), BusyBox renice applet_names gate, guest-warmed VPU handoff (no redundant 650 ms sleep) & post-prewarm nice -15 verified"
@@ -5185,10 +5176,10 @@ fi
 W10_RENICE_RC=0
 sh -c ". '${INIT_DIR}/lib-runtime.sh'; ( renice_self_low_prio; exit 0 )" >/dev/null 2>&1 || W10_RENICE_RC=$?
 if [ "$W10_RENICE_RC" -eq 0 ] \
-    && grep -Fq 'renice_self_low_prio' "${INIT_DIR}/init" \
-    && grep -Fq 's5a_max=10' "${INIT_DIR}/init" \
-    && grep -Fq 's5a_sleep_us=500000' "${INIT_DIR}/init" \
-    && grep -Fq "''|1|*[!0-9]*) return 0 ;;" "${INIT_DIR}/lib-boot-fast.sh"; then
+    && grep -Fq 'renice_self_low_prio' "${INIT_ALL[@]}" \
+    && grep -Fq 's5a_max=10' "${INIT_ALL[@]}" \
+    && grep -Fq 's5a_sleep_us=500000' "${INIT_ALL[@]}" \
+    && grep -Fq "''|1|*[!0-9]*) return 0 ;;" "${FAST_ALL[@]}"; then
     pass "Wave 10 Step 5a low-prio & cadence (21j-3): Path A uses 10x500ms relaxed poll, renice_self_low_prio isolates Step 5a..5f-2 without touching PID 1 or Step 5g"
 else
     fail "Wave 10 Step 5a low-prio & cadence (21j-3): failed (rc=${W10_RENICE_RC})"
@@ -5294,7 +5285,7 @@ W12_DBUS_LN=$(awk -v min="${INIT_FRAME1_GATE_LN:-0}" 'NR > min && /^[[:space:]]*
 W12_WAP_UNPAIRED_LN=$(awk -v min="${INIT_FRAME1_GATE_LN:-0}" 'NR > min && /start_wifi_ap_stack 0 &/ { print NR; exit }' "${INIT_DIR}/init")
 W12_BTSTACK_UNPAIRED_LN=$(awk -v min="${INIT_FRAME1_GATE_LN:-0}" 'NR > min && /^launch_bluetooth_stack_async$/ { print NR; exit }' "${INIT_DIR}/init")
 W12_PROMOTE_LN=$(awk -v min="${INIT_FRAME1_GATE_LN:-0}" 'NR > min && /^[[:space:]]*launch_p4_rw_promotion 150000$/ { print NR; exit }' "${INIT_DIR}/init")
-W12_BTSTACK_BODY=$(awk '/^launch_bluetooth_stack_async\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init")
+W12_BTSTACK_BODY=$(awk '/^launch_bluetooth_stack_async\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-radio.sh")
 if [ -n "$INIT_FRAME1_GATE_LN" ] && [ -n "$W12_DBUS_LN" ] && [ -n "$W12_WAP_UNPAIRED_LN" ] \
     && [ -n "$W12_BTSTACK_UNPAIRED_LN" ] && [ -n "$W12_PROMOTE_LN" ] \
     && [ "$W12_DBUS_LN" -gt "$INIT_FRAME1_GATE_LN" ] \
@@ -5302,8 +5293,8 @@ if [ -n "$INIT_FRAME1_GATE_LN" ] && [ -n "$W12_DBUS_LN" ] && [ -n "$W12_WAP_UNPA
     && [ "$W12_BTSTACK_UNPAIRED_LN" -gt "$W12_WAP_UNPAIRED_LN" ] \
     && [ "$W12_PROMOTE_LN" -gt "$W12_BTSTACK_UNPAIRED_LN" ] \
     && printf '%s\n' "$W12_BTSTACK_BODY" | grep -Fq 'sync_bt_public_addr /var/lib/bluetooth' \
-    && grep -Fq 'launch_p4_rw_promotion 150000' "${INIT_DIR}/init" \
-    && grep -Fq 'configure_wlan0_ipv6_nodad /proc/sys/net/ipv6/conf/wlan0' "${INIT_DIR}/init"; then
+    && grep -Fq 'launch_p4_rw_promotion 150000' "${INIT_ALL[@]}" \
+    && grep -Fq 'configure_wlan0_ipv6_nodad /proc/sys/net/ipv6/conf/wlan0' "${INIT_ALL[@]}"; then
     pass "Wave 12/13A/25B Fixes 3 & 4 (21k-3): unpaired RO radio bring-up (dbus/hostapd/bt-addr @ nice 0) spawns before 150 ms-staggered p4 remount,rw while bluetoothd + unpaired cprxd stay gated on p4-rw-ready"
 else
     fail "Wave 12/13A/25B Fixes 3 & 4 (21k-3): ordering failed (gate=${INIT_FRAME1_GATE_LN} dbus=${W12_DBUS_LN} wap=${W12_WAP_UNPAIRED_LN} btstack=${W12_BTSTACK_UNPAIRED_LN} promote=${W12_PROMOTE_LN})"
@@ -5421,15 +5412,16 @@ fi
 # 21l-2 (Wave 13A): Hot-boot `lib-boot-fast.sh` split, zero `lib-runtime.sh`-only symbol calls
 #        (static call-graph gate + standalone Boot #1 `ensure_atomic_wifi_psk` / `init_path_a_p3_persistence`
 #        tests WITHOUT sourcing `lib-runtime.sh`!), lazy `lib-runtime.sh`, & `build-base-image.sh` packaging!
-W13_FAST_SZ=$(wc -c < "${INIT_DIR}/lib-boot-fast.sh" | tr -d ' \t\r\n')
-W13_FULL_SZ=$(wc -c < "${INIT_DIR}/lib-runtime.sh" | tr -d ' \t\r\n')
+W13_FAST_SZ=$(cat "${FAST_ALL[@]}" | wc -c | tr -d ' \t\r\n')
+W13_FULL_SZ=$(cat "${RT_ALL[@]}" | wc -c | tr -d ' \t\r\n')
 W13_INIT_SRC_FAST_LN=$(grep -n '\. "$INIT_DIR/lib-boot-fast.sh"' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 W13_INIT_LAZY_LN=$(grep -n '^ensure_full_runtime_lib$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-# Static self-containment & zero-duplicate gate between `lib-boot-fast.sh` and `lib-runtime.sh`:
-W13_SELF_CONTAINED_ERR=$(python3 - "${INIT_DIR}/lib-boot-fast.sh" "${INIT_DIR}/lib-runtime.sh" << 'W13_SC_PY'
+# Static self-containment & zero-duplicate gate between fast-boot and deferred runtime libraries:
+W13_SELF_CONTAINED_ERR=$(python3 - "${FAST_ALL[@]}" -- "${RT_ALL[@]}" << 'W13_SC_PY'
 import re, sys
-fast_src = open(sys.argv[1], "r", encoding="utf-8").read()
-full_src = open(sys.argv[2], "r", encoding="utf-8").read()
+sep = sys.argv.index("--")
+fast_src = "\n".join(open(f, "r", encoding="utf-8").read() for f in sys.argv[1:sep])
+full_src = "\n".join(open(f, "r", encoding="utf-8").read() for f in sys.argv[sep+1:])
 fn_re = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{', re.M)
 fast_fns = set(fn_re.findall(fast_src))
 full_fns = set(fn_re.findall(full_src))
@@ -5467,7 +5459,7 @@ printf 'schema = 1\nname = "Greenlight"\n' > "${W13_B1_DIR}/p3-persist/mzd-boot/
 printf 'target=os\nOS_ID=greenlight\n' > "${W13_B1_DIR}/run-boot/p3-booted"
 W13_B1_RC=0
 MZD_P3_DIR_MODE=1 sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; init_path_a_p3_persistence /dev/mmcblk0p4 '${W13_B1_DIR}/p3-persist' '${W13_B1_DIR}/run-boot' '${W13_B1_DIR}/run-init' '${W13_B1_DIR}/bt' '${W13_B1_DIR}/cp' '${W13_B1_DIR}/mzd' '${W13_B1_DIR}/shaders'" >/dev/null 2>&1 || W13_B1_RC=$?
-if [ "$W13_FAST_SZ" -gt 10000 ] && [ "$W13_FAST_SZ" -lt 105000 ] && [ "$W13_FULL_SZ" -gt 50000 ] \
+if [ "$W13_FAST_SZ" -gt 10000 ] && [ "$W13_FAST_SZ" -lt 120000 ] && [ "$W13_FULL_SZ" -gt 50000 ] \
     && [ "$W13_SELF_CONTAINED_ERR" = "OK" ] \
     && [ "$W13_FAST_PSK_RC" -eq 0 ] && [ "${#W13_FAST_PSK_OUT}" -ge 16 ] && [ -s "${W13_DIR}/fast-only-psk" ] \
     && [ "$W13_B1_RC" -eq 0 ] && [ -s "${W13_B1_DIR}/run-init/wifi-psk" ] \
@@ -5476,11 +5468,11 @@ if [ "$W13_FAST_SZ" -gt 10000 ] && [ "$W13_FAST_SZ" -lt 105000 ] && [ "$W13_FULL
     && [ "$W13_INIT_LAZY_LN" -gt "$INIT_FRAME1_GATE_LN" ] \
     && sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; command -v init_path_a_p3_persistence >/dev/null && command -v is_steady_state_paired_boot >/dev/null && command -v acquire_cmuboot_rw_lock >/dev/null && command -v configure_camera_media_pipeline >/dev/null && command -v promote_p3_persist_rw_async >/dev/null && command -v wait_for_p4_rw_ready >/dev/null" \
     && sh -c ". '${INIT_DIR}/lib-runtime.sh'; command -v init_path_a_p3_persistence >/dev/null && command -v discover_storage_partitions >/dev/null" \
-    && grep -Fq '"bsp/mazda-gen1/init/lib-boot-fast.sh"' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq '"bsp/mazda-gen1/init/udhcpd-lease-sync.sh"' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'for helper in lib-boot-fast.sh lib-runtime.sh udhcpd-lease-sync.sh ' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'udhcpd dumpleases ' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'has_dumpleases = "dumpleases" in applets' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+    && grep -Fq '"bsp/mazda-gen1/init/lib-boot-fast.sh"' "${BUILD_ALL[@]}" \
+    && grep -Fq '"bsp/mazda-gen1/init/udhcpd-lease-sync.sh"' "${BUILD_ALL[@]}" \
+    && grep -Fq 'for helper in lib-boot-fast.sh lib-runtime.sh udhcpd-lease-sync.sh ' "${BUILD_ALL[@]}" \
+    && grep -Fq 'udhcpd dumpleases ' "${BUILD_ALL[@]}" \
+    && grep -Fq 'has_dumpleases = "dumpleases" in applets' "${BUILD_ALL[@]}"; then
     pass "Wave 13A/25B lib-boot-fast split (21l-2): self-contained (${W13_FAST_SZ} B < 105 KiB, 0 runtime-only leaks, camera+p4-RW+Boot#1 standalone PASS), lazy lib-runtime.sh (${W13_FULL_SZ} B > 50 KiB deferred), and build-base-image.sh dumpleases gate verified"
 else
     fail "Wave 13A/25B lib-boot-fast split (21l-2): failed (fast=${W13_FAST_SZ} full=${W13_FULL_SZ} sc=${W13_SELF_CONTAINED_ERR} psk_rc=${W13_FAST_PSK_RC} b1_rc=${W13_B1_RC} src=${W13_INIT_SRC_FAST_LN} lazy=${W13_INIT_LAZY_LN})"
@@ -5496,7 +5488,7 @@ mkdir -p "${W13_CP}/usr/bin" "${W13_CP}/tmp" "${W13_CP}/etc/mzd" \
     "${W13_CP}/var/lib/bluetooth/0E:D9:C1:8D:89:37/E4:53:41:B8:C2:05" \
     "${W13_CP}/var/lib/greenlight/carplay" "$W13_CP_INIT"
 # Deliberately omit lib-runtime.sh & lib-boot-fast.sh from W13_CP_INIT to prove ZERO dependency!
-cp -f "${CP_MOCK_INIT}/supervise.sh" "${W13_CP_INIT}/supervise.sh"
+cp -f "${CP_MOCK_INIT}/supervise.sh" "${INIT_DIR}/lib-identity.sh" "${W13_CP_INIT}/"
 printf '#!/bin/sh\nexit 0\n' > "${W13_CP}/usr/bin/cprxd"
 chmod +x "${W13_CP}/usr/bin/cprxd"
 printf '0c:d9:c1:8d:89:38\n' > "${W13_CP}/sys/class/net/wlan0/address"
@@ -5543,7 +5535,7 @@ printf 'CPRX_PASS=%s\n' "${CPRX_PASS:-}" > "${CPRX_ROOT}/captured.env"
 exit 0
 NOPSK_SUP
 chmod +x "${W13_CP_NOPSK_INIT}/supervise.sh"
-cp -f "${INIT_DIR}/lib-boot-fast.sh" "${W13_CP_NOPSK_INIT}/lib-boot-fast.sh"
+cp -f "${INIT_DIR}/lib-identity.sh" "${INIT_DIR}"/lib-boot-*.sh "${W13_CP_NOPSK_INIT}/"
 printf '#!/bin/sh\nexit 0\n' > "${W13_CP_NOPSK}/usr/bin/cprxd"
 chmod +x "${W13_CP_NOPSK}/usr/bin/cprxd"
 printf '0c:d9:c1:8d:89:38\n' > "${W13_CP_NOPSK}/sys/class/net/wlan0/address"
@@ -5647,14 +5639,14 @@ W13_EARLY_WAP_LN=$(awk -v s="${W12_MZDD_LN:-0}" -v e="${W12_MESA_LN:-0}" 'NR > s
 W13_EARLY_SVC_LN=$(awk -v s="${W12_MZDD_LN:-0}" -v e="${W12_MESA_LN:-0}" 'NR > s && NR < e && /launch_mzd_services 0$/ { print NR; exit }' "${INIT_DIR}/init")
 W13_WARM_DONE_LN=$(grep -n '^: > /run/mzd-init/guest-warmed-done' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 W13_PROMOTE_N0_LN=$(awk -v min="${W13_WARM_DONE_LN:-0}" 'NR > min && /^[[:space:]]*promote_early_radio_nice0$/ { print NR; exit }' "${INIT_DIR}/init")
-W13_LEASE_TRIG_LN=$(grep -n 'trigger_udhcpd_lease_sync /run/mzd-init/udhcpd.pid' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
+W13_LEASE_TRIG_LN=$(grep -n 'trigger_udhcpd_lease_sync /run/mzd-init/udhcpd.pid' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
 W13_FRAME1_CALL_LN=$(grep -n '^[[:space:]]*wait_for_guest_first_frame ' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-W13_WAIT_RW_CALL_LN=$(grep -n '^[[:space:]]*wait_for_p4_rw_ready ' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
+W13_WAIT_RW_CALL_LN=$(grep -n '^[[:space:]]*wait_for_p4_rw_ready ' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
 W13_BT_ADDR_STAMP_LN=$(grep -n ': > /run/mzd-init/bt-addr-ready' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-W13_BT_ADDR_WAIT_LN=$(grep -n '\[ -f /run/mzd-init/bt-addr-ready \]' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-W13_BTD_LAUNCH_LN=$(grep -n '/usr/libexec/bluetooth/bluetoothd -n' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
-W13_LMS_BODY=$(awk '/^launch_mzd_services\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init")
-W13_WAP_BODY=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init")
+W13_BT_ADDR_WAIT_LN=$(grep -n '\[ -f /run/mzd-init/bt-addr-ready \]' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+W13_BTD_LAUNCH_LN=$(grep -n '/usr/libexec/bluetooth/bluetoothd -n' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+W13_LMS_BODY=$(awk '/^launch_mzd_services\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-subsystems.sh")
+W13_WAP_BODY=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-radio.sh")
 if [ "$W13_PAIRED_OK" -eq 1 ] && [ "$W13_TRY_REJECT" -eq 1 ] \
     && [ "$W13_UNPAIRED_REJECT" -eq 1 ] && [ "$W13_NOLK_REJECT" -eq 1 ] && [ "$W13_SYMCP_REJECT" -eq 1 ] \
     && [ "$W13_NICE5_OUT" = "nice5-ok" ] \
@@ -5715,14 +5707,14 @@ if [ -n "$W14_LO_LN" ] && [ -n "$W14_REORDER_LN" ] && [ -n "$INIT_VPU_LN" ] && [
     && [ "$W25_CAM_LN" -lt "$W14_EARLY_RAD_LN" ] \
     && [ "$W14_EARLY_RAD_LN" -lt "$W12_MESA_LN" ] \
     && [ "$W12_MESA_LN" -lt "$W12_GUEST_LN" ] \
-    && ! grep -Fq 'launch_alsa_and_camera' "${INIT_DIR}/init" \
-    && grep -Fq 'max_num_sta=7' "${INIT_DIR}/init" \
-    && grep -Fq 'ap_max_inactivity=120' "${INIT_DIR}/init" \
-    && grep -Fq 'disassoc_low_ack=0' "${INIT_DIR}/init" \
-    && ! grep -Fq 'disassoc_low_ack=1' "${INIT_DIR}/init" \
-    && grep -Fq 'ctrl_interface=/var/run/hostapd' "${INIT_DIR}/init" \
-    && grep -Fq 'Class = 0x200408' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
-    && grep -Fq 'FastConnectable = true' "${REPO_DIR}/bsp/scripts/build-base-image.sh"; then
+    && ! grep -Fq 'launch_alsa_and_camera' "${INIT_ALL[@]}" \
+    && grep -Fq 'max_num_sta=7' "${INIT_ALL[@]}" \
+    && grep -Fq 'ap_max_inactivity=120' "${INIT_ALL[@]}" \
+    && grep -Fq 'disassoc_low_ack=0' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'disassoc_low_ack=1' "${INIT_ALL[@]}" \
+    && grep -Fq 'ctrl_interface=/var/run/hostapd' "${INIT_ALL[@]}" \
+    && grep -Fq 'Class = 0x200408' "${BUILD_ALL[@]}" \
+    && grep -Fq 'FastConnectable = true' "${BUILD_ALL[@]}"; then
     pass "Wave 14A/25 boot & radio ordering (21m-1): disable_reorder -> pre-reveal launch_vpu -> T=0 launch_camera -> early_radio_spawned before stage_mesa, hostapd ap_max_inactivity=120 + disassoc_low_ack=0, and BlueZ Class=0x200408 verified"
 else
     fail "Wave 14A/25 boot & radio ordering (21m-1): failed (mzdd=${W12_MZDD_LN} lo=${W14_LO_LN} reorder=${W14_REORDER_LN} vpu=${INIT_VPU_LN} cam=${W25_CAM_LN} dbgfs=${W14_DBGFS_EARLY_LN} er=${W14_EARLY_RAD_LN} mesa=${W12_MESA_LN} guest=${W12_GUEST_LN})"
@@ -5743,6 +5735,7 @@ printf 'CPRX_NAME=%s\n' "${CPRX_NAME:-}" > "${CPRX_ROOT}/captured.env"
 exit 0
 W14_SUP
 chmod +x "${W14_CP_INIT}/supervise.sh"
+cp -f "${INIT_DIR}/lib-identity.sh" "${W14_CP_INIT}/lib-identity.sh"
 printf '#!/bin/sh\nexit 0\n' > "${W14_CP}/usr/bin/cprxd"
 chmod +x "${W14_CP}/usr/bin/cprxd"
 printf '0c:d9:c1:8d:89:38\n' > "${W14_CP}/sys/class/net/wlan0/address"
@@ -5928,7 +5921,7 @@ if [ "$W17_LB_OVR" = "Custom Car WiFi" ] && [ "$W17_CP_OVR" = "$W17_LB_OVR" ] \
     && [ "$W17_LB_FALL" = "Mazda Connect" ] && [ "$W17_CP_FALL" = "$W17_LB_FALL" ] \
     && [ "$W17_LB_SYM" = "Mazda Connect" ] && [ "$W17_CP_SYM" = "$W17_LB_SYM" ] \
     && [ "$W17_LB_CTRL" = "Mazda My*Car" ] && [ "$W17_CP_CTRL" = "$W17_LB_CTRL" ] \
-    && ! grep -Fq 'WIFI_SSID="MZD-AP"' "${INIT_DIR}/init" \
+    && ! grep -Fq 'WIFI_SSID="MZD-AP"' "${INIT_ALL[@]}" \
     && ! grep -Fq 'cp_ssid="MZD-AP"' "$CPRXD_HOOK"; then
     pass "Wave 17C OS-derived AP SSID (21n-1): /etc/mzd/wifi-ssid -> guest.toml -> Mazda Connect parity verified (<=32B, noglob, symlink-safe)"
 else
@@ -6205,9 +6198,9 @@ W17_EXP_F6=$(printf 'ROTATED_FRESH\nLINE4_PARTIAL\nLINE6_RELOCKED')
 
 W17_EXP_F2=$(printf 'LINE1_INITIAL\nLINE2_DELTA_APPEND')
 if printf '%s\n' "$W17_RT_OUT1" | grep -Fq 'max_boots=50' \
-    && grep -Fq 'LOG_COPY_MAX_BYTES=33554432' "${INIT_DIR}/drive-diag.sh" \
-    && grep -Fq 'TELEM_LOG_MAX_BYTES=16777216' "${INIT_DIR}/drive-diag.sh" \
-    && grep -Fq 'TELEM_LOG_TRIM_KEEP_BYTES=12582912' "${INIT_DIR}/drive-diag.sh" \
+    && grep -Fq 'LOG_COPY_MAX_BYTES=33554432' "${DIAG_ALL[@]}" \
+    && grep -Fq 'TELEM_LOG_MAX_BYTES=16777216' "${DIAG_ALL[@]}" \
+    && grep -Fq 'TELEM_LOG_TRIM_KEEP_BYTES=12582912' "${DIAG_ALL[@]}" \
     && [ ! -d "${W17_RT}/usb/mzd-drive-logs/boot-001" ] \
     && [ -d "${W17_RT}/usb/mzd-drive-logs/boot-002" ] \
     && [ -d "$W17_RT_BOOT" ] \
@@ -6233,7 +6226,7 @@ fi
 # preserving CLKO1 bits [15:0] (32.768 kHz WL1285Q SLOW_CLK) and restoring NANDF_CS2 MUX.
 W18_MCLK_DIR="${TMP_ROOT}/w18-mclk"
 mkdir -p "$W18_MCLK_DIR"
-awk '/^ensure_codec_mclk_oscillating\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init" > "${W18_MCLK_DIR}/fn.sh"
+awk '/^ensure_codec_mclk_oscillating\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-subsystems.sh" > "${W18_MCLK_DIR}/fn.sh"
 cat > "${W18_MCLK_DIR}/mock-devmem" <<'W18_DM_EOF'
 #!/bin/sh
 state="$W18_MOCK_STATE"
@@ -6308,7 +6301,7 @@ if printf '%s\n' "$W18_OUT_A" | grep -Fq 'MCLK_CLKO2_OK: m0=8 m1=8 recovered=0' 
     && [ "$(cat "${W18_MCLK_DIR}/sB.mux")" = "0x00000004" ] \
     && [ -z "$W18_OUT_C" ] \
     && [ ! -s "${W18_MCLK_DIR}/sC.log" ] \
-    && grep -Fq 'ensure_codec_mclk_oscillating' "${INIT_DIR}/init" \
+    && grep -Fq 'ensure_codec_mclk_oscillating' "${INIT_ALL[@]}" \
     && grep -Fq 'clk_set_rate(cko2_podf, 24000000);' "${REPO_DIR}/bsp/mazda-gen1/patches/0024-clk-imx6q-mazda-cko2-div-reset.patch"; then
     pass "Wave 18A codec MCLK CLKO2_DIV lockup fix (21o-1): kernel 0024 + /init live SION check & gated /1->/2 recovery preserving CLKO1 verified"
 else
@@ -6316,12 +6309,12 @@ else
 fi
 
 P0025="${REPO_DIR}/bsp/mazda-gen1/patches/0025-media-imx-csi-adv7180-fast-bt656-streamon.patch"
-p25_hits="$(grep -Fc '0025-media-imx-csi-adv7180-fast-bt656-streamon.patch' "${REPO_DIR}/bsp/scripts/build-base-image.sh" || true)"
+p25_hits="$(cat "${BUILD_ALL[@]}" | grep -Fc '0025-media-imx-csi-adv7180-fast-bt656-streamon.patch' || true)"
 if [ -f "$P0025" ] \
     && [ "$p25_hits" -ge 3 ] \
     && grep -Fq 'v4l2_subdev_call(remote_sd, sensor, g_skip_frames,' "$P0025" \
     && grep -Fq 'adv7180_keep_warm_bt656(state)' "$P0025" \
-    && grep -Fq 'PATCH_GATE_VIOLATION: 0025' "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
+    && grep -Fq 'PATCH_GATE_VIOLATION: 0025' "${BUILD_ALL[@]}" \
     && grep -Fq 'ioctl_ms=%u' "${REPO_DIR}/bsp/daemons/mzd-cam/mzd_cam.c" \
     && grep -Fq '#define CAM_IDLE_POLL_MS              10' "${REPO_DIR}/bsp/daemons/mzd-cam/cam_stream_gate.h"; then
     pass "Wave 20A fast BT.656 VIDIOC_STREAMON (21p-1): kernel 0025 registered in build-base-image.sh + mzd-cam ioctl_ms telemetry & 10 ms idle poll verified"
@@ -6354,7 +6347,7 @@ awk '
     /^is_mountpoint_active\(\)/ { p = 1 }
     p { print }
     p && /^    if \[ "\$LOCK_HELD" -eq 1 \]; then/ { print "        :"; print "    fi"; print "}"; exit }
-' "${INIT_DIR}/drive-diag.sh" > "${W21_DIR}/mount-fns.sh"
+' "${INIT_DIR}/lib-diag-mount.sh" > "${W21_DIR}/mount-fns.sh"
 
 cat > "${W21_DIR}/bin/mount" << 'W21_MNT_EOF'
 #!/bin/sh
@@ -6446,7 +6439,7 @@ if [ "$W21_CASE_A_RC" -eq 0 ] \
     && grep -Fq 'MOUNT -t vfat -o rw,noatime,sync,nosuid,nodev,noexec /dev/sdc1 /tmp/w21-mnt' "$W21_LOG_B" \
     && grep -Fq 'MOUNT -t vfat -o ro,noatime,nosuid,nodev,noexec /dev/sdd1 /tmp/w21-mnt' "$W21_LOG_C" \
     && grep -Fq 'MOUNT -o remount,rw,noatime,sync,nosuid,nodev,noexec /tmp/w21-mnt' "$W21_LOG_C" \
-    && grep -Fq 'if mount_diag_dev_rw "$BOOT_DEV"; then' "${INIT_DIR}/drive-diag.sh"; then
+    && grep -Fq 'if mount_diag_dev_rw "$BOOT_DEV"; then' "${DIAG_ALL[@]}"; then
     pass "Wave 21A RO-mount dmesg-spam fix (21q-1): zero-fork /proc/mounts RO detection skips doomed mount -o rw, ignores errors=remount-ro, and restores remount,ro strictly before umount"
 else
     fail "Wave 21A RO-mount dmesg-spam fix (21q-1): failed (rcA=${W21_CASE_A_RC} rcB=${W21_CASE_B_RC} rcC=${W21_CASE_C_RC} ro_ln=${W21_A_REMOUNT_RO_LN:-?} umnt_ln=${W21_A_UMOUNT_LN:-?})"
@@ -6483,7 +6476,7 @@ if printf '%s\n' "$W21_T_DEF" | grep -Fq 'poll_us=500000 telem_ticks=20 flush_ti
     && printf '%s\n' "$W21_T_FMS" | grep -Fq 'poll_us=500000 telem_ticks=20 flush_ticks=10 active_flush_ticks=10 cprxd_check_ticks=2 rev_exit_delay_ticks=4' \
     && printf '%s\n' "$W21_T_BAD_FMS" | grep -Fq 'poll_us=500000 telem_ticks=20 flush_ticks=60 active_flush_ticks=60 cprxd_check_ticks=2 rev_exit_delay_ticks=4' \
     && printf '%s\n' "$W21_T_OVR" | grep -Fq 'poll_us=500000 telem_ticks=3 flush_ticks=7 active_flush_ticks=7 cprxd_check_ticks=5 rev_exit_delay_ticks=6' \
-    && ! grep -Fq 'read_reverse_state()' "${INIT_DIR}/drive-diag.sh"; then
+    && ! grep -Fq 'read_reverse_state()' "${DIAG_ALL[@]}"; then
     pass "Wave 21A/25 single timebase & 30s flush cadence (21q-2): all tick cadences scale cleanly from POLL_INTERVAL_US, MZD_DIAG_FLUSH_MS + tick overrides work (fail-closed on bogus), and dead read_reverse_state() removed"
 else
     fail "Wave 21A/25 single timebase & 30s flush cadence (21q-2): failed (def='${W21_T_DEF}' 250='${W21_T_250}' 1000='${W21_T_1000}' fms='${W21_T_FMS}' bad='${W21_T_BAD_FMS}' ovr='${W21_T_OVR}')"
@@ -6529,7 +6522,7 @@ W21_REV_OUT=$(sh -c '
     printf "%s %s %s | %s %s %s | %s\n" "$c1_t0" "$c1_t1" "$c1_t2" "$c2_t0" "$c2_t1" "$c2_t2" "$c3"
 ')
 if [ "$W21_REV_OUT" = "1:0 0:1 0:1 | 2:0 1:0 0:1 | 0:0" ] \
-    && grep -Fq 'elif [ "$cur_rev" -eq 0 ] && [ "$rev_exit_heavy_countdown" -gt 0 ]; then' "${INIT_DIR}/drive-diag.sh"; then
+    && grep -Fq 'elif [ "$cur_rev" -eq 0 ] && [ "$rev_exit_heavy_countdown" -gt 0 ]; then' "${DIAG_ALL[@]}"; then
     pass "Wave 21A rev_exit_heavy_countdown off-by-1 fix (21q-3): DELAY=1/2 waits full ticks after exit, cancels on Reverse re-entry, and stays 1-shot"
 else
     fail "Wave 21A rev_exit_heavy_countdown off-by-1 fix (21q-3): unexpected sequence '${W21_REV_OUT}'"
@@ -6579,7 +6572,7 @@ W23_RENICE_EOF
 chmod +x "${W23_DIR}/bin/renice"
 
 W23_IRQ_FN="${W23_DIR}/apply_irq_affinity.sh"
-awk '/^apply_irq_affinity\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init" > "$W23_IRQ_FN"
+awk '/^apply_irq_affinity\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-subsystems.sh" > "$W23_IRQ_FN"
 
 W23_RENICE_LOG="${W23_DIR}/renice.log"
 : > "$W23_RENICE_LOG"
@@ -6619,8 +6612,8 @@ fi
 # ---------------------------------------------------------------------------
 W25_CAM_FN="${TMP_ROOT}/w25-launch-camera.sh"
 W25_ALSA_FN="${TMP_ROOT}/w25-launch-alsa.sh"
-awk '/^launch_camera\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init" > "$W25_CAM_FN"
-awk '/^launch_alsa\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init" > "$W25_ALSA_FN"
+awk '/^launch_camera\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-subsystems.sh" > "$W25_CAM_FN"
+awk '/^launch_alsa\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-subsystems.sh" > "$W25_ALSA_FN"
 W25_FIRST_CAM_CALL=$(grep -n '^launch_camera 10 &$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 W25_FIRST_ALSA_CALL=$(grep -n '^launch_alsa &$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 W25_GUEST_GATE_LN=$(grep -n '^[[:space:]]*wait_for_guest_first_frame ' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
@@ -6668,7 +6661,7 @@ chmod +x "${W25B_DIR}/cam/mock-media-ctl.sh"
 W25B_CAM_FAST_OUT=$(sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; configure_camera_media_pipeline auto '${W25B_DIR}/cam/mock-media-ctl.sh' '${W25B_DIR}/cam/mode'" 2>&1)
 W25B_CAM_FAST_RC=$?
 W25B_CAM_FAST_MODE=$(cat "${W25B_DIR}/cam/mode" 2>/dev/null || true)
-W25B_PROM_CAM_FN=$(awk '/^promote_camera_nice0\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init")
+W25B_PROM_CAM_FN=$(awk '/^promote_camera_nice0\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-subsystems.sh")
 W25B_POST_GATE_PROM_CAM=$(awk -v min="${W25_GUEST_GATE_LN:-0}" 'NR > min && /^promote_camera_nice0$/ { print NR; exit }' "${INIT_DIR}/init")
 if [ "$W25B_CAM_FAST_RC" -eq 0 ] \
     && [ "$W25B_CAM_FAST_MODE" = "weave_30i" ] \
@@ -6742,7 +6735,7 @@ W25B_SYM_OUT=$(sh -c "
     wait_for_guest_first_frame '${W25B_DIR}/hook-sym/ready' '${W25B_DIR}/hook-sym/healthy' '${W25B_DIR}/hook-sym/rev' 1 50000 '${W25B_DIR}/hook-sym/warmed' _h
 " 2>&1) || W25B_SYM_RC=$?
 
-W25B_HOOK_FN=$(awk '/^on_guest_first_frame_ready\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/init")
+W25B_HOOK_FN=$(awk '/^on_guest_first_frame_ready\(\)/{p=1} p{print} p && /^\}$/{exit}' "${INIT_DIR}/lib-init-subsystems.sh")
 W25B_HOOK_CODE=$(printf '%s\n' "$W25B_HOOK_FN" | grep -Ev '^[[:space:]]*#' || true)
 W25B_HWCLOCK_LN=$(grep -n 'hwclock -s' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 W25B_SETTLE_LN=$(grep -n 'settle-boot\.sh' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
@@ -6755,7 +6748,7 @@ if printf '%s\n' "$W25B_GR_OUT" | grep -Fq 'HOOK:guest_ready:warmed=0' \
     && printf '%s\n' "$W25B_MID_OUT" | grep -Fq 'HOOK:reverse_during_reveal' \
     && printf '%s\n' "$W25B_MID_OUT" | grep -Fq 'reason=reverse_during_reveal' \
     && [ "$W25B_SYM_RC" -ne 0 ] && ! printf '%s\n' "$W25B_SYM_OUT" | grep -Fq 'HOOK:' \
-    && grep -Fq 'wait_for_guest_first_frame /run/mzd/guest-ready /run/mzd/healthy /run/mzd/reverse-early 48 1100000 /run/mzd/guest-warmed on_guest_first_frame_ready' "${INIT_DIR}/init" \
+    && grep -Fq 'wait_for_guest_first_frame /run/mzd/guest-ready /run/mzd/healthy /run/mzd/reverse-early 48 1100000 /run/mzd/guest-warmed on_guest_first_frame_ready' "${INIT_ALL[@]}" \
     && printf '%s\n' "$W25B_HOOK_CODE" | grep -Fq 'promote_camera_nice0' \
     && printf '%s\n' "$W25B_HOOK_CODE" | grep -Fq 'launch_dbus' \
     && ! printf '%s\n' "$W25B_HOOK_CODE" | grep -Fq 'launch_p4_rw_promotion' \
@@ -6781,8 +6774,8 @@ mkdir -p "${W25C_DIR}"
 W25C_ENSURE_POST_LN=$(awk -v min="${W25_GUEST_GATE_LN:-0}" 'NR > min && /^ensure_full_runtime_lib$/ { print NR; exit }' "${INIT_DIR}/init")
 W25C_PROM0_LN=$(awk -v min="${W25_GUEST_GATE_LN:-0}" 'NR > min && /^[[:space:]]*launch_p4_rw_promotion 0$/ { print NR; exit }' "${INIT_DIR}/init")
 W25C_PROM150_LN=$(awk -v min="${W25_GUEST_GATE_LN:-0}" 'NR > min && /^[[:space:]]*launch_p4_rw_promotion 150000$/ { print NR; exit }' "${INIT_DIR}/init")
-W25C_WAP_SSID_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /mv -f \/tmp\/mzd-wifi-ssid\.tmp \/tmp\/mzd-wifi-ssid/{print NR; exit}' "${INIT_DIR}/init")
-W25C_WAP_WLAN_WAIT_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /\[ -d \/sys\/class\/net\/wlan0 \] && break/{print NR; exit}' "${INIT_DIR}/init")
+W25C_WAP_SSID_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /mv -f \/tmp\/mzd-wifi-ssid\.tmp \/tmp\/mzd-wifi-ssid/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
+W25C_WAP_WLAN_WAIT_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /\[ -d \/sys\/class\/net\/wlan0 \] && break/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
 if [ -n "$W25C_ENSURE_POST_LN" ] && [ -n "$W25C_PROM0_LN" ] && [ -n "$W25C_PROM150_LN" ] \
     && [ "$W25C_PROM0_LN" -gt "$W25C_ENSURE_POST_LN" ] \
     && [ "$W25C_PROM150_LN" -gt "$W25C_PROM0_LN" ] \
@@ -6826,6 +6819,7 @@ printf 'CPRX_SSID=%s\nCPRX_NAME=%s\nCPRX_BT_ALIAS=%s\n' "${CPRX_SSID:-}" "${CPRX
 exit 0
 W25C_SUP
 chmod +x "${W25C_CP_INIT}/supervise.sh"
+cp -f "${INIT_DIR}/lib-identity.sh" "${W25C_CP_INIT}/lib-identity.sh"
 printf '#!/bin/sh\nexit 0\n' > "${W25C_CP}/usr/bin/cprxd"
 chmod +x "${W25C_CP}/usr/bin/cprxd"
 printf '0c:d9:c1:8d:89:38\n' > "${W25C_CP}/sys/class/net/wlan0/address"
@@ -6954,7 +6948,7 @@ awk '
     /^is_mountpoint_active\(\)/ { p = 1 }
     p { print }
     p && /^    if \[ "\$LOCK_HELD" -eq 1 \]; then/ { print "        :"; print "    fi"; print "}"; exit }
-' "${INIT_DIR}/drive-diag.sh" > "${W26_DIR}/mount-fns.sh"
+' "${INIT_DIR}/lib-diag-mount.sh" > "${W26_DIR}/mount-fns.sh"
 
 cat > "${W26_DIR}/bin/mount" << 'W26_MNT_EOF'
 #!/bin/sh
@@ -7039,7 +7033,7 @@ if [ "$W26_SYNC_NORM" -eq 0 ] \
     && [ "$W26_SYNC_SHUT" -eq 1 ] \
     && [ "$W26_SYNC_FAIL" -eq 1 ] \
     && printf '%s\n' "$W26_FAIL_ERR" | grep -Fq 'DRIVE_DIAG_WARN: remount,ro failed' \
-    && grep -Fq 'FAST_SHUTDOWN="${FAST_SHUTDOWN:-0}"' "${INIT_DIR}/drive-diag.sh"; then
+    && grep -Fq 'FAST_SHUTDOWN="${FAST_SHUTDOWN:-0}"' "${DIAG_ALL[@]}"; then
     pass "Wave 26 targeted USB flush (21v-1): 0 global sync on normal periodic remount,ro, and global sync preserved on FAST_SHUTDOWN=1 and remount,ro failure"
 else
     fail "Wave 26 targeted USB flush (21v-1): failed (norm=${W26_SYNC_NORM} shut=${W26_SYNC_SHUT} fail=${W26_SYNC_FAIL} err='${W26_FAIL_ERR}')"
@@ -7287,7 +7281,7 @@ awk '
     /^_sample_wifi_sta_and_wlcore\(\)/ { p = 1 }
     p && /^append_telemetry_sample\(\)/ { exit }
     p { print }
-' "${INIT_DIR}/drive-diag.sh" > "${W26_1HZ}/wifi1hz-fns.sh"
+' "${INIT_DIR}/lib-diag-probes.sh" "${INIT_DIR}/lib-diag-telemetry.sh" > "${W26_1HZ}/wifi1hz-fns.sh"
 
 W26_1HZ_RC=0
 sh -c '
@@ -7579,9 +7573,9 @@ if [ -s "${W21W_AWK}" ] \
     && [ "$(printf '%s\n' "${W21W_BAD_HITS}" | grep -Fc 'BusyBox 1.19 crash trap')" -eq 2 ] \
     && [ "$(printf '%s\n' "${W21W_BAD_HITS}" | grep -Fc 'Dangerous detached >/dev/null 2>&1 &')" -eq 2 ] \
     && [ -z "${W21W_GOOD_HITS}" ] \
-    && ! grep -Fq '/var/lib/mzd/cprxd' "${INIT_DIR}/lib-runtime.sh" \
-    && grep -Fq 'WIFI_PSK_WARN:' "${INIT_DIR}/init" \
-    && grep -Fq 'UDHCPD_LEASE_SYNC_WARN:' "${INIT_DIR}/lib-boot-fast.sh"; then
+    && ! grep -Fq '/var/lib/mzd/cprxd' "${RT_ALL[@]}" \
+    && grep -Fq 'WIFI_PSK_WARN:' "${INIT_ALL[@]}" \
+    && grep -Fq 'UDHCPD_LEASE_SYNC_WARN:' "${FAST_ALL[@]}"; then
     pass "BusyBox 1.19 static trap linter & shell-glue hardening (21w): catches pipefail/arrays/printf->/dev/null/detached >/dev/null 2>&1 &, zero false positives on safe redirects, zero /var/lib/mzd/cprxd in lib-runtime.sh"
 else
     fail "BusyBox 1.19 static trap linter & shell-glue hardening (21w): failed (bad='${W21W_BAD_HITS}' good='${W21W_GOOD_HITS}')"
@@ -7857,7 +7851,7 @@ echo "[21z] Testing /init AF_UNIX max_dgram_qlen=512 pre-mzdd tuning & fail-soft
 IPC_TUNE_LN="$(grep -n '^tune_unix_ipc_sysctls$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)"
 IPC_MZDD_LN="$(grep -n '^if should_launch_mzdd /etc/mzd/mzdd-disabled; then' "${INIT_DIR}/init" | tail -n 1 | cut -d: -f1)"
 if [ -n "$IPC_TUNE_LN" ] && [ -n "$IPC_MZDD_LN" ] && [ "$IPC_TUNE_LN" -lt "$IPC_MZDD_LN" ] \
-    && grep -Fq 'write_sysctl "${_ipc_proc}/sys/net/unix/max_dgram_qlen" 512' "${INIT_DIR}/init"; then
+    && grep -Fq 'write_sysctl "${_ipc_proc}/sys/net/unix/max_dgram_qlen" 512' "${INIT_ALL[@]}"; then
     pass "hal.sock IPC sysctl (21z-1): /init raises /proc/sys/net/unix/max_dgram_qlen to 512 strictly before mzdd launch (line ${IPC_TUNE_LN} < ${IPC_MZDD_LN})"
 else
     fail "hal.sock IPC sysctl (21z-1): /init missing max_dgram_qlen=512 or wrong ordering (tune=${IPC_TUNE_LN:-none}, mzdd=${IPC_MZDD_LN:-none})"

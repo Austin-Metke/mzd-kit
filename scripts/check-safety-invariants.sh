@@ -1378,23 +1378,23 @@ else
     else
       SEAM_OUT="" ; SEAM_RC=0
       SEAM_OUT="$(python3 -B - "${ROOT_DIR}" << 'SEAM_PYEOF'
-import os, re, shlex, sys
+import glob, os, pathlib, re, shlex, sys
 
 root = sys.argv[1]
 errs = []
 
 def read_req(rel):
-    p = os.path.join(root, rel)
-    if not os.path.isfile(p):
+    paths = sorted(glob.glob(os.path.join(root, rel))) if "*" in rel else [os.path.join(root, rel)]
+    files = [p for p in paths if os.path.isfile(p)]
+    if not files:
         errs.append(f"missing required seam contract file: {rel}")
         return ""
-    with open(p, "r", encoding="utf-8") as fh:
-        return fh.read()
+    return "\n".join(pathlib.Path(p).read_text(encoding="utf-8") for p in files)
 
 vault_rs = read_req("bsp/daemons/mzd-persist/src/vault.rs")
-init_sh = read_req("bsp/mazda-gen1/init/init")
-lib_fast = read_req("bsp/mazda-gen1/init/lib-boot-fast.sh")
-lib_rt = read_req("bsp/mazda-gen1/init/lib-runtime.sh")
+init_sh = read_req("bsp/mazda-gen1/init/init") + "\n" + read_req("bsp/mazda-gen1/init/lib-init-*.sh")
+lib_fast = read_req("bsp/mazda-gen1/init/lib-boot-fast.sh") + "\n" + read_req("bsp/mazda-gen1/init/lib-identity.sh") + "\n" + read_req("bsp/mazda-gen1/init/lib-boot-*.sh")
+lib_rt = read_req("bsp/mazda-gen1/init/lib-runtime.sh") + "\n" + read_req("bsp/mazda-gen1/init/lib-runtime-*.sh")
 cprxd_sh = read_req("bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh")
 stick_sh = read_req("scripts/verify-consumer-stick.sh")
 proto_rs = read_req("sdk/crates/mzd-protocol/src/lib.rs")
