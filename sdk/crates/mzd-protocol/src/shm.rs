@@ -393,10 +393,8 @@ impl StateShmReader {
         })
     }
 
-    /// Read a consistent 64-byte snapshot with zero syscalls (`< 50 ns` host / `< 200 ns` ARMv7).
-    /// Returns `None` only if the header is invalid or the writer remained contended across 64 spins.
-    #[inline]
-    pub fn try_read(&self) -> Option<StateSnapshot> {
+    #[inline(always)]
+    fn try_read_once(&self) -> SeqlockAttempt {
         const EXPECTED_W0: u32 = u32::from_ne_bytes(MZD_STATE_MAGIC);
         const EXPECTED_W1: u32 = u32::from_ne_bytes([
             MZD_STATE_VERSION as u8,
@@ -406,48 +404,86 @@ impl StateShmReader {
         ]);
 
         let words: &[AtomicU32; 16] = unsafe { &*(self.ptr as *const [AtomicU32; 16]) };
-        for _ in 0..64 {
-            let s1 = words[2].load(Ordering::Acquire);
-            if (s1 & 1) != 0 {
-                std::hint::spin_loop();
-                continue;
+        let s1 = words[2].load(Ordering::Acquire);
+        if (s1 & 1) != 0 {
+            return SeqlockAttempt::Contended;
+        }
+        // Explicit unrolled word loads avoid loop + intermediate `[u8; 64]` stack-copy
+        // overhead under workspace `opt-level = "z"` (critical on 1 GHz ARMv7 Cortex-A9).
+        let w0 = words[0].load(Ordering::Relaxed);
+        let w1 = words[1].load(Ordering::Relaxed);
+        let w3 = words[3].load(Ordering::Relaxed);
+        let w4 = words[4].load(Ordering::Relaxed);
+        let w5 = words[5].load(Ordering::Relaxed);
+        let w6 = words[6].load(Ordering::Relaxed);
+        let w7 = words[7].load(Ordering::Relaxed);
+        let w8 = words[8].load(Ordering::Relaxed);
+        let w9 = words[9].load(Ordering::Relaxed);
+        let w10 = words[10].load(Ordering::Relaxed);
+        let w11 = words[11].load(Ordering::Relaxed);
+        let w12 = words[12].load(Ordering::Relaxed);
+        let w13 = words[13].load(Ordering::Relaxed);
+        let w14 = words[14].load(Ordering::Relaxed);
+        let w15 = words[15].load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        let s2 = words[2].load(Ordering::Relaxed);
+        if s1 != s2 {
+            return SeqlockAttempt::Contended;
+        }
+        if w0 != EXPECTED_W0 || w1 != EXPECTED_W1 {
+            return SeqlockAttempt::InvalidHeader;
+        }
+        SeqlockAttempt::Ready(MzdStateShm::from_words(&[
+            w0, w1, s1, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15,
+        ]))
+    }
+
+    /// Read a consistent 64-byte snapshot with zero syscalls in the uncontended fast path
+    /// (`< 50 ns` host / `< 200 ns` ARMv7).
+    ///
+    /// Spins up to `64` times with [`std::hint::spin_loop()`], then performs up to `16` bounded
+    /// [`std::thread::yield_now()`] retries so a higher-priority reader (e.g. a `nice -5` Guest)
+    /// lets a preempted writer finish its 16-word seqlock publish instead of failing into `None`.
+    /// Returns `None` only if the header is invalid or the writer remained contended throughout.
+    #[inline]
+    pub fn try_read(&self) -> Option<StateSnapshot> {
+        const FAST_SPINS: usize = 64;
+        const YIELD_RETRIES: usize = 16;
+
+        for _ in 0..FAST_SPINS {
+            match self.try_read_once() {
+                SeqlockAttempt::Ready(snap) => return Some(snap),
+                SeqlockAttempt::InvalidHeader => return None,
+                SeqlockAttempt::Contended => std::hint::spin_loop(),
             }
-            // Explicit unrolled word loads avoid loop + intermediate `[u8; 64]` stack-copy
-            // overhead under workspace `opt-level = "z"` (critical on 1 GHz ARMv7 Cortex-A9).
-            let w0 = words[0].load(Ordering::Relaxed);
-            let w1 = words[1].load(Ordering::Relaxed);
-            let w3 = words[3].load(Ordering::Relaxed);
-            let w4 = words[4].load(Ordering::Relaxed);
-            let w5 = words[5].load(Ordering::Relaxed);
-            let w6 = words[6].load(Ordering::Relaxed);
-            let w7 = words[7].load(Ordering::Relaxed);
-            let w8 = words[8].load(Ordering::Relaxed);
-            let w9 = words[9].load(Ordering::Relaxed);
-            let w10 = words[10].load(Ordering::Relaxed);
-            let w11 = words[11].load(Ordering::Relaxed);
-            let w12 = words[12].load(Ordering::Relaxed);
-            let w13 = words[13].load(Ordering::Relaxed);
-            let w14 = words[14].load(Ordering::Relaxed);
-            let w15 = words[15].load(Ordering::Relaxed);
-            fence(Ordering::Acquire);
-            let s2 = words[2].load(Ordering::Relaxed);
-            if s1 == s2 {
-                if w0 != EXPECTED_W0 || w1 != EXPECTED_W1 {
-                    return None;
-                }
-                return Some(MzdStateShm::from_words(&[
-                    w0, w1, s1, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15,
-                ]));
+        }
+        for _ in 0..YIELD_RETRIES {
+            std::thread::yield_now();
+            match self.try_read_once() {
+                SeqlockAttempt::Ready(snap) => return Some(snap),
+                SeqlockAttempt::InvalidHeader => return None,
+                SeqlockAttempt::Contended => {}
             }
         }
         None
     }
 
-    /// Read a consistent snapshot, falling back to `MzdStateShm::default()` if uninitialized.
+    /// Read a consistent snapshot, falling back to `MzdStateShm::default()` if uninitialized
+    /// or contended across all retries.
+    ///
+    /// Prefer [`Self::try_read`] in render/control loops and preserve the last-known-good
+    /// [`StateSnapshot`] on `None`: falling back to all-zeros `MzdStateShm::default()` transiently
+    /// clears `REVERSE_ACTIVE`, `ACC_ON`, and `HAL_READY`.
     #[inline]
     pub fn read(&self) -> StateSnapshot {
         self.try_read().unwrap_or_default()
     }
+}
+
+enum SeqlockAttempt {
+    Ready(StateSnapshot),
+    InvalidHeader,
+    Contended,
 }
 
 impl Drop for StateShmReader {
@@ -564,16 +600,22 @@ impl Drop for StateShmWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::thread;
 
+    fn tmp_shm_dir(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mzd-shm-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.shm");
+        (dir, path)
+    }
+
     #[test]
     fn seqlock_roundtrip_and_concurrent_tear_free_reads() {
-        let dir = std::env::temp_dir().join(format!("mzd-shm-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("state.shm");
-
+        let (dir, path) = tmp_shm_dir("rt");
         let init = StateSnapshot {
             flags: MzdFlags::ACC_ON | MzdFlags::HAL_READY | MzdFlags::BOSE_AMP,
             mono_ms: 1234,
@@ -584,7 +626,6 @@ mod tests {
             scrim_alpha: 16,
             volume: 24,
             max_volume: 63,
-            active_stream: 0,
             gear: 4,
             ignition: 2,
             camera_sig_state: 2,
@@ -594,73 +635,87 @@ mod tests {
         let mut writer = StateShmWriter::create(&path, &init).unwrap();
         let reader = StateShmReader::open(&path).unwrap();
 
-        let snap = reader.try_read().expect("valid initial snapshot");
-        assert_eq!(snap.magic, *b"MZDS");
-        assert_eq!(snap.version, 1);
-        assert_eq!(snap.size_bytes, 64);
-        assert_eq!(snap.mono_ms, 1234);
-        assert_eq!(snap.battery_mv_opt(), Some(13_920));
-        assert!((snap.speed_kph() - 54.0).abs() < 0.01);
-        assert!((snap.steering_deg() - (-12.5)).abs() < 0.01);
-        assert_eq!(snap.backlight_pct, 70);
-        assert_eq!(snap.scrim_alpha, 16);
-        assert_eq!(snap.volume, 24);
-        assert_eq!(snap.max_volume, 63);
-        assert!(snap.is_acc_on());
-        assert!(snap.is_hal_ready());
-        assert!(!snap.is_reverse());
+        let s = reader.try_read().expect("valid initial snapshot");
+        assert_eq!(s.magic, *b"MZDS");
+        assert_eq!((s.version, s.size_bytes, s.mono_ms), (1, 64, 1234));
+        assert_eq!(s.battery_mv_opt(), Some(13_920));
+        assert_eq!((s.backlight_pct, s.scrim_alpha, s.volume), (70, 16, 24));
+        assert_eq!(s.max_volume, 63);
+        assert!((s.speed_kph() - 54.0).abs() < 0.01);
+        assert!((s.steering_deg() - (-12.5)).abs() < 0.01);
+        assert!(s.is_acc_on() && s.is_hal_ready() && !s.is_reverse());
 
-        // Concurrent writer/reader stress test: publish an invariant-satisfying seed (0, 0, 0)
-        // BEFORE spawning the reader so the reader never observes the non-stress `init` snapshot
-        // (`mono_ms = 1234`, `speed_kph_x10 = 540`) if scheduled ahead of `i = 1`.
+        // Seed invariant-satisfying (0, 0, 0) before spawning reader thread.
         writer.publish(&StateSnapshot {
             flags: MzdFlags::ACC_ON,
-            mono_ms: 0,
-            speed_kph_x10: 0,
-            volume: 0,
             max_volume: 63,
             ..Default::default()
         });
         let started = Arc::new(AtomicBool::new(false));
-        let started_r = Arc::clone(&started);
         let done = Arc::new(AtomicBool::new(false));
-        let done_r = Arc::clone(&done);
+        let (started_r, done_r) = (Arc::clone(&started), Arc::clone(&done));
         let reader_thread = thread::spawn(move || {
             started_r.store(true, Ordering::Release);
-            let mut reads = 0u64;
-            while !done_r.load(Ordering::Relaxed) || reads == 0 {
-                if let Some(s) = reader.try_read() {
-                    // Writer sets speed_kph_x10 == (mono_ms % 1000) and volume == (mono_ms % 64)
-                    assert_eq!(u64::from(s.speed_kph_x10), s.mono_ms % 1000);
-                    assert_eq!(u64::from(s.volume), s.mono_ms % 64);
-                    reads += 1;
+            let (mut ok, mut misses) = (0u64, 0u64);
+            while !done_r.load(Ordering::Relaxed) || ok == 0 {
+                match reader.try_read() {
+                    Some(snap) => {
+                        assert_eq!(u64::from(snap.speed_kph_x10), snap.mono_ms % 1000);
+                        assert_eq!(u64::from(snap.volume), snap.mono_ms % 64);
+                        ok += 1;
+                    }
+                    None => misses += 1,
                 }
             }
-            reads
+            (ok, misses)
         });
         while !started.load(Ordering::Acquire) {
             thread::yield_now();
         }
-
         for i in 1u64..=10_000 {
-            let st = StateSnapshot {
-                flags: MzdFlags::ACC_ON
-                    | if i % 2 == 0 {
-                        MzdFlags::REVERSE_ACTIVE
-                    } else {
-                        0
-                    },
+            let rev = if i % 2 == 0 {
+                MzdFlags::REVERSE_ACTIVE
+            } else {
+                0
+            };
+            writer.publish(&StateSnapshot {
+                flags: MzdFlags::ACC_ON | rev,
                 mono_ms: i,
                 speed_kph_x10: (i % 1000) as u16,
                 volume: (i % 64) as u8,
                 max_volume: 63,
                 ..Default::default()
-            };
-            writer.publish(&st);
+            });
         }
         done.store(true, Ordering::Relaxed);
-        let total_reads = reader_thread.join().unwrap();
-        assert!(total_reads > 0);
+        let (total_reads, misses) = reader_thread.join().unwrap();
+        assert!(total_reads > 0 && misses * 20 <= total_reads);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_read_bounds_stuck_odd_seq_and_recovers_after_writer_yield() {
+        let (dir, path) = tmp_shm_dir("yield");
+        let seed = StateSnapshot {
+            flags: MzdFlags::ACC_ON | MzdFlags::REVERSE_ACTIVE,
+            mono_ms: 1,
+            speed_kph_x10: 1,
+            ..Default::default()
+        };
+        let mut writer = StateShmWriter::create(&path, &seed).unwrap();
+        let reader = StateShmReader::open(&path).unwrap();
+
+        // Permanently stuck odd seq (crashed writer) terminates cleanly with None, then recovers.
+        let words: &[AtomicU32; 16] = unsafe { &*(writer.ptr as *const [AtomicU32; 16]) };
+        words[2].store(words[2].load(Ordering::Acquire) | 1, Ordering::Release);
+        assert!(reader.try_read().is_none());
+        writer.publish(&StateSnapshot {
+            mono_ms: 42,
+            ..seed
+        });
+        let snap = reader.try_read().expect("recovered after writer release");
+        assert_eq!(snap.mono_ms, 42);
+        assert!(snap.is_reverse());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -668,11 +723,7 @@ mod tests {
     fn writer_restart_is_sigbus_free_preserves_monotonic_seq_sets_0640_and_rejects_symlink() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let dir = std::env::temp_dir().join(format!("mzd-shm-restart-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("state.shm");
-
+        let (dir, path) = tmp_shm_dir("restart");
         let init1 = StateSnapshot {
             flags: MzdFlags::ACC_ON | MzdFlags::HAL_READY,
             mono_ms: 100,
@@ -682,13 +733,10 @@ mod tests {
         };
         let writer1 = StateShmWriter::create(&path, &init1).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o640, "state.shm must have explicit 0640 permissions");
-
-        // Keep live reader mapped across writer drop + recreate (simulated mzdd restart).
+        assert_eq!(mode, 0o640);
         let reader = StateShmReader::open(&path).unwrap();
         let snap1 = reader.try_read().expect("initial read");
-        assert_eq!(snap1.mono_ms, 100);
-        assert_eq!(snap1.volume, 15);
+        assert_eq!((snap1.mono_ms, snap1.volume), (100, 15));
         drop(writer1);
 
         let init2 = StateSnapshot {
@@ -700,28 +748,13 @@ mod tests {
         };
         let _writer2 = StateShmWriter::create(&path, &init2).unwrap();
         let snap2 = reader.try_read().expect("live read after writer restart");
-        assert_eq!(snap2.mono_ms, 250);
-        assert_eq!(snap2.volume, 42);
-        assert!(snap2.is_reverse());
-        assert!(
-            snap2.seq > snap1.seq,
-            "seq must advance past pre-restart value ({} > {})",
-            snap2.seq,
-            snap1.seq
-        );
+        assert_eq!((snap2.mono_ms, snap2.volume), (250, 42));
+        assert!(snap2.is_reverse() && snap2.seq > snap1.seq);
 
-        // Symlink rejection (O_NOFOLLOW) on both open and create.
         let link_path = dir.join("state-link.shm");
         symlink(&path, &link_path).unwrap();
-        assert!(
-            StateShmReader::open(&link_path).is_err(),
-            "StateShmReader::open must reject symlinks"
-        );
-        assert!(
-            StateShmWriter::create(&link_path, &init2).is_err(),
-            "StateShmWriter::create must reject symlinks"
-        );
-
+        assert!(StateShmReader::open(&link_path).is_err());
+        assert!(StateShmWriter::create(&link_path, &init2).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -749,7 +782,6 @@ mod tests {
         };
         snap._reserved[0] = 0x5A;
         snap._reserved[22] = 0xA5;
-
         let words = snap.to_words();
         assert_eq!(words[0].to_ne_bytes(), *b"MZDS");
         assert_eq!(words[1].to_ne_bytes(), [1, 0, 64, 0]);

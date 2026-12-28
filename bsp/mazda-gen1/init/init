@@ -123,11 +123,13 @@ write_sysctl() {
 }
 
 # Raise AF_UNIX SEQPACKET/DGRAM queue depth from Linux's default 10 (11 packets max) to 512
-# before launching `mzdd` so cold-boot & reconnect `hal.sock` bursts never hit -EAGAIN.
+# before launching `mzdd` so cold-boot & reconnect `hal.sock` bursts never hit -EAGAIN, and
+# disable TCP slow-start-after-idle so idle CarPlay HID TCP links keep cwnd across swipes.
 # shellcheck disable=SC2120
 tune_unix_ipc_sysctls() {
     _ipc_proc="${1:-/proc}"
     write_sysctl "${_ipc_proc}/sys/net/unix/max_dgram_qlen" 512
+    write_sysctl "${_ipc_proc}/sys/net/ipv4/tcp_slow_start_after_idle" 0
 }
 
 # Zero-fork console + `/tmp/init.log` diagnostic logger (preserves UART2 HIL output while
