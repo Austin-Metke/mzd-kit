@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 /// Scenario 11: Additive `EvtPowertrain` (`0x0016`) incremental merge across all 5 Tier-1 sources,
 /// `steering_deg_x10` propagation to `state.shm` + `EvtVehicle`, and initial-connect replay.
-pub fn scenario_powertrain_telemetry_merge_replay_and_steering_angle<B: ConformanceBackend>(
-    b: &mut B,
+pub fn scenario_powertrain_telemetry_merge_replay_and_steering_angle(
+    b: &mut dyn ConformanceBackend,
 ) {
     let ctx = b.name();
     let shm = StateShmReader::open(&endpoint_path(b.run_dir(), STATE_SHM_FILE)).unwrap();
@@ -128,8 +128,8 @@ fn is_tier1_extended_event(ev: &HalEvent) -> bool {
     )
 }
 
-fn verify_live_keyless_body_safety_clock<B: ConformanceBackend>(
-    b: &mut B,
+fn verify_live_keyless_body_safety_clock(
+    b: &mut dyn ConformanceBackend,
     opt_in: &mut HalClient,
     ctx: &str,
 ) {
@@ -240,8 +240,8 @@ fn verify_late_keyless_body_safety_replay(run_dir: &Path, ctx: &str) {
 /// `EvtBodyLightingWipers` `0x001A`, `EvtSafetyAndAdas` `0x001B`) strictly gated on
 /// `GUEST_CAP_EXTENDED_TELEMETRY`: legacy clients never receive them; opted-in clients receive
 /// live updates AND latched connect snapshots on `CmdGuestReady`.
-pub fn scenario_extended_keyless_body_safety_gating_and_latched_replay<B: ConformanceBackend>(
-    b: &mut B,
+pub fn scenario_extended_keyless_body_safety_gating_and_latched_replay(
+    b: &mut dyn ConformanceBackend,
 ) {
     let ctx = b.name();
     let label = "0x0019..=0x001B or 0x0025";
@@ -262,8 +262,8 @@ fn is_tier2_extended_event(ev: &HalEvent) -> bool {
     )
 }
 
-fn verify_live_caps_parking_dynamics<B: ConformanceBackend>(
-    b: &mut B,
+fn verify_live_caps_parking_dynamics(
+    b: &mut dyn ConformanceBackend,
     opt_in: &mut HalClient,
     ctx: &str,
 ) {
@@ -363,8 +363,8 @@ fn verify_late_caps_parking_dynamics_replay(run_dir: &Path, ctx: &str) {
 /// `GUEST_CAP_EXTENDED_TELEMETRY`: legacy clients never receive them; opted-in clients receive
 /// live calibrated parity (zone reordering, factory IMU/brake scaling, as-built blocks) AND
 /// latched pre-`Ack::Ok` replay on `CmdGuestReady`.
-pub fn scenario_extended_capabilities_parking_dynamics_gating_and_replay<B: ConformanceBackend>(
-    b: &mut B,
+pub fn scenario_extended_capabilities_parking_dynamics_gating_and_replay(
+    b: &mut dyn ConformanceBackend,
 ) {
     let ctx = b.name();
     let label = "0x0018 / 0x001C / 0x001D";
@@ -380,8 +380,8 @@ fn is_hud_or_warning_event(ev: &HalEvent) -> bool {
     matches!(ev, HalEvent::HudStatus(_) | HalEvent::VehicleWarnings(_))
 }
 
-fn verify_live_hud_and_warnings<B: ConformanceBackend>(
-    b: &mut B,
+fn verify_live_hud_and_warnings(
+    b: &mut dyn ConformanceBackend,
     opt_in: &mut HalClient,
     expected_bits: u64,
     ctx: &str,
@@ -492,10 +492,8 @@ fn verify_late_hud_and_warnings_replay(run_dir: &Path, expected_bits: u64, ctx: 
 /// strictly gated on `GUEST_CAP_EXTENDED_TELEMETRY`: legacy clients never receive them; opted-in
 /// clients receive live HUD type/TSR/owner transitions + 5-source warning aggregation (with cold
 /// blue coolant distinct from overheat) AND latched pre-`Ack::Ok` replay on `CmdGuestReady`.
-pub fn scenario_extended_hud_status_and_vehicle_warnings_gating_and_replay<
-    B: ConformanceBackend,
->(
-    b: &mut B,
+pub fn scenario_extended_hud_status_and_vehicle_warnings_gating_and_replay(
+    b: &mut dyn ConformanceBackend,
 ) {
     let ctx = b.name();
     let label = "0x0020 / 0x0022";
@@ -511,7 +509,7 @@ pub fn scenario_extended_hud_status_and_vehicle_warnings_gating_and_replay<
 
 /// Scenario 13: Additive `EvtGnssFix` (`0x0017`) + verified `TLV_NMEA_SENTENCE` (`0x0019`)
 /// delivery and late-connecting client snapshot replay across both `mzdd` and `mzd-vm`.
-pub fn scenario_gnss_fix_event_nmea_tlvs_and_connect_replay<B: ConformanceBackend>(b: &mut B) {
+pub fn scenario_gnss_fix_event_nmea_tlvs_and_connect_replay(b: &mut dyn ConformanceBackend) {
     let ctx = b.name();
     let (mut hal, _, init) = connect_hal(b.run_dir());
 

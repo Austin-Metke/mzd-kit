@@ -35,7 +35,16 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_SRC="${BASH_SOURCE[0]}"
+while [ -L "${SCRIPT_SRC}" ]; do
+  SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SRC}")" && pwd)"
+  SCRIPT_LINK="$(readlink "${SCRIPT_SRC}")"
+  case "${SCRIPT_LINK}" in
+    /*) SCRIPT_SRC="${SCRIPT_LINK}" ;;
+    *) SCRIPT_SRC="${SCRIPT_DIR}/${SCRIPT_LINK}" ;;
+  esac
+done
+SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SRC}")" && pwd)"
 VERIFY_LIB_DIR="${SCRIPT_DIR}/lib"
 
 # Canonical vs retired CarPlay persistent vault paths enforced on /etc/mzd/services.d/cprxd.sh
@@ -153,13 +162,14 @@ echo "=== mzd-kit Consumer USB Stick Verifier (read-only) ==="
 echo "Target: ${USB_DIR}"
 
 PY_RC=0
-PYTHONPATH="${VERIFY_LIB_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
-  python3 -B -m verify_stick.runner \
-    "${USB_DIR}" \
-    "${ALLOW_BENCH}" \
-    "${ALLOW_MISSING_ZSTD}" \
-    "${CANONICAL_CARPLAY_VAULT}" \
-    "${RETIRED_CARPLAY_VAULT}" || PY_RC=$?
+python3 -I -B -c \
+  "import sys; sys.path.insert(0, sys.argv.pop(1)); from verify_stick.runner import main; main()" \
+  "${VERIFY_LIB_DIR}" \
+  "${USB_DIR}" \
+  "${ALLOW_BENCH}" \
+  "${ALLOW_MISSING_ZSTD}" \
+  "${CANONICAL_CARPLAY_VAULT}" \
+  "${RETIRED_CARPLAY_VAULT}" || PY_RC=$?
 
 EXT_FAIL=0
 if [ -d "${USB_DIR}" ] && [ ! -L "${USB_DIR}" ]; then

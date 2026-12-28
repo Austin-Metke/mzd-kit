@@ -9,7 +9,16 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_SRC="${BASH_SOURCE[0]}"
+while [ -L "${SCRIPT_SRC}" ]; do
+  SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SRC}")" && pwd)"
+  SCRIPT_LINK="$(readlink "${SCRIPT_SRC}")"
+  case "${SCRIPT_LINK}" in
+    /*) SCRIPT_SRC="${SCRIPT_LINK}" ;;
+    *) SCRIPT_SRC="${SCRIPT_DIR}/${SCRIPT_LINK}" ;;
+  esac
+done
+SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SRC}")" && pwd)"
 VERIFIER="${SCRIPT_DIR}/verify-consumer-stick.sh"
 VERIFY_LIB_DIR="${SCRIPT_DIR}/lib"
 
@@ -65,16 +74,20 @@ expect_fail() {
   fi
 }
 
+run_fixtures() {
+  python3 -I -B -c \
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); from verify_stick.fixtures.__main__ import main; main()" \
+    "${VERIFY_LIB_DIR}" "$@"
+}
+
 snapshot_tree() {
-  PYTHONPATH="${VERIFY_LIB_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
-    python3 -B -m verify_stick.fixtures snapshot "$1"
+  run_fixtures snapshot "$1"
 }
 
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 echo "=== Generating deterministic synthetic consumer USB test fixtures ==="
 
-PYTHONPATH="${VERIFY_LIB_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
-  python3 -B -m verify_stick.fixtures generate "${TMP_ROOT}" "${REPO_DIR}"
+run_fixtures generate "${TMP_ROOT}" "${REPO_DIR}"
 
 echo "=== Running consumer stick verifier test cases ==="
 
@@ -330,6 +343,43 @@ expect_fail "34b. Tampered boot/install-tips.txt FAILS CLOSED via SHA256SUMS" \
 ln -s "${TMP_ROOT}/valid-consumer" "${TMP_ROOT}/symlink-root"
 expect_fail "26. Symlinked <USB_DIR> FAILS CLOSED" \
   "<USB_DIR> must not be a symlink" "${TMP_ROOT}/symlink-root"
+
+# 35a. Untrusted CWD & caller PYTHONPATH must NEVER hijack verify_stick or stdlib (python3 -I -B)
+HIJACK_DIR="${TMP_ROOT}/untrusted-cwd-hijack"
+mkdir -p "${HIJACK_DIR}/verify_stick"
+cat > "${HIJACK_DIR}/verify_stick/__init__.py" << 'EOF'
+print("HIJACKED_INIT")
+EOF
+cat > "${HIJACK_DIR}/verify_stick/runner.py" << 'EOF'
+def main():
+    print("HIJACKED_RUNNER")
+EOF
+cat > "${HIJACK_DIR}/hashlib.py" << 'EOF'
+raise RuntimeError("HIJACKED_HASHLIB")
+EOF
+OUT_HIJACK=""
+RC_HIJACK=0
+OUT_HIJACK="$(cd "${HIJACK_DIR}" && PYTHONPATH="${HIJACK_DIR}" "${VERIFIER}" "${HIJACK_DIR}" 2>&1)" || RC_HIJACK=$?
+if [ "${RC_HIJACK}" -ne 0 ] \
+   && printf '%s\n' "${OUT_HIJACK}" | grep -Fq -- "cmu-boot.toml: missing path: cmu-boot.toml" \
+   && ! printf '%s\n' "${OUT_HIJACK}" | grep -Fq -- "HIJACKED_"; then
+  pass "35a. Untrusted CWD + hostile PYTHONPATH cannot hijack verify_stick or hashlib (fails closed)"
+else
+  fail "35a. Untrusted CWD hijack test did not fail closed cleanly (rc=${RC_HIJACK})"
+  printf '%s\n' "${OUT_HIJACK}" >&2
+fi
+
+# 35b. Symlinked verifier invocation (chained + relative symlinks from external CWD) resolves lib dir
+mkdir -p "${TMP_ROOT}/symbin/sub"
+ln -s "${VERIFIER}" "${TMP_ROOT}/symbin/verify-link-abs"
+ln -s "../verify-link-abs" "${TMP_ROOT}/symbin/sub/verify-link-rel"
+OUT_SYMLINK=""
+if OUT_SYMLINK="$(cd /tmp && "${TMP_ROOT}/symbin/sub/verify-link-rel" "${TMP_ROOT}/valid-consumer" 2>&1)"; then
+  pass "35b. Chained relative+absolute symlinked verify-consumer-stick.sh passes from /tmp"
+else
+  fail "35b. Symlinked verify-consumer-stick.sh failed"
+  printf '%s\n' "${OUT_SYMLINK}" >&2
+fi
 
 echo ""
 echo "=== Summary: ${PASS_CNT} passed, ${FAIL_CNT} failed ==="

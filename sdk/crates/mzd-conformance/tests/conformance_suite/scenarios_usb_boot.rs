@@ -425,7 +425,7 @@ pub fn scenario_usb_bundle_opt_out_guest_cap_boot_ui_zero_interference_and_updat
 
 /// Scenario 12: Additive `CmdEnterBootMenu` (`0x0169`) fails closed when moving or in Reverse and
 /// succeeds cleanly when parked with ACC ON.
-pub fn scenario_enter_boot_menu_interlock_and_parked_handover<B: ConformanceBackend>(b: &mut B) {
+pub fn scenario_enter_boot_menu_interlock_and_parked_handover(b: &mut dyn ConformanceBackend) {
     let ctx = b.name();
     let (mut hal, _, _) = connect_hal(b.run_dir());
 
