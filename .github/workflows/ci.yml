@@ -68,6 +68,10 @@ jobs:
             scripts/build-armhf-bins.sh \
             scripts/patch-base-overlay.sh \
             scripts/check-structure.sh
+          shellcheck -S warning -x -P . -s bash scripts/check-safety-invariants.sh
+          for f in scripts/lib/safety_gates/*.sh; do
+            shellcheck -S warning -e SC2034,SC2154 -x -P . -s bash "$f"
+          done
           for f in \
             bsp/mazda-gen1/init/init \
             bsp/mazda-gen1/init/drive-diag.sh \
