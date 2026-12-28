@@ -246,6 +246,20 @@ pub struct EngineStepOutput {
     pub power_logs: Vec<String>,
 }
 
+impl EngineStepOutput {
+    /// True when this step produced IPC, SHM, or persistence outputs that must be dispatched by
+    /// `MzdRuntimeServer::dispatch_outputs_at()`.
+    pub fn has_ipc_outputs(&self) -> bool {
+        self.broadcast_hello
+            || !self.hal_events.is_empty()
+            || !self.input_events.is_empty()
+            || self.drm_failover_changed.is_some()
+            || self.drm_failover_mode.is_some()
+            || self.healthy_file_state.is_some()
+            || self.persistence.any()
+    }
+}
+
 /// Static hardware equipment overrides declared at engine startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineHardwareCaps {

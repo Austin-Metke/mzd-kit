@@ -2,7 +2,7 @@
 //! Single-destructure exhaustive simulator-only `HalCommand::SimInject` router (zero wildcards).
 
 use super::state::MzdCoreEngine;
-use super::types::{err_ack, EngineStepOutput};
+use super::types::{err_ack, BootPromptOutcome, EngineStepOutput};
 use mzd_protocol::{
     AckStatus, HalAck, HalEvent, IgnitionState, MzdInputEvent, RadioBand, ReverseSource, SimInject,
     TimeObservation, VehicleGear, VehicleSettingKey, VehicleSettingValue, EEM_VALID_UNITS,
@@ -153,6 +153,14 @@ impl MzdCoreEngine {
         }
         ev.flags |= INPUT_FLAG_SIM;
         self.process_input(ev, now_ms, out);
+        // In virtual-CMU (`mzd-vm`) mode there is no external `/bin/mzd-boot usb-prompt` process,
+        // so dismiss the simulated BootPrompt synchronously on Back (`b'b'`) before `publish_shm`
+        // and `Ack(Ok)` for strict linearizability.
+        if self.cfg.virtual_cmu_profile && out.boot_prompt_keys.contains(&b'b') {
+            out.boot_prompt_keys.clear();
+            let dismiss_step = self.on_boot_prompt_finished(BootPromptOutcome::Dismissed, now_ms);
+            crate::server::merge_step(out, dismiss_step);
+        }
     }
 
     fn sim_inject_tuner(&mut self, snap: SimTunerSnapshot, out: &mut EngineStepOutput) {

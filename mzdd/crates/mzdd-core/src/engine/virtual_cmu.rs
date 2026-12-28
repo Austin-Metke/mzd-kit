@@ -240,7 +240,10 @@ impl EngineConfig {
                 can_reboot_stock: true,
                 live_usb: false,
                 two_stage_installed: Some(true),
-                boot_menu_already_ran: false,
+                // `mzd-vm` does not host `/bin/mzd-boot menu`, so leave the 0..4 s early-boot
+                // Back-hold boot-menu escape disarmed (otherwise holding Back early would evict
+                // the Guest and latch permanent `DRM_FAILOVER = 1`).
+                boot_menu_already_ran: true,
             },
             bus_tx_wire_fmt: None,
         }

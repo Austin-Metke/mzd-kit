@@ -324,6 +324,10 @@ impl MzdRuntimeServer {
         } else {
             self.submit_hw_prefs_async(out);
         }
+        // Publish updated `state.shm` strictly BEFORE broadcasting events so any peer woken by
+        // `EvtDisplay` / `EvtReverse` / `EvtPower` immediately observes the linearizable snapshot.
+        // (`broadcast_frame` -> `evict_clients` re-publishes if a peer disconnects during send.)
+        self.publish_shm_at(now_ms);
         for ev in out.input_events.drain(..) {
             self.broadcast_input(&ev);
         }
@@ -334,7 +338,6 @@ impl MzdRuntimeServer {
         for ev in out.hal_events.drain(..) {
             self.broadcast_event(&ev);
         }
-        self.publish_shm_at(now_ms);
     }
 
     /// Wait via persistent `epoll` + `eventfd` on Linux (1 syscall, zero allocs) or stack `poll(2)`,
@@ -425,6 +428,9 @@ impl MzdRuntimeServer {
         mut on_pre_ack: impl FnMut(&MzdCoreEngine, u64),
     ) -> EngineStepOutput {
         let mut agg = EngineStepOutput::default();
+        let clients_before = self.clients.len();
+        let next_cid_before = self.next_client_id;
+        let input_before = self.input_server.client_count();
 
         // 0. Drain any backpressured outbound frames on POLLOUT / EPOLLOUT wakeup first, reaping
         //    broken peers before accepting newcomers at `max_clients`.
@@ -448,8 +454,16 @@ impl MzdRuntimeServer {
             );
         }
 
-        // Dispatch & consume hal_events / input_events / healthy / prefs / sync_guest_storage ONCE!
-        self.dispatch_outputs_at(&mut agg, now_ms);
+        // Dispatch & consume hal_events / input_events / healthy / prefs / sync_guest_storage ONCE
+        // whenever socket activity produced outputs or changed connected peer counts (avoiding
+        // idle `state.shm` sequence churn on empty timeout wakeups).
+        if agg.has_ipc_outputs()
+            || self.clients.len() != clients_before
+            || self.next_client_id != next_cid_before
+            || self.input_server.client_count() != input_before
+        {
+            self.dispatch_outputs_at(&mut agg, now_ms);
+        }
         agg
     }
 }

@@ -13,8 +13,8 @@ use crate::render::cached_camera_shm_rgb565;
 use mzd_protocol::{
     CAM_SHM_FILE, CAM_SHM_SIGNAL_LOCKED, CAM_SHM_SIGNAL_UNKNOWN, CameraSignalState, endpoint_path,
 };
-use mzdd_core::engine::{BootPromptOutcome, MzdCoreEngine};
-use mzdd_core::server::{MAX_SIM_HAL_CLIENTS, MzdRuntimeServer, WakeupHandle, merge_step};
+use mzdd_core::engine::MzdCoreEngine;
+use mzdd_core::server::{MAX_SIM_HAL_CLIENTS, MzdRuntimeServer, WakeupHandle};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -31,15 +31,21 @@ const CAM_SHM_FRAME_INTERVAL_MS: u64 = 33;
 pub const CAM_SHM_POST_REVERSE_COAST_MS: u64 = 500;
 
 /// Startup configuration for [`SimServerHandle::start_with_options`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimServerOptions {
     /// Initial amplifier trim advertised in `HalHello` / `EvtAudio` (`true` = Bose, `false` = Standard).
     pub bose_amp: bool,
+    /// Optional persistent Guest data directory advertised in `HalHello` and flushed on
+    /// `CmdSyncGuestStorage` (defaults to `<run_dir>/guest` when `None`).
+    pub guest_dir: Option<PathBuf>,
 }
 
 impl Default for SimServerOptions {
     fn default() -> Self {
-        Self { bose_amp: true }
+        Self {
+            bose_amp: true,
+            guest_dir: None,
+        }
     }
 }
 
@@ -77,7 +83,7 @@ impl SimServerHandle {
         fs::create_dir_all(run_dir)?;
         let _ = fs::set_permissions(run_dir, fs::Permissions::from_mode(0o750));
 
-        let guest_dir = run_dir.join("guest");
+        let guest_dir = opts.guest_dir.unwrap_or_else(|| run_dir.join("guest"));
         let engine = MzdCoreEngine::new_virtual_cmu(&guest_dir, opts.bose_amp);
         let mut server = MzdRuntimeServer::bind_with_options(
             run_dir,
@@ -217,33 +223,21 @@ fn run_sim_loop(
         let timeout_ms = server.engine.next_poll_timeout_ms(now_before).min(5);
         server.wait_readable(timeout_ms);
 
-        let mut agg = server.poll_sockets_with_hooks(
+        let mut poll_agg = server.poll_sockets_with_hooks(
             || {},
             |engine, now_cmd| cam_driver.sync(engine, &mut cam_shm, now_cmd),
         );
-
-        let tick_now = server.monotonic_ms();
-        if agg.boot_prompt_keys.contains(&b'b') {
-            merge_step(
-                &mut agg,
-                server
-                    .engine
-                    .on_boot_prompt_finished(BootPromptOutcome::Dismissed, tick_now),
-            );
-        }
-        merge_step(&mut agg, server.engine.tick(tick_now));
-        if let Some(pid) = agg.evict_guest_pid.take() {
+        if let Some(pid) = poll_agg.evict_guest_pid.take() {
             server.drop_clients_by_pid(pid);
         }
-        if agg.broadcast_hello
-            || !agg.hal_events.is_empty()
-            || !agg.input_events.is_empty()
-            || agg.drm_failover_changed.is_some()
-            || agg.drm_failover_mode.is_some()
-            || agg.healthy_file_state.is_some()
-            || agg.persistence.any()
-        {
-            server.dispatch_outputs_at(&mut agg, tick_now);
+
+        let tick_now = server.monotonic_ms();
+        let mut tick_agg = server.engine.tick(tick_now);
+        if let Some(pid) = tick_agg.evict_guest_pid.take() {
+            server.drop_clients_by_pid(pid);
+        }
+        if tick_agg.has_ipc_outputs() {
+            server.dispatch_outputs_at(&mut tick_agg, tick_now);
         }
         cam_driver.sync(&server.engine, &mut cam_shm, tick_now);
     }

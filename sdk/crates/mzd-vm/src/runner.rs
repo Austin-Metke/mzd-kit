@@ -64,6 +64,7 @@ pub fn run_vm(cfg: &VmConfig) -> Result<i32, String> {
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
         SimServerOptions {
             bose_amp: cfg.amp_profile.is_bose(),
+            guest_dir: Some(cfg.data_dir.clone()),
         },
     )
     .map_err(|e| format!("failed to start virtual CMU server: {e}"))?;

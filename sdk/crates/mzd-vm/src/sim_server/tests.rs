@@ -8,7 +8,7 @@ use crate::cam_shm::CameraShmPublisher;
 use crate::inject::{SimAction, parse_command};
 use mzd_protocol::{
     AckStatus, AudioEqParam, BluetoothDevice, CAM_SHM_FILE, CAM_SHM_SIGNAL_LOCKED,
-    CAM_SHM_SIGNAL_UNKNOWN, CAM_SHM_SIGNAL_WARMING, CameraSignalState, CapabilitySupport,
+    CAM_SHM_SIGNAL_UNKNOWN, CAM_SHM_SIGNAL_WARMING, CameraSignalState, CapabilitySupport, CarKey,
     DCDC_FLAG_CTL_START, DCDC_FLAG_DIR_CNNCT_RLY, DYNAMICS_VALID_YAW, EEM_VALID_DCDC,
     EEM_VALID_EQUIP_FLAGS, EEM_VALID_FUEL_EQUIP, EEM_VALID_REGEN_EQUIP, EnergyEconomyEvent,
     GUEST_CAP_EXTENDED_TELEMETRY, HAL_SOCK_FILE, HUD_OWNER_NONE, HUD_TYPE_COLOR_COMBINER,
@@ -16,17 +16,19 @@ use mzd_protocol::{
     HUD_VALID_TYPE, HalAck, HalClient, HalCommand, HalEvent, HalFrame, HudGuidanceSource,
     HudStatusEvent, IgnitionState, MAINT_ACTION_POLL_ENGINE_CONF,
     MAINT_ACTION_RESET_OIL_DETERIORATION, MAINT_VALID_OIL_DTR_PCT, MaintenanceAction,
-    MaintenanceEvent, MzdFlags, ParkingSensorsEvent, ReverseSource, SimInject, VEH_CAP_BLK_C104,
-    VEHICLE_CLOCK_FLAG_HAS_GRT, VEHICLE_CLOCK_FLAG_HAS_IG_TIMER, VEHICLE_CLOCK_FLAG_HAS_POWER_MODE,
-    VEHICLE_CLOCK_GRT_SNA, VEHICLE_CLOCK_IG_TIMER_SNA, VEHICLE_CLOCK_POWER_MODE_SNA,
-    VehicleCapabilitiesEvent, VehicleClockEvent, VehicleDynamicsEvent, VehicleGear,
-    VehicleSettingKey, VehicleSettingValue, VideoStandard, WARN_MIL, endpoint_path,
+    MaintenanceEvent, MzdFlags, MzdInputEvent, ParkingSensorsEvent, ReverseSource, STATE_SHM_FILE,
+    SimInject, StateShmReader, VEH_CAP_BLK_C104, VEHICLE_CLOCK_FLAG_HAS_GRT,
+    VEHICLE_CLOCK_FLAG_HAS_IG_TIMER, VEHICLE_CLOCK_FLAG_HAS_POWER_MODE, VEHICLE_CLOCK_GRT_SNA,
+    VEHICLE_CLOCK_IG_TIMER_SNA, VEHICLE_CLOCK_POWER_MODE_SNA, VehicleCapabilitiesEvent,
+    VehicleClockEvent, VehicleDynamicsEvent, VehicleGear, VehicleSettingKey, VehicleSettingValue,
+    VideoStandard, WARN_MIL, endpoint_path,
 };
 use mzdd_core::engine::MzdCoreEngine;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -781,7 +783,10 @@ fn sim_server_options_bose_off_and_dynamic_bose_rebroadcasts_hello() {
     let _srv = SimServerHandle::start_with_options(
         &dir,
         Arc::new(AtomicU64::new(0)),
-        SimServerOptions { bose_amp: false },
+        SimServerOptions {
+            bose_amp: false,
+            ..SimServerOptions::default()
+        },
     )
     .expect("start standard-amp sim server");
 
@@ -1252,4 +1257,165 @@ fn hud_equipment_toggle_reset_hydration_and_j78_tilt() {
             .cached_value(VehicleSettingKey::HudTilt)
             .is_none()
     );
+}
+
+fn recv_ack_for(cli: &mut HalClient, expected_id: u32) -> HalAck {
+    for _ in 0..64 {
+        if let HalFrame::Ack { id, ack } = cli.recv().expect("recv frame waiting for Ack")
+            && id == expected_id
+        {
+            return ack;
+        }
+    }
+    panic!("timed out waiting for Ack id={expected_id}");
+}
+
+#[test]
+fn early_boot_back_hold_does_not_trap_virtual_cmu_in_drm_failover() {
+    let mut eng = new_vm_engine("early-back");
+    let (ack_ready, _) =
+        eng.handle_command_from_peer(HalCommand::GuestReady { caps: 0 }, Some(4321), 1, 100);
+    assert_eq!(ack_ready.status, AckStatus::Ok);
+
+    // Hold CarKey::Back pressed inside the 0..4000 ms boot window for >1.2 s without release.
+    let (ack_back, press_step) = eng.handle_command(
+        HalCommand::SimInject(SimInject::Input(MzdInputEvent::button(
+            0,
+            CarKey::Back,
+            true,
+            0,
+        ))),
+        500,
+    );
+    assert_eq!(ack_back.status, AckStatus::Ok);
+    assert_eq!(
+        press_step.input_events.len(),
+        1,
+        "Back key must still forward normally to the Guest"
+    );
+
+    for t in [1_700u64, 1_850, 2_000, 4_500] {
+        let tick = eng.tick(t);
+        assert!(
+            tick.evict_guest_pid.is_none(),
+            "virtual CMU must never evict Guest on early Back hold at t={t}"
+        );
+        assert!(
+            !eng.is_drm_failover_active(),
+            "virtual CMU must not latch permanent DRM_FAILOVER at t={t}"
+        );
+        assert!(
+            !eng.snapshot(t).is_drm_failover(),
+            "state.shm snapshot must keep DRM_FAILOVER=0 at t={t}"
+        );
+    }
+}
+
+#[test]
+fn boot_prompt_back_dismissal_is_linearizable_before_ack_and_avoids_double_shm_bump() {
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = PathBuf::from(format!("/tmp/mzd-sim-bplin-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let clock = Arc::new(AtomicU64::new(0));
+    let mut srv =
+        SimServerHandle::start_with_options(&dir, Arc::clone(&clock), SimServerOptions::default())
+            .expect("start sim server");
+
+    let mut cli = HalClient::connect(&endpoint_path(&dir, HAL_SOCK_FILE)).expect("connect HAL");
+    let _hello = cli.recv().expect("hello");
+    let shm = StateShmReader::open(&endpoint_path(&dir, STATE_SHM_FILE)).expect("shm");
+
+    // Trigger BootPrompt via UsbBundle (no GUEST_CAP_BOOT_UI Guest connected).
+    let usb_inj = parse_inject(&[
+        "usb-bundle",
+        "insert",
+        "--name",
+        "TestOS",
+        "--version",
+        "1.0",
+    ]);
+    cli.send_cmd(101, true, HalCommand::SimInject(usb_inj))
+        .expect("send usb-bundle");
+    assert_eq!(recv_ack_for(&mut cli, 101).status, AckStatus::Ok);
+    let snap_prompt = shm.try_read().expect("shm during boot prompt");
+    assert!(
+        snap_prompt.is_drm_failover(),
+        "BootPrompt must set DRM_FAILOVER=1 strictly before Ack"
+    );
+
+    // Dismiss via Back press: state.shm must reflect DRM_FAILOVER=0 immediately upon Ack(Ok).
+    cli.send_cmd(
+        102,
+        true,
+        HalCommand::SimInject(SimInject::Input(MzdInputEvent::button(
+            0,
+            CarKey::Back,
+            true,
+            0,
+        ))),
+    )
+    .expect("send Back dismiss");
+    assert_eq!(recv_ack_for(&mut cli, 102).status, AckStatus::Ok);
+    let snap_after_ack = shm.try_read().expect("shm immediately after Ack");
+    assert!(
+        !snap_after_ack.is_drm_failover(),
+        "BootPrompt Back dismissal must clear DRM_FAILOVER=0 strictly before Ack(Ok)"
+    );
+
+    // Drain the EvtDisplay(drm_failover=false) broadcast emitted at the end of
+    // `poll_sockets_with_hooks`, then verify idle poll ticks neither re-dispatch the failover
+    // transition nor churn state.shm.
+    let mut saw_failover_off = false;
+    for _ in 0..64 {
+        if let HalFrame::Event(HalEvent::Display {
+            drm_failover: false,
+            ..
+        }) = cli.recv().expect("recv EvtDisplay(drm_failover=false)")
+        {
+            saw_failover_off = true;
+            break;
+        }
+    }
+    assert!(
+        saw_failover_off,
+        "Back dismissal must broadcast EvtDisplay(drm_failover=false)"
+    );
+    let seq_after_dispatch = shm.try_read().expect("shm after dispatch").seq;
+    std::thread::sleep(Duration::from_millis(30));
+    let snap_settled = shm.try_read().expect("shm after idle settle");
+    assert_eq!(
+        snap_settled.seq, seq_after_dispatch,
+        "idle tick following socket failover transition must not re-dispatch or bump state.shm seq"
+    );
+    srv.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sim_server_options_guest_dir_override_advertised_in_hal_hello() {
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = PathBuf::from(format!("/tmp/mzd-sim-gdir-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let custom_dir = dir.join("custom-guest-data");
+    fs::create_dir_all(&custom_dir).expect("mkdir custom guest dir");
+
+    let mut srv = SimServerHandle::start_with_options(
+        &dir,
+        Arc::new(AtomicU64::new(0)),
+        SimServerOptions {
+            bose_amp: true,
+            guest_dir: Some(custom_dir.clone()),
+        },
+    )
+    .expect("start sim server with custom guest_dir");
+
+    let mut cli = HalClient::connect(&endpoint_path(&dir, HAL_SOCK_FILE)).expect("connect HAL");
+    match cli.recv().expect("hello") {
+        HalFrame::Hello(h) => {
+            assert_eq!(h.guest_storage.path, custom_dir.to_string_lossy().as_ref());
+        }
+        other => panic!("expected HalFrame::Hello, got {other:?}"),
+    }
+    srv.stop();
+    let _ = fs::remove_dir_all(&dir);
 }
