@@ -4,7 +4,7 @@
 #
 # Provides a zero-Open-Connect-dependency path for bone-stock Mazda Connect Gen-1 v70 / v74
 # CMUs where factory USB autorun is locked:
-# 1. Optional `--stage-usb <DIR>`: copies `mzd-bootstrap.sh` + `mzd-bootstrap-hook.sh`
+# 1. Optional `--stage-usb <DIR>`: copies `mzd-bootstrap{,-lib}.sh` + `mzd-bootstrap-hook{,-lib}.sh`
 #    + `SHA256SUMS` cleanly onto a FAT32 USB stick (refusing symlinks and host system paths).
 # 2. Prints the exact, honest, copy-pasteable 3-wire 3.3 V TTL UART (`115200 8N1`) instructions
 #    and minimal CMU shell commands (install, verify, and 1-command uninstall).

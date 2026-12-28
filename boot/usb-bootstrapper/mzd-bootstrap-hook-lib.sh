@@ -35,7 +35,11 @@ atomic_replace_hook_file() {
 # `$BOOT_DIR/mzd-bootstrap/`. Caller must then `cleanup` and re-exec once with
 # `MZD_HOOK_SELF_UPDATED=1`. Returns 1 on up-to-date no-op or any validation failure.
 maybe_self_update_hook() {
-    [ "${MZD_HOOK_SELF_UPDATED:-0}" != "1" ] || return 1
+    lib_heal_only=0
+    if [ "${MZD_HOOK_SELF_UPDATED:-0}" = "1" ]; then
+        [ "${MZD_HOOK_LIB_HEALED:-0}" != "1" ] || return 1
+        lib_heal_only=1
+    fi
     [ "$DISABLE_SELF_UPDATE" != "1" ] || return 1
     [ -n "$SELF_DIR" ] && [ -d "$SELF_DIR" ] && [ ! -L "$SELF_DIR" ] || return 1
     [ -n "$SELF_SCRIPT" ] && [ -f "$SELF_SCRIPT" ] && [ ! -L "$SELF_SCRIPT" ] || return 1
@@ -76,11 +80,16 @@ maybe_self_update_hook() {
     lib_same=1
     if [ "$has_upd_lib" -eq 1 ]; then
         if [ ! -f "$SELF_HOOK_LIB" ] || [ -L "$SELF_HOOK_LIB" ] \
+            || ! sh -n "$SELF_HOOK_LIB" >/dev/null 2>&1 \
             || ! cmp -s "$upd_lib" "$SELF_HOOK_LIB" 2>/dev/null; then
             lib_same=0
         fi
     fi
-    if [ "$hook_same" -eq 1 ] && [ "$lib_same" -eq 1 ]; then
+    if [ "$lib_heal_only" -eq 1 ]; then
+        if [ "$hook_same" -ne 1 ] || [ "$has_upd_lib" -ne 1 ] || [ "$lib_same" -eq 1 ]; then
+            return 1
+        fi
+    elif [ "$hook_same" -eq 1 ] && [ "$lib_same" -eq 1 ]; then
         return 1
     fi
 
@@ -235,15 +244,34 @@ maybe_self_update_hook() {
         esac
     fi
 
+    had_orig_lib=0
+    if [ "$has_upd_lib" -eq 1 ] && [ "$lib_same" -ne 1 ] \
+        && [ -f "$SELF_HOOK_LIB" ] && [ ! -L "$SELF_HOOK_LIB" ]; then
+        if cp -f "$SELF_HOOK_LIB" "$UPD_TMP/orig-hook-lib.sh" 2>/dev/null; then
+            had_orig_lib=1
+        fi
+    fi
+
     upd_ok=1
+    lib_replaced=0
     if [ "$has_upd_lib" -eq 1 ] && [ "$lib_same" -ne 1 ]; then
-        if ! atomic_replace_hook_file "$UPD_TMP/mzd-bootstrap-hook-lib.sh" "$SELF_HOOK_LIB"; then
+        if atomic_replace_hook_file "$UPD_TMP/mzd-bootstrap-hook-lib.sh" "$SELF_HOOK_LIB"; then
+            lib_replaced=1
+        else
             upd_ok=0
         fi
     fi
     if [ "$upd_ok" -eq 1 ] && [ "$hook_same" -ne 1 ]; then
         if ! atomic_replace_hook_file "$UPD_TMP/mzd-bootstrap-hook.sh" "$SELF_SCRIPT"; then
             upd_ok=0
+            if [ "$lib_replaced" -eq 1 ]; then
+                if [ "$had_orig_lib" -eq 1 ]; then
+                    atomic_replace_hook_file "$UPD_TMP/orig-hook-lib.sh" "$SELF_HOOK_LIB" || true
+                else
+                    rm -f "$SELF_HOOK_LIB" 2>/dev/null || true
+                    sync
+                fi
+            fi
         fi
     fi
 

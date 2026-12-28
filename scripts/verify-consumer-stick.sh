@@ -18,7 +18,7 @@
 #      unless --allow-bench is explicitly passed.
 #   3. mzd-carrier and option-a2-ffx00 (when present) are stripped static ARMv7 LE ELFs:
 #      0 PT_INTERP, 0 DT_NEEDED, 0 .symtab/.debug_*, 0 __atomic_*_8 (pure Python ELF32).
-#   4. mzd-bootstrap/ (when present): valid mzd-bootstrap/SHA256SUMS covering all 4 OEM
+#   4. mzd-bootstrap/ (when present): valid mzd-bootstrap/SHA256SUMS covering all 10 OEM
 #      scripts, non-empty run.sh, 0-byte jci-autoupdate, exact 178-char Kenatia .up
 #      trigger, zero stray *.up files, and no UNINSTALL_MZD_BOOTSTRAP marker.
 #   5. cprxd BlueZ-DBus footgun killer: inspects rootfs.tar (and boot/rootfs.tar) and

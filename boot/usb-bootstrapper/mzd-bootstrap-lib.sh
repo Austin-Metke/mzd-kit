@@ -212,18 +212,20 @@ insert_bootstrap_block() {
 }
 
 # Atomically install both the hook entrypoint and its runtime library under /jci/scripts/.
+# Stages & syntax-checks BOTH temporary files before replacing either destination.
 install_hook_scripts() {
     TMP_HOOK_LIB="${HOOK_LIB_DST}.tmp.$$"
     cp -f "$HOOK_LIB_SRC" "$TMP_HOOK_LIB"
     chmod 755 "$TMP_HOOK_LIB"
     sh -n "$TMP_HOOK_LIB"
-    mv -f "$TMP_HOOK_LIB" "$HOOK_LIB_DST"
-    TMP_HOOK_LIB=""
 
     TMP_HOOK="${HOOK_DST}.tmp.$$"
     cp -f "$HOOK_SRC" "$TMP_HOOK"
     chmod 755 "$TMP_HOOK"
     sh -n "$TMP_HOOK"
+
+    mv -f "$TMP_HOOK_LIB" "$HOOK_LIB_DST"
+    TMP_HOOK_LIB=""
     mv -f "$TMP_HOOK" "$HOOK_DST"
     TMP_HOOK=""
 }

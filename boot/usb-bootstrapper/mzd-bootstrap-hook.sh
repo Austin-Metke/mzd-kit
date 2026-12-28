@@ -319,6 +319,15 @@ run_carrier_bin() {
 # verifies `$BOOT_DIR/mzd-bootstrap/mzd-bootstrap-hook-lib.sh` against `SHA256SUMS` + `sh -n`
 # inside a `0700` RAM temp dir before sourcing it so `maybe_self_update_hook` can install it.
 bootstrap_hook_lib_from_usb() {
+    # Respect uninstall and escape-hatch markers (never source USB code when escaping/uninstalling).
+    if [ -e "$BOOT_DIR/UNINSTALL_MZD_BOOTSTRAP" ] || [ -L "$BOOT_DIR/UNINSTALL_MZD_BOOTSTRAP" ] \
+        || [ -e "$BOOT_DIR/UNINSTALL_GREENLIGHT_BOOTSTRAP" ] || [ -L "$BOOT_DIR/UNINSTALL_GREENLIGHT_BOOTSTRAP" ]; then
+        return 1
+    fi
+    if has_escape_hatch_flag; then
+        return 1
+    fi
+
     b_dir="$BOOT_DIR/mzd-bootstrap"
     b_lib="$b_dir/mzd-bootstrap-hook-lib.sh"
     b_sums="$b_dir/SHA256SUMS"
@@ -378,7 +387,9 @@ bootstrap_hook_lib_from_usb() {
     return 1
 }
 
-if [ -f "$SELF_HOOK_LIB" ] && [ ! -L "$SELF_HOOK_LIB" ]; then
+if [ -f "$SELF_HOOK_LIB" ] && [ ! -L "$SELF_HOOK_LIB" ] \
+    && sh -n "$SELF_HOOK_LIB" >/dev/null 2>&1 \
+    && awk 'index($0, "maybe_self_update_hook") > 0 { ok = 1; exit } END { exit(ok ? 0 : 1) }' "$SELF_HOOK_LIB" 2>/dev/null; then
     # shellcheck source=boot/usb-bootstrapper/mzd-bootstrap-hook-lib.sh
     . "$SELF_HOOK_LIB"
     HOOK_LIB_LOADED=1
@@ -464,13 +475,17 @@ fi
 # 3b. Mode A Bootstrap Upgrade: if the USB/SD ships a newer SHA-256-verified
 #     `mzd-bootstrap/mzd-bootstrap-hook{,-lib}.sh`, atomically update installed hook
 #     and re-exec once (`MZD_HOOK_SELF_UPDATED=1`) BEFORE writing `$STATE_FILE` or running carrier.
-if [ "$HOOK_LIB_LOADED" -ne 1 ] && [ "${MZD_HOOK_SELF_UPDATED:-0}" != "1" ] && [ "$DISABLE_SELF_UPDATE" != "1" ]; then
+#     On Boot #1 right after a legacy single-file hook self-updated (`MZD_HOOK_SELF_UPDATED=1`
+#     with `mzd-bootstrap-hook-lib.sh` still absent on flash), `MZD_HOOK_LIB_HEALED=1` permits
+#     a single bounded lib-only self-heal so post-Reverse deferred retry works on Boot #1.
+if [ "$HOOK_LIB_LOADED" -ne 1 ] && [ "${MZD_HOOK_LIB_HEALED:-0}" != "1" ] && [ "$DISABLE_SELF_UPDATE" != "1" ]; then
     bootstrap_hook_lib_from_usb || true
 fi
 if [ "$HOOK_LIB_LOADED" -eq 1 ] && maybe_self_update_hook; then
     cleanup
     MZD_HOOK_SELF_UPDATED=1
-    export MZD_HOOK_SELF_UPDATED
+    MZD_HOOK_LIB_HEALED=1
+    export MZD_HOOK_SELF_UPDATED MZD_HOOK_LIB_HEALED
     exec sh "$SELF_SCRIPT"
 fi
 
