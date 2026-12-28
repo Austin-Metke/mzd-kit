@@ -10,47 +10,6 @@
     "sdk/crates/mzd-protocol/src/catalog.rs": "Canonical PROTOCOL_V1 wire/HAL event & capability catalog tables"
   },
   "max_file_lint_suppressions": {
-    "boot/crates/mzd-boot-cli/src/main.rs": {
-      "clippy::struct_excessive_bools": 1,
-      "clippy::too_many_lines": 10
-    },
-    "boot/crates/mzd-boot-kexec/src/fdt.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-boot-kexec/src/kexec.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-boot-kexec/src/manifest.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-boot-layout/src/classifier.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_lines": 2
-    },
-    "boot/crates/mzd-boot-layout/src/mzb1.rs": {
-      "clippy::cognitive_complexity": 2,
-      "clippy::too_many_lines": 2
-    },
-    "boot/crates/mzd-boot-layout/src/mzb1_io.rs": {
-      "clippy::cognitive_complexity": 1
-    },
-    "boot/crates/mzd-boot-layout/src/two_stage_mbr.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-boot-menu/src/hw_linux.rs": {
-      "clippy::cognitive_complexity": 3,
-      "clippy::too_many_lines": 10
-    },
-    "boot/crates/mzd-boot-menu/src/render.rs": {
-      "clippy::cognitive_complexity": 2,
-      "clippy::too_many_arguments": 9,
-      "clippy::too_many_lines": 7
-    },
-    "boot/crates/mzd-boot-menu/src/state.rs": {
-      "clippy::cognitive_complexity": 3,
-      "clippy::struct_excessive_bools": 1,
-      "clippy::too_many_lines": 5
-    },
     "boot/crates/mzd-carrier/src/engine.rs": {
       "clippy::too_many_lines": 1
     },
@@ -200,62 +159,14 @@
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 51,
+    "clippy::cognitive_complexity": 39,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
-    "clippy::struct_excessive_bools": 10,
-    "clippy::too_many_arguments": 15,
-    "clippy::too_many_lines": 141
+    "clippy::struct_excessive_bools": 8,
+    "clippy::too_many_arguments": 6,
+    "clippy::too_many_lines": 101
   },
   "rs_files": {
-    "boot/crates/mzd-boot-cli/src/main.rs": {
-      "max_inline_test_loc": 1058,
-      "max_prod_loc": 2372
-    },
-    "boot/crates/mzd-boot-kexec/src/kexec.rs": {
-      "max_inline_test_loc": 438,
-      "max_prod_loc": 2446
-    },
-    "boot/crates/mzd-boot-kexec/src/manifest.rs": {
-      "max_inline_test_loc": 219,
-      "max_prod_loc": 600
-    },
-    "boot/crates/mzd-boot-layout/src/classifier.rs": {
-      "max_inline_test_loc": 287,
-      "max_prod_loc": 600
-    },
-    "boot/crates/mzd-boot-layout/src/lib.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 806
-    },
-    "boot/crates/mzd-boot-layout/src/mzb1.rs": {
-      "max_inline_test_loc": 474,
-      "max_prod_loc": 804
-    },
-    "boot/crates/mzd-boot-layout/src/recovery.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 613
-    },
-    "boot/crates/mzd-boot-layout/src/two_stage_mbr.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 619
-    },
-    "boot/crates/mzd-boot-menu/src/diag_log.rs": {
-      "max_inline_test_loc": 210,
-      "max_prod_loc": 874
-    },
-    "boot/crates/mzd-boot-menu/src/hw_linux.rs": {
-      "max_inline_test_loc": 2094,
-      "max_prod_loc": 5242
-    },
-    "boot/crates/mzd-boot-menu/src/render.rs": {
-      "max_inline_test_loc": 1029,
-      "max_prod_loc": 1996
-    },
-    "boot/crates/mzd-boot-menu/src/state.rs": {
-      "max_inline_test_loc": 1209,
-      "max_prod_loc": 1830
-    },
     "boot/crates/mzd-carrier/src/bt_mgmt.rs": {
       "max_inline_test_loc": 200,
       "max_prod_loc": 952
@@ -439,7 +350,7 @@
       "max_loc": 949
     },
     "scripts/check-safety-invariants.sh": {
-      "max_loc": 2129
+      "max_loc": 2127
     },
     "scripts/test-offline-init.sh": {
       "max_loc": 7887

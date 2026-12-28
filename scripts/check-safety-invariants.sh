@@ -1097,25 +1097,23 @@ BOOT_LOCK_PYEOF
   fi
 fi
 
-for safe_boot_src in \
-  "boot/crates/mzd-boot-layout/src/lib.rs" \
-  "boot/crates/mzd-boot-layout/src/os_meta.rs" \
-  "boot/crates/mzd-boot-layout/src/mzb1.rs" \
-  "boot/crates/mzd-boot-layout/src/mzb1_io.rs" \
-  "boot/crates/mzd-boot-layout/src/classifier.rs" \
-  "boot/crates/mzd-boot-layout/src/recovery.rs" \
-  "boot/crates/mzd-boot-layout/src/two_stage_mbr.rs" \
-  "boot/crates/mzd-boot-kexec/src/sha256.rs" \
-  "boot/crates/mzd-boot-kexec/src/manifest.rs" \
-  "boot/crates/mzd-boot-kexec/src/fdt.rs" \
-  "boot/crates/mzd-boot-kexec/src/toob.rs" \
-  "boot/crates/mzd-boot-kexec/src/zimage.rs" \
-  "boot/crates/mzd-boot-menu/src/font_inter.rs" \
-  "boot/crates/mzd-boot-menu/src/png.rs" \
-  "boot/crates/mzd-boot-menu/src/state.rs" \
-  "boot/crates/mzd-boot-menu/src/render.rs" \
-  "boot/crates/mzd-boot-cli/src/main.rs" \
-  "boot/crates/mzd-option-a2-ffx00/src/tar_stream.rs"; do
+SAFE_BOOT_SRCS=()
+for f in boot/crates/mzd-boot-kexec/src/{sha256,toob,zimage}.rs \
+         boot/crates/mzd-boot-menu/src/{font_inter,png}.rs \
+         boot/crates/mzd-option-a2-ffx00/src/tar_stream.rs; do
+  [[ -f "${ROOT_DIR}/${f}" ]] && SAFE_BOOT_SRCS+=("${f}") || { fail "Layer-0 module ${f} missing"; BOOT_DECOUPLE_BAD=$((BOOT_DECOUPLE_BAD + 1)); }
+done
+for d in boot/crates/mzd-boot-layout/src boot/crates/mzd-boot-kexec/src/{manifest,fdt} \
+         boot/crates/mzd-boot-menu/src/{state,render} boot/crates/mzd-boot-cli/src; do
+  dir_n=0
+  if [[ -d "${ROOT_DIR}/${d}" ]]; then
+    while IFS= read -r abs_rs; do
+      [[ -n "${abs_rs}" ]] && SAFE_BOOT_SRCS+=("${abs_rs#"${ROOT_DIR}/"}") && dir_n=$((dir_n + 1))
+    done < <(find "${ROOT_DIR}/${d}" -type f -name '*.rs' | sort)
+  fi
+  [[ ${dir_n} -gt 0 ]] || { fail "Layer-0 safe module dir ${d} missing or has 0 .rs files"; BOOT_DECOUPLE_BAD=$((BOOT_DECOUPLE_BAD + 1)); }
+done
+for safe_boot_src in "${SAFE_BOOT_SRCS[@]}"; do
   if ! grep -Fq '#![forbid(unsafe_code)]' "${ROOT_DIR}/${safe_boot_src}"; then
     fail "Layer-0 module ${safe_boot_src} missing mandatory #![forbid(unsafe_code)]"
     BOOT_DECOUPLE_BAD=$((BOOT_DECOUPLE_BAD + 1))
@@ -1164,7 +1162,7 @@ while IFS= read -r bfile; do
     BOOT_DECOUPLE_BAD=$((BOOT_DECOUPLE_BAD + 1))
   fi
 done < <({
-  find "${ROOT_DIR}/boot/crates" -path '*/src/*.rs' -type f
+  find "${ROOT_DIR}/boot/crates" -path '*/src/*' -name '*.rs' -type f
   find "${ROOT_DIR}/boot/usb-bootstrapper" -maxdepth 1 -name '*.sh' -type f
 } | sort)
 
