@@ -29,9 +29,15 @@ import json, sys
 doc = json.load(open(sys.argv[1], "r", encoding="utf-8"))
 assert doc["schema_version"] == 1
 b = doc["allowlisted_bootloaders"][0]
+assert b["id"] == "ibs-1.68.10-ibc-1.68.21"
 assert b["mtd0_sha256"] == "0357368a245908440cdb509d4500bfaac4d3557a7df401ed35b0fbbe4a44304e"
 assert b["mtd2_sha256"] == "ff0bf2f3f58d23afbd4607bbd40f805a0894d47f764aea6cabddde45ffaf31fc"
 assert b["mtd3_sha256"] == "ff0bf2f3f58d23afbd4607bbd40f805a0894d47f764aea6cabddde45ffaf31fc"
+b17 = doc["allowlisted_bootloaders"][1]
+assert b17["id"] == "ibs-1.68.10-ibc-1.68.17"
+assert b17["mtd0_sha256"] == "0357368a245908440cdb509d4500bfaac4d3557a7df401ed35b0fbbe4a44304e"
+assert b17["mtd2_sha256"] == "9e0e81da300587ea151f7e445d6bc7f3b582bd8179fbe545c1fcfa44f9b61c22"
+assert b17["mtd3_sha256"] == "9e0e81da300587ea151f7e445d6bc7f3b582bd8179fbe545c1fcfa44f9b61c22"
 assert any(t["trim_id"] == "mazda3-bm-bn-na" and t["verified"] is True for t in doc["trims"])
 assert any(t["trim_id"] == "mx5-nd" and t["verified"] is False for t in doc["trims"])
 MTD_CHECK_PYEOF
