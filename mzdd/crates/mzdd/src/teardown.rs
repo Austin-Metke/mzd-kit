@@ -209,28 +209,21 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
         }
     }
 
-    /// Non-blocking pre-powerdown USB diagnostic flush trigger & marker probe.
+    /// Non-blocking guest-acked `ShutdownReason::AccOff` diagnostic flush poller.
     ///
-    /// On `ShutdownReason::AccOff` (`allow_resignal == true`), re-dumps the flight recorder and
-    /// issues one fresh non-exiting `SIGUSR1` after guest ack, then probes the flushed marker
-    /// every `5 ms` without ever sleeping through ACC or Reverse edges. On `LowVoltage`
-    /// (`allow_resignal == false`), checks any in-flight flush without sending a redundant second
-    /// `SIGUSR1`.
-    pub(crate) fn prepare_powerdown_diag(
+    /// Re-dumps the flight recorder and sends one fresh non-exiting `SIGUSR1` on the first poll
+    /// after `CmdPowerdownReady` to capture late guest shutdown logs, then probes the flushed
+    /// marker every `5 ms` inside the existing `250 ms` guest budget without ever blocking ACC or
+    /// Reverse edges.
+    pub(crate) fn poll_powerdown_diag(
         &mut self,
-        quiesced_this_tick: bool,
-        allow_resignal: bool,
         flight: &mut mzdd_core::flight::FlightRecorder,
         now_ms: u64,
     ) -> bool {
-        let just_quiesced = self.enter_quiesce(flight, now_ms) || quiesced_this_tick;
-        if allow_resignal
-            && self.next_diag_probe_ms.is_none()
-            && !just_quiesced
-            && self.ops.has_drive_diag_pid()
-        {
+        let just_quiesced = self.enter_quiesce(flight, now_ms);
+        if self.next_diag_probe_ms.is_none() && !just_quiesced && self.ops.has_drive_diag_pid() {
             // Re-dump flight recorder & send fresh SIGUSR1 to capture final Guest/cprxd shutdown
-            // logs emitted between quiesce start and `PowerdownReady`.
+            // logs emitted between quiesce start and `CmdPowerdownReady`.
             if !self.ops.dump_flight_recorder(flight) {
                 eprintln!(
                     "mzdd: WARNING: failed to dump flight recorder to {FLIGHT_RECORDER_TMP_PATH} before powerdown"
@@ -245,6 +238,28 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
             return false;
         }
         self.next_diag_probe_ms = Some(now_ms.saturating_add(5));
+        if !self.ops.drive_diag_flushed(pid) {
+            return false;
+        }
+        self.pending_diag_pid = None;
+        true
+    }
+
+    /// Final pre-powerdown storage-barrier diagnostic flush check (strictly non-blocking).
+    ///
+    /// Ensures `enter_quiesce()` has run, NEVER sends a fresh unawaited `SIGUSR1` right before
+    /// VIP 12 V / USB 5 V power cut (preventing mid-FAT32-write corruption on `!guest_acked`
+    /// timeouts or `LowVoltage`), and bypasses the `5 ms` poll throttle so a flush completing
+    /// right before the deadline is accurately observed.
+    pub(crate) fn finish_powerdown_diag(
+        &mut self,
+        flight: &mut mzdd_core::flight::FlightRecorder,
+        now_ms: u64,
+    ) -> bool {
+        let _ = self.enter_quiesce(flight, now_ms);
+        let Some(pid) = self.pending_diag_pid else {
+            return true;
+        };
         if !self.ops.drive_diag_flushed(pid) {
             return false;
         }

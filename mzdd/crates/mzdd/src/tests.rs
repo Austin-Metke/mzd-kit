@@ -475,11 +475,12 @@ fn power_teardown_controller_recovers_wifi_ap_and_keeps_diag_alive_on_cancelled_
         "second ACC-OFF must invalidate prior in-flight AP recovery generation"
     );
 
-    // 4. Guest emits shutdown log between T=1400 and T=2400 -> powerdown_pending re-dumps real
-    //    flight recorder, triggers fresh SIGUSR1, probes once, & quiesces p3 RO!
+    // 4. Guest emits shutdown log between T=1400 and T=2400 -> guest-acked poll_powerdown_diag
+    //    re-dumps real flight recorder, triggers fresh SIGUSR1, probes once, & quiesces p3 RO!
     flight.record(2_000, "guest", "guest_shutdown_ack");
     ctrl.ops.events.clear();
-    assert!(ctrl.prepare_powerdown_diag(false, true, &mut flight, 2_400));
+    assert!(ctrl.poll_powerdown_diag(&mut flight, 2_400));
+    assert!(ctrl.finish_powerdown_diag(&mut flight, 2_400));
     ctrl.quiesce_p3_for_powerdown(false);
     assert_eq!(
         ctrl.ops.events,
@@ -595,14 +596,16 @@ fn power_teardown_nonblocking_poll_low_voltage_no_resignal_and_unconditional_p3_
     let mut ctrl = PowerTeardownController::with_ops(ops);
     let mut flight = mzdd_core::flight::FlightRecorder::default();
 
-    // 1. AccOff quiesce + non-blocking 5 ms polling fires ONLY ONE fresh SIGUSR1 across ticks.
+    // 1. AccOff guest-acked non-blocking 5 ms polling fires ONLY ONE fresh SIGUSR1 across ticks.
     assert!(ctrl.enter_quiesce(&mut flight, 1_000));
     ctrl.ops.events.clear();
-    assert!(!ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_040));
+    assert!(!ctrl.poll_powerdown_diag(&mut flight, 1_040));
     // Sub-5ms poll skips redundant probe.
-    assert!(!ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_044));
-    assert!(!ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_045));
-    assert!(ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_050));
+    assert!(!ctrl.poll_powerdown_diag(&mut flight, 1_044));
+    assert!(!ctrl.poll_powerdown_diag(&mut flight, 1_045));
+    // Final storage barrier at T=1_047 (< next_diag_probe_ms = 1_050) bypasses the 5 ms throttle
+    // and never fires another SIGUSR1 so a flush landing right before the deadline reports done=true!
+    assert!(ctrl.finish_powerdown_diag(&mut flight, 1_047));
     assert_eq!(
         ctrl.ops.events,
         vec![
@@ -624,16 +627,17 @@ fn power_teardown_nonblocking_poll_low_voltage_no_resignal_and_unconditional_p3_
         vec!["p3_ro", "recover_ap:prev=Some(412):gen=2", "p3_rw"]
     );
 
-    // 3. LowVoltage (`allow_resignal = false`) never sends a redundant 2nd SIGUSR1.
-    let mut lv_ctrl = PowerTeardownController::with_ops(MockPowerTeardownOps {
+    // 3. `!guest_acked` AccOff timeout & LowVoltage final barrier NEVER fire a redundant unawaited
+    //    second SIGUSR1 into VIP power-cut, and immediately observe the 1st flush completion.
+    let mut timeout_ctrl = PowerTeardownController::with_ops(MockPowerTeardownOps {
         diag_pid: Some(612),
         dump_ok: true,
         ..Default::default()
     });
-    assert!(lv_ctrl.enter_quiesce(&mut flight, 2_000));
-    lv_ctrl.ops.events.clear();
-    assert!(lv_ctrl.prepare_powerdown_diag(false, false, &mut flight, 2_040));
-    assert_eq!(lv_ctrl.ops.events, vec!["diag_probe:612"]);
+    assert!(timeout_ctrl.enter_quiesce(&mut flight, 2_000));
+    timeout_ctrl.ops.events.clear();
+    assert!(timeout_ctrl.finish_powerdown_diag(&mut flight, 2_250));
+    assert_eq!(timeout_ctrl.ops.events, vec!["diag_probe:612"]);
 }
 
 #[test]

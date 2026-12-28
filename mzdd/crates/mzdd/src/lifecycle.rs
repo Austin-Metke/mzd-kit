@@ -9,7 +9,6 @@ use crate::path_a::{
 };
 use crate::reactor::ReactorCtx;
 use crate::runtime_workers::WorkerSpawnContext;
-use mzd_protocol::ShutdownReason;
 use mzdd_core::bus::HwBusCommand;
 use mzdd_core::engine::{BootPromptOutcome, DrmFailoverMode, EngineStepOutput, LifecycleRequest};
 use mzdd_core::power::PowerAction;
@@ -83,25 +82,21 @@ impl ReactorCtx {
                 now_ms,
             );
         }
-        let quiesced_this_tick = if shutdown_requested {
+        if shutdown_requested {
             self.server.engine.power.begin_quiesce_flush();
-            self.power_teardown
-                .enter_quiesce(&mut self.server.engine.flight, now_ms)
-        } else {
-            false
-        };
+            let _ = self
+                .power_teardown
+                .enter_quiesce(&mut self.server.engine.flight, now_ms);
+        }
         self.poll_p3_rw_ready(agg, powerdown_pending, now_ms);
 
-        if powerdown_pending
-            && (self.server.engine.dual_rev.is_effective_reverse()
-                || self.hw_inbox.acc_on_pending())
-        {
+        if powerdown_pending && self.hw_wake_or_reverse_pending() {
             self.retract_pending_powerdown(agg, "release_deferred gpio_edge_before_storage=true");
             powerdown_pending = false;
         }
 
         if powerdown_pending {
-            self.run_powerdown_storage_barrier(quiesced_this_tick, agg, now_ms);
+            self.run_powerdown_storage_barrier(agg, now_ms);
         } else if agg.persistence.guest_storage_sync {
             self.server.flush_persistence(agg);
         } else if agg.persistence.hw_prefs {
@@ -109,20 +104,16 @@ impl ReactorCtx {
         }
     }
 
-    fn run_powerdown_storage_barrier(
-        &mut self,
-        quiesced_this_tick: bool,
-        agg: &mut EngineStepOutput,
-        now_ms: u64,
-    ) {
-        let allow_resignal =
-            self.server.engine.power.quiesce_reason() == Some(ShutdownReason::AccOff);
-        let flushed = self.power_teardown.prepare_powerdown_diag(
-            quiesced_this_tick,
-            allow_resignal,
-            &mut self.server.engine.flight,
-            now_ms,
-        );
+    fn hw_wake_or_reverse_pending(&self) -> bool {
+        self.server.engine.dual_rev.is_effective_reverse()
+            || self.hw_inbox.reverse_pending()
+            || self.hw_inbox.acc_on_pending()
+    }
+
+    fn run_powerdown_storage_barrier(&mut self, agg: &mut EngineStepOutput, now_ms: u64) {
+        let flushed = self
+            .power_teardown
+            .finish_powerdown_diag(&mut self.server.engine.flight, now_ms);
         self.server.engine.flight.record(
             now_ms,
             "power",
@@ -137,7 +128,7 @@ impl ReactorCtx {
         self.server.flush_persistence(agg);
         // Check BEFORE `quiesce_p3_for_powerdown()` so an ACC-ON or Reverse edge arriving
         // during `flush_persistence()` skips remounting `p3` RO altogether.
-        if self.server.engine.dual_rev.is_effective_reverse() || self.hw_inbox.acc_on_pending() {
+        if self.hw_wake_or_reverse_pending() {
             self.retract_pending_powerdown(agg, "release_deferred gpio_edge_before_p3_ro=true");
             return;
         }
@@ -154,7 +145,7 @@ impl ReactorCtx {
         );
         // Re-check AFTER `quiesce_p3_for_powerdown()` before release frames enter `vip_tx_queue`
         // so a mid-remount GPIO wake or Reverse edge never races behind `PowerdownReady` / `PowerHold(0)`.
-        if self.server.engine.dual_rev.is_effective_reverse() || self.hw_inbox.acc_on_pending() {
+        if self.hw_wake_or_reverse_pending() {
             self.retract_pending_powerdown(agg, "release_deferred gpio_edge_during_storage=true");
         }
     }

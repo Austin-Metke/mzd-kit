@@ -305,7 +305,7 @@ mod tests {
     fn priority_hw_inbox_preserves_safety_lane_and_touch_lift_under_flood() {
         let inbox = PriorityHwInbox::new();
 
-        // Saturate Lane 2 with 200 Touch Move events and Lane 1 with 300 VIP frames.
+        // Saturate Lane 2 with 200 Touch Move events and Lane 1 with VIP_RX_QUEUE_CAP + 44 frames.
         for i in 0..200u32 {
             inbox.push(HwEvent::LvdsTouch(MzdInputEvent::touch(
                 i,
@@ -361,7 +361,7 @@ mod tests {
         ));
         assert!(matches!(drained[5], HwEvent::HwFault("vip", _)));
 
-        // Lane 1 bounded at VIP_RX_QUEUE_CAP (256), strictly before Lane 2!
+        // Lane 1 bounded at VIP_RX_QUEUE_CAP (512), strictly before Lane 2!
         let vip_count = drained
             .iter()
             .filter(|e| matches!(e, HwEvent::VipRx(_)))

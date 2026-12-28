@@ -195,12 +195,9 @@ impl ReactorCtx {
         // Socket commands are polled before Lane 0. Only advance optional diagnostic flush
         // polling after this batch's ACC and Reverse edges have been applied.
         if self.server.engine.power.awaiting_quiesce_flush() {
-            let done = self.power_teardown.prepare_powerdown_diag(
-                false,
-                true,
-                &mut self.server.engine.flight,
-                now_ms,
-            );
+            let done = self
+                .power_teardown
+                .poll_powerdown_diag(&mut self.server.engine.flight, now_ms);
             self.server.engine.power.poll_quiesce_flush(done);
         }
         let tick_out = self.server.engine.tick(now_ms);

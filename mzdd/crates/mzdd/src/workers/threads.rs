@@ -139,8 +139,12 @@ fn spawn_rev_gpio_worker(
             let cur = gpio.poll();
             if cur != last {
                 last = cur;
+                // Enqueue the Lane-0 Reverse edge BEFORE publishing `dual_rev.set_gpio(cur)` so
+                // `retract_pending_powerdown()` can never observe `is_effective_reverse() == true`
+                // while `!hw_inbox.reverse_pending()` if preempted between the two steps.
+                ctx.inbox.push(HwEvent::Gpio43Reverse(cur));
                 let _ = dual_rev.set_gpio(cur);
-                push_hw_event(&ctx.inbox, &ctx.wake, HwEvent::Gpio43Reverse(cur));
+                ctx.wake.wake();
             }
             if let Some(acc_on) = acc_gpio.poll_edge() {
                 push_hw_event(&ctx.inbox, &ctx.wake, HwEvent::Gpio106Acc(acc_on));
