@@ -1161,3 +1161,105 @@ fn evt_power_emits_on_power_hold_and_reverse_quiescing_phase_transitions() {
         rev_off.hal_events
     );
 }
+
+#[test]
+fn virtual_cmu_acc_off_then_door_unlock_wake_enters_prewake() {
+    // Virtual CMU (`mzd-vm`, virtual_cmu_profile=true): Acc(false) enters Quiescing(AccOff)
+    // immediately; DoorUnlockWake transitions into PreWake (`STEALTH_DARK`, `StealthDark`).
+    let mut vm = MzdCoreEngine::new_virtual_cmu(std::path::Path::new("/tmp/mzd-vm-test"), true);
+    let (acc_ack, _) = vm.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: false,
+            ignition: IgnitionState::Off,
+        }),
+        1_000,
+    );
+    assert_eq!(acc_ack.status, AckStatus::Ok);
+    let q_snap = vm.snapshot(1_000);
+    assert!(!q_snap.is_acc_on());
+    assert!(q_snap.has_flag(MzdFlags::QUIESCING));
+    assert_eq!(q_snap.display_power_mode(), DisplayPowerMode::Quiescing);
+
+    let (wake_ack, wake_out) =
+        vm.handle_command(HalCommand::SimInject(SimInject::DoorUnlockWake), 1_050);
+    assert_eq!(wake_ack.status, AckStatus::Ok);
+    let pw_snap = vm.snapshot(1_050);
+    assert!(!pw_snap.is_acc_on());
+    assert!(pw_snap.has_flag(MzdFlags::STEALTH_DARK));
+    assert!(pw_snap.has_flag(MzdFlags::PREWAKE_ACTIVE));
+    assert!(!pw_snap.has_flag(MzdFlags::QUIESCING));
+    assert_eq!(pw_snap.display_power_mode(), DisplayPowerMode::StealthDark);
+    assert_eq!(pw_snap.backlight_pct, 0);
+    assert!(wake_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Power {
+            acc_on: false,
+            prewake_active: true,
+            stealth_dark: true,
+            quiescing: false,
+            display_power_mode: DisplayPowerMode::StealthDark,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn virtual_cmu_powering_down_door_wake_recovers_while_real_hw_rejects_quiescing() {
+    // 1. Virtual CMU: PoweringDown(AccOff) -> DoorUnlockWake recovers PreWake + POWER_HOLD_ACTIVE,
+    //    and rising Acc(true) cleanly exits StealthDark back to Awake.
+    let mut vm = MzdCoreEngine::new_virtual_cmu(std::path::Path::new("/tmp/mzd-vm-test-2"), true);
+    let _ = vm.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: false,
+            ignition: IgnitionState::Off,
+        }),
+        1_000,
+    );
+    let _ = vm.handle_command(HalCommand::PowerdownReady, 1_050);
+    assert!(!vm.snapshot(1_050).has_flag(MzdFlags::POWER_HOLD_ACTIVE));
+
+    let (wake_ack, _) = vm.handle_command(HalCommand::SimInject(SimInject::DoorUnlockWake), 1_100);
+    assert_eq!(wake_ack.status, AckStatus::Ok);
+    let pw_snap = vm.snapshot(1_100);
+    assert!(pw_snap.has_flag(MzdFlags::STEALTH_DARK));
+    assert!(pw_snap.has_flag(MzdFlags::POWER_HOLD_ACTIVE));
+    assert_eq!(pw_snap.display_power_mode(), DisplayPowerMode::StealthDark);
+
+    let _ = vm.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: true,
+            ignition: IgnitionState::Run,
+        }),
+        2_000,
+    );
+    assert!(!vm.snapshot(2_000).has_flag(MzdFlags::STEALTH_DARK));
+    assert_eq!(
+        vm.snapshot(2_000).display_power_mode(),
+        DisplayPowerMode::Awake
+    );
+
+    // 2. Real hardware (`virtual_cmu_profile=false`): DoorUnlockWake during Quiescing is rejected.
+    let mut hw = MzdCoreEngine::new(
+        EngineConfig {
+            allow_sim_inject: true,
+            virtual_cmu_profile: false,
+            power: crate::power::PowerConfig {
+                prewake_enabled: true,
+                prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                init_acc_on: true,
+            },
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = hw.on_gpio106_acc(false, 1_000);
+    let _ = hw.tick(1_000 + ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(hw.power.power_phase(), crate::power::PowerPhase::Quiescing);
+    let (hw_ack, _) = hw.handle_command(HalCommand::SimInject(SimInject::DoorUnlockWake), 4_100);
+    assert_eq!(hw_ack.status, AckStatus::Ok);
+    let hw_snap = hw.snapshot(4_100);
+    assert_eq!(hw.power.power_phase(), crate::power::PowerPhase::Quiescing);
+    assert!(!hw_snap.has_flag(MzdFlags::STEALTH_DARK));
+    assert!(!hw_snap.has_flag(MzdFlags::PREWAKE_ACTIVE));
+    assert_eq!(hw_snap.display_power_mode(), DisplayPowerMode::Quiescing);
+}

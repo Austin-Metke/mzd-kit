@@ -430,20 +430,7 @@ impl PowerSupervisor {
         actions
     }
 
-    pub fn on_door_unlock(&mut self, now_ms: u64) -> Vec<PowerAction> {
-        // A repeated unlock report must not extend an active PreWake hold, supersede post-drive
-        // PowerHold, restart PreWake after timeout/shutdown, or cancel a VIP/battery shutdown.
-        // Only a genuine ACC edge can resume an interrupted powerdown.
-        if self.acc_on
-            || !self.cfg.prewake_enabled
-            || self.client_hold_requested
-            || !matches!(self.lifecycle, PowerLifecycle::AccOffDebounce { .. })
-            || self.safe_shutdown.is_seen()
-            || self.has_deferred_shutdown()
-            || self.battery.is_below_low_cutoff()
-        {
-            return Vec::new();
-        }
+    fn enter_prewake(&mut self, now_ms: u64) -> Vec<PowerAction> {
         self.lifecycle = PowerLifecycle::PreWake { started_ms: now_ms };
         let mut actions = vec![PowerAction::SyncStealth {
             stealth_dark: true,
@@ -454,6 +441,55 @@ impl PowerSupervisor {
             actions.push(PowerAction::SetPowerHold(true));
         }
         actions
+    }
+
+    fn door_unlock_preconditions_met(&self) -> bool {
+        !self.acc_on
+            && self.cfg.prewake_enabled
+            && !self.client_hold_requested
+            && !self.safe_shutdown.is_seen()
+            && !self.has_deferred_shutdown()
+            && !self.battery.is_below_low_cutoff()
+    }
+
+    pub fn on_door_unlock(&mut self, now_ms: u64) -> Vec<PowerAction> {
+        // A repeated unlock report must not extend an active PreWake hold, supersede post-drive
+        // PowerHold, restart PreWake after timeout/shutdown, or cancel a VIP/battery shutdown.
+        // Only a genuine ACC edge can resume an interrupted powerdown.
+        if !self.door_unlock_preconditions_met()
+            || !matches!(self.lifecycle, PowerLifecycle::AccOffDebounce { .. })
+        {
+            return Vec::new();
+        }
+        self.enter_prewake(now_ms)
+    }
+
+    /// Virtual-CMU (`mzd-vm`) simulator variant of [`Self::on_door_unlock`].
+    ///
+    /// When `virtual_cmu_profile == true`, `SimInject::Acc { on: false }` uses
+    /// `instant_acc_off = true` and enters `Quiescing(AccOff)` directly (skipping the `3 s`
+    /// real-hardware `AccOffDebounce` window). Allow a subsequent `SimInject::DoorUnlockWake`
+    /// to transition to `PreWake` strictly from `AccOffDebounce`, `Quiescing(AccOff)`, or
+    /// `PoweringDown(AccOff)` while preserving duplicate-`PreWake`, `PowerHold`, `LowVoltage`,
+    /// `SafeShutdown`, deferred-shutdown, and low-battery rejections. Real hardware
+    /// (`virtual_cmu_profile == false`) never invokes this path.
+    pub(crate) fn on_sim_door_unlock(&mut self, now_ms: u64) -> Vec<PowerAction> {
+        let sim_eligible = matches!(
+            self.lifecycle,
+            PowerLifecycle::AccOffDebounce { .. }
+                | PowerLifecycle::Quiescing {
+                    reason: ShutdownReason::AccOff,
+                    ..
+                }
+                | PowerLifecycle::PoweringDown {
+                    reason: ShutdownReason::AccOff,
+                    ..
+                }
+        );
+        if !self.door_unlock_preconditions_met() || !sim_eligible {
+            return Vec::new();
+        }
+        self.enter_prewake(now_ms)
     }
 
     pub fn to_hal_event(&self, now_ms: u64) -> HalEvent {

@@ -714,3 +714,102 @@ fn quiesce_flush_only_arms_on_acc_off_and_retract_preserves_original_deadline() 
     );
     assert!(!lv.awaiting_quiesce_flush());
 }
+
+#[test]
+fn sim_door_unlock_allows_acc_off_quiescing_and_powering_down() {
+    let sim_cfg = PowerConfig {
+        prewake_enabled: true,
+        prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
+        init_acc_on: true,
+    };
+
+    // 1. Virtual-CMU instant AccOff jumps directly into Quiescing(AccOff): on_sim_door_unlock
+    //    transitions to PreWake, while duplicate unlock in PreWake is rejected.
+    let mut p = PowerSupervisor::new(sim_cfg);
+    let _ = p.on_sim_acc_changed(false, IgnitionState::Off, 1_000, false, true);
+    assert_eq!(p.power_phase(), PowerPhase::Quiescing);
+    assert_eq!(p.quiesce_reason(), Some(ShutdownReason::AccOff));
+    // Real-hardware on_door_unlock STILL rejects Quiescing(AccOff).
+    assert!(p.on_door_unlock(1_050).is_empty());
+    assert_eq!(p.power_phase(), PowerPhase::Quiescing);
+
+    let wake = p.on_sim_door_unlock(1_100);
+    assert_eq!(
+        wake,
+        vec![PowerAction::SyncStealth {
+            stealth_dark: true,
+            stealth_muted: true,
+        }]
+    );
+    assert_eq!(p.lifecycle(), PowerLifecycle::PreWake { started_ms: 1_100 });
+    assert_eq!(p.display_power_mode(), DisplayPowerMode::StealthDark);
+    assert!(p.on_sim_door_unlock(5_000).is_empty());
+    assert_eq!(p.lifecycle(), PowerLifecycle::PreWake { started_ms: 1_100 });
+
+    // 2. PoweringDown(AccOff) (power hold already released): on_sim_door_unlock re-asserts
+    //    SetPowerHold(true) and enters PreWake, while real-hardware on_door_unlock rejects.
+    let mut pd = PowerSupervisor::new(sim_cfg);
+    let _ = pd.on_sim_acc_changed(false, IgnitionState::Off, 1_000, false, true);
+    let _ = pd.on_guest_powerdown_ready();
+    assert_eq!(pd.power_phase(), PowerPhase::PoweringDown);
+    assert!(!pd.is_power_hold_active());
+    assert!(pd.on_door_unlock(1_200).is_empty());
+    let wake_pd = pd.on_sim_door_unlock(1_250);
+    assert_eq!(
+        wake_pd,
+        vec![
+            PowerAction::SyncStealth {
+                stealth_dark: true,
+                stealth_muted: true,
+            },
+            PowerAction::SetPowerHold(true),
+        ]
+    );
+    assert_eq!(
+        pd.lifecycle(),
+        PowerLifecycle::PreWake { started_ms: 1_250 }
+    );
+    assert!(pd.is_power_hold_active());
+}
+
+#[test]
+fn sim_door_unlock_rejects_power_hold_low_voltage_safe_shutdown_and_deferred_reverse() {
+    let sim_cfg = PowerConfig {
+        prewake_enabled: true,
+        prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
+        init_acc_on: true,
+    };
+
+    let mut ph = PowerSupervisor::new(sim_cfg);
+    let _ = ph.set_client_power_hold(true, 500);
+    let _ = ph.on_sim_acc_changed(false, IgnitionState::Off, 1_000, false, true);
+    assert_eq!(ph.power_phase(), PowerPhase::PowerHold);
+    assert!(ph.on_sim_door_unlock(1_100).is_empty());
+
+    let mut ss = PowerSupervisor::new(sim_cfg);
+    let _ = ss.on_sim_acc_changed(false, IgnitionState::Off, 1_000, false, true);
+    let _ = ss.on_safe_shutdown(1_050);
+    assert!(ss.on_sim_door_unlock(1_100).is_empty());
+
+    let mut rev_def = PowerSupervisor::new(sim_cfg);
+    let _ = rev_def.on_sim_acc_changed(false, IgnitionState::Off, 1_000, true, true);
+    assert!(rev_def.has_deferred_shutdown());
+    assert!(rev_def.on_sim_door_unlock(1_100).is_empty());
+
+    let mut low_batt = PowerSupervisor::new(sim_cfg);
+    let _ = low_batt.on_battery_mv(LOW_BATTERY_CUTOFF_MV - 100, 500);
+    let _ = low_batt.on_sim_acc_changed(false, IgnitionState::Off, 1_000, false, true);
+    assert!(low_batt.on_sim_door_unlock(1_100).is_empty());
+
+    // LowVoltage quiesce (even if voltage recovers above cutoff and safe_shutdown was never seen)
+    // MUST still reject on_sim_door_unlock because reason != ShutdownReason::AccOff.
+    let mut lv_reason = PowerSupervisor::new(sim_cfg);
+    let _ = lv_reason.set_client_power_hold(true, 100);
+    let _ = lv_reason.on_sim_acc_changed(false, IgnitionState::Off, 200, false, true);
+    let _ = lv_reason.on_battery_sample(LOW_BATTERY_CUTOFF_MV - 100, 300, false);
+    let _ = lv_reason.on_battery_sample(LOW_BATTERY_CUTOFF_MV - 100, 400, false);
+    assert_eq!(lv_reason.quiesce_reason(), Some(ShutdownReason::LowVoltage));
+    let _ = lv_reason.on_battery_sample(12_600, 450, false);
+    assert!(!lv_reason.is_safe_shutdown_seen());
+    assert!(lv_reason.on_sim_door_unlock(500).is_empty());
+}

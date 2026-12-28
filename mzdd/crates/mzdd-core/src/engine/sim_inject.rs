@@ -222,7 +222,11 @@ impl MzdCoreEngine {
             }
             SimInject::Acc { on, ignition } => self.sim_inject_acc(on, ignition, now_ms, out),
             SimInject::DoorUnlockWake => {
-                let acts = self.power.on_door_unlock(now_ms);
+                let acts = if self.cfg.virtual_cmu_profile {
+                    self.power.on_sim_door_unlock(now_ms)
+                } else {
+                    self.power.on_door_unlock(now_ms)
+                };
                 self.apply_power_actions(acts, now_ms, out);
                 out.hal_events.push(HalEvent::DoorUnlockWake);
                 out.hal_events.push(self.power.to_hal_event(now_ms));
