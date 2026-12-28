@@ -1024,3 +1024,107 @@ fn bt_bootstrapping_hydration_stays_suppressed_even_after_early_start_pairing() 
         }
     )));
 }
+
+#[test]
+fn bt_forget_and_clear_all_stale_idle_devices_never_fabricate_bonded_event() {
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let phone = BluetoothDevice {
+        address: "02:00:00:00:00:f1".to_string(),
+        name: "Driver Phone".to_string(),
+        connected: true,
+        connecting: false,
+    };
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Devices(vec![phone.clone()]), 100);
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Ready(true), 200);
+
+    // Driver clicks Forget while Idle -> engine optimistically removes device before async BlueZ
+    // RemoveDevice finishes; an in-flight stale BlueZ Devices snapshot MUST NOT fabricate Bonded.
+    let (forget_ack, _) = eng.handle_command(
+        HalCommand::BtForget {
+            address: phone.address.clone(),
+        },
+        1_000,
+    );
+    assert_eq!(forget_ack.status, AckStatus::Ok);
+    let stale_after_forget =
+        eng.on_bt_backend_update(BtBackendUpdate::Devices(vec![phone.clone()]), 1_050);
+    assert!(
+        !stale_after_forget
+            .hal_events
+            .iter()
+            .any(|e| matches!(e, HalEvent::BtDeviceBonded { .. })),
+        "stale idle Devices after CmdBtForget must NEVER emit EvtBtDeviceBonded: {:?}",
+        stale_after_forget.hal_events
+    );
+
+    // Same guarantee for CmdBtClearAll + in-flight stale Devices while Idle.
+    let (clear_ack, _) = eng.handle_command(HalCommand::BtClearAll, 2_000);
+    assert_eq!(clear_ack.status, AckStatus::Ok);
+    let stale_after_clear = eng.on_bt_backend_update(BtBackendUpdate::Devices(vec![phone]), 2_050);
+    assert!(
+        !stale_after_clear
+            .hal_events
+            .iter()
+            .any(|e| matches!(e, HalEvent::BtDeviceBonded { .. })),
+        "stale idle Devices after CmdBtClearAll must NEVER emit EvtBtDeviceBonded: {:?}",
+        stale_after_clear.hal_events
+    );
+}
+
+#[test]
+fn sim_inject_bt_ssp_tracks_ssp_active_and_bonds_on_respond_ssp() {
+    let mut sim = MzdCoreEngine::new(
+        EngineConfig {
+            allow_sim_inject: true,
+            ..Default::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let (pair_ack, _) = sim.handle_command(HalCommand::BtStartPairing, 1_000);
+    assert_eq!(pair_ack.status, AckStatus::Ok);
+
+    let (inj_ack, inj_out) = sim.handle_command(
+        HalCommand::SimInject(SimInject::BtSsp {
+            address: "02:00:00:00:00:ab".to_string(),
+            name: "Injected Phone".to_string(),
+            passkey: 654_321,
+            clear: false,
+        }),
+        1_100,
+    );
+    assert_eq!(inj_ack.status, AckStatus::Ok);
+    assert!(inj_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtSspRequest {
+            passkey: 654_321,
+            ..
+        }
+    )));
+
+    let (resp_ack, resp_out) = sim.handle_command(
+        HalCommand::BtRespondSsp {
+            address: "02:00:00:00:00:ab".to_string(),
+            accepted: true,
+        },
+        1_200,
+    );
+    assert_eq!(resp_ack.status, AckStatus::Ok);
+    assert!(resp_out
+        .hal_events
+        .iter()
+        .any(|e| matches!(e, HalEvent::BtSspCleared)));
+    assert!(resp_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Bluetooth { devices, .. }
+            if devices.iter().any(|d| d.address.eq_ignore_ascii_case("02:00:00:00:00:AB") && d.connected)
+    )));
+    assert!(resp_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtDeviceBonded {
+            mac,
+            name,
+            connected: true,
+            repaired: false,
+        } if mac == "02:00:00:00:00:AB" && name == "Injected Phone"
+    )));
+}

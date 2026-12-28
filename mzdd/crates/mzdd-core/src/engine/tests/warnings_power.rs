@@ -1067,3 +1067,97 @@ fn display_power_mode_normalizes_crank_ride_through_stealth_and_quiesce_in_shm_a
         }
     )));
 }
+
+#[test]
+fn evt_power_emits_on_power_hold_and_reverse_quiescing_phase_transitions() {
+    // 1. tick_power() AccOffDebounce -> PowerHold (when client_hold_requested was armed while
+    //    Reverse held AccOffDebounce) returns p_acts=[] yet MUST emit EvtPower(PowerHold/Quiescing).
+    let mut eng_hold =
+        MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let _ = eng_hold.on_gpio43_edge(true, 500);
+    let _ = eng_hold.on_gpio106_acc(false, 1_000);
+    let (hold_ack, _) = eng_hold.handle_command(HalCommand::PowerHold { hold: true }, 1_100);
+    assert_eq!(hold_ack.status, AckStatus::Ok);
+    assert_eq!(
+        eng_hold.power.power_phase(),
+        crate::power::PowerPhase::AccOffDebounce
+    );
+
+    let mut tick_out = EngineStepOutput::default();
+    eng_hold.tick_power(1_200, false, &mut tick_out);
+    assert_eq!(
+        eng_hold.power.power_phase(),
+        crate::power::PowerPhase::PowerHold
+    );
+    assert!(
+        tick_out.hal_events.iter().any(|e| matches!(
+            e,
+            HalEvent::Power {
+                power_phase: crate::power::PowerPhase::PowerHold,
+                display_power_mode: DisplayPowerMode::Quiescing,
+                ..
+            }
+        )),
+        "AccOffDebounce -> PowerHold tick_power must emit EvtPower: {:?}",
+        tick_out.hal_events
+    );
+
+    // 2. Engaging Reverse during Quiescing pauses Quiescing -> AccOffDebounce (p_acts=[]) and MUST
+    //    emit EvtPower with quiescing=false, display_power_mode=Awake.
+    let mut eng_rev =
+        MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let _ = eng_rev.on_gpio106_acc(false, 1_000);
+    let _ = eng_rev.tick(1_000 + crate::power::ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(
+        eng_rev.power.power_phase(),
+        crate::power::PowerPhase::Quiescing
+    );
+    let rev_on = eng_rev.on_gpio43_edge(true, 5_000);
+    assert_eq!(
+        eng_rev.power.power_phase(),
+        crate::power::PowerPhase::AccOffDebounce
+    );
+    assert!(
+        rev_on.hal_events.iter().any(|e| matches!(
+            e,
+            HalEvent::Power {
+                power_phase: crate::power::PowerPhase::AccOffDebounce,
+                quiescing: false,
+                display_power_mode: DisplayPowerMode::Awake,
+                ..
+            }
+        )),
+        "Reverse engage during Quiescing must emit EvtPower(Awake): {:?}",
+        rev_on.hal_events
+    );
+
+    // 3. Disengaging Reverse while !acc_on && client_hold_requested (no deferred shutdown)
+    //    transitions AccOffDebounce -> PowerHold (p_acts=[]) and MUST emit EvtPower(PowerHold/Quiescing).
+    let mut eng_rev_hold =
+        MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let _ = eng_rev_hold.on_gpio43_edge(true, 500);
+    let _ = eng_rev_hold.on_gpio106_acc(false, 1_000);
+    let (h2_ack, _) = eng_rev_hold.handle_command(HalCommand::PowerHold { hold: true }, 1_100);
+    assert_eq!(h2_ack.status, AckStatus::Ok);
+    assert_eq!(
+        eng_rev_hold.power.power_phase(),
+        crate::power::PowerPhase::AccOffDebounce
+    );
+    let rev_off = eng_rev_hold.on_gpio43_edge(false, 1_200);
+    assert_eq!(
+        eng_rev_hold.power.power_phase(),
+        crate::power::PowerPhase::PowerHold
+    );
+    assert!(
+        rev_off.hal_events.iter().any(|e| matches!(
+            e,
+            HalEvent::Power {
+                power_phase: crate::power::PowerPhase::PowerHold,
+                display_power_mode: DisplayPowerMode::Quiescing,
+                ..
+            }
+        )),
+        "Reverse disengage with client_hold_requested must emit EvtPower(PowerHold/Quiescing): {:?}",
+        rev_off.hal_events
+    );
+}

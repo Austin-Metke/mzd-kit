@@ -142,6 +142,27 @@ impl BluetoothController {
         }
     }
 
+    pub(super) fn sim_inject_ssp(
+        &mut self,
+        address: String,
+        name: String,
+        passkey: u32,
+        clear: bool,
+        out: &mut EngineStepOutput,
+    ) {
+        if clear {
+            self.ssp_active = None;
+            out.hal_events.push(HalEvent::BtSspCleared);
+        } else {
+            self.ssp_active = Some((address.clone(), name.clone(), passkey));
+            out.hal_events.push(HalEvent::BtSspRequest {
+                address,
+                name,
+                passkey,
+            });
+        }
+    }
+
     fn handle_adapter_state(
         &mut self,
         discoverable: bool,
@@ -254,9 +275,7 @@ impl BluetoothController {
                 }
                 if !suppress_initial_hydration {
                     let norm = d.address.trim().to_ascii_uppercase();
-                    if !norm.is_empty()
-                        && (!self.session.is_open() || self.session.record_bonded_once(&norm))
-                    {
+                    if !norm.is_empty() && self.session.record_bonded_once(&norm) {
                         newly_bonded.push((norm, d.name.clone(), d.connected));
                     }
                 }

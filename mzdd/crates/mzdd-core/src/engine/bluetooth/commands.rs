@@ -154,9 +154,7 @@ impl BluetoothController {
                         connected: true,
                         connecting: false,
                     });
-                    if !norm.is_empty()
-                        && (!self.session.is_open() || self.session.record_bonded_once(&norm))
-                    {
+                    if !norm.is_empty() && self.session.record_bonded_once(&norm) {
                         bonded_ev = Some(HalEvent::BtDeviceBonded {
                             mac: norm,
                             name,

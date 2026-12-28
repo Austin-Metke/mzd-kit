@@ -115,7 +115,7 @@ impl SimBtState {
                         connected: true,
                         connecting: false,
                     });
-                    if !self.is_pairing_active() || self.record_session_bond_once(&norm) {
+                    if self.record_session_bond_once(&norm) {
                         bonded_ev = Some(HalEvent::BtDeviceBonded {
                             mac: norm,
                             name,

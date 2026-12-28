@@ -492,7 +492,7 @@ Additive, strictly read-only fixed-size C-ABI telemetry events gated behind `MZD
 
 Additive edge-triggered Bluetooth pairing events gated strictly behind client capability opt-in so legacy Guests that omit `MZD_GUEST_CAP_BT_PAIRING_EVENTS` (`1 << 3`) in `CmdGuestReady { caps }` **never** receive `0x0023` or `0x0024`:
 
-- **`EvtBtDeviceBonded` (`0x0023`, fixed `4 B` `struct mzd_evt_bt_device_bonded` + `BT_ADDRESS` + opt `BT_NAME`):** Emitted authoritatively by Layer 1 (`mzdd` and `mzd-vm`) whenever a Bluetooth device is newly bonded or re-paired during an active pairing session (`flags`: `bit 0` = `MZD_BT_BONDED_FLAG_CONNECTED`, `bit 1` = `MZD_BT_BONDED_FLAG_REPAIRED`). Pre-existing bonds observed at cold boot or during idle snapshots never emit `EvtBtDeviceBonded`, removing the need for Guests to diff `EvtBluetooth` device lists or guess whether a same-MAC re-pair occurred.
+- **`EvtBtDeviceBonded` (`0x0023`, fixed `4 B` `struct mzd_evt_bt_device_bonded` + `BT_ADDRESS` + opt `BT_NAME`):** Emitted authoritatively by Layer 1 (`mzdd` and `mzd-vm`) whenever a Bluetooth device is newly bonded or re-paired during an active pairing session (`flags`: `bit 0` = `MZD_BT_BOND_FLAG_CONNECTED`, `bit 1` = `MZD_BT_BOND_FLAG_REPAIRED`). Pre-existing bonds observed at cold boot or during idle snapshots never emit `EvtBtDeviceBonded`, removing the need for Guests to diff `EvtBluetooth` device lists or guess whether a same-MAC re-pair occurred.
 - **`EvtBtPairingEnded` (`0x0024`, fixed `4 B` `struct mzd_evt_bt_pairing_ended`):** Emitted authoritatively whenever an active Layer-1 pairing window closes, carrying `reason: u8` (`0` = `Bonded`, `1` = `Cancelled`, `2` = `TimedOut`, `3` = `Fault`).
 
 ---

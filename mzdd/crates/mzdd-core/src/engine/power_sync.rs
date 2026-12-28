@@ -142,6 +142,8 @@ impl MzdCoreEngine {
                     self.dual_rev.primary_source()
                 ),
             );
+            let prev_phase = self.power.power_phase();
+            let prev_display_mode = self.power.display_power_mode();
             let was_quiescing = self.power.is_quiescing();
             if self.backlight.set_reverse(rev_now, now_ms) {
                 out.desired_pwm = Some(self.effective_lvds_pwm());
@@ -161,8 +163,14 @@ impl MzdCoreEngine {
                     out.lvds_wake_requested = true;
                 }
             }
+            let power_changed = !p_acts.is_empty()
+                || self.power.power_phase() != prev_phase
+                || self.power.display_power_mode() != prev_display_mode
+                || self.power.is_quiescing() != was_quiescing;
             if !p_acts.is_empty() {
                 self.apply_power_actions(p_acts, now_ms, out);
+            }
+            if power_changed {
                 out.hal_events.push(self.power.to_hal_event(now_ms));
             }
             if rev_now {
@@ -327,6 +335,7 @@ impl MzdCoreEngine {
         let prev_acc = self.power.acc_on();
         let prev_ign = self.power.ignition;
         let prev_phase = self.power.power_phase();
+        let prev_display_mode = self.power.display_power_mode();
         let prev_acc_off_since = self.power.acc_off_since_ms();
         let was_stealth_dark = self.power.is_stealth_dark();
         let was_quiescing = self.power.is_quiescing();
@@ -357,6 +366,7 @@ impl MzdCoreEngine {
         if self.power.ignition != prev_ign
             || self.power.acc_on() != prev_acc
             || self.power.power_phase() != prev_phase
+            || self.power.display_power_mode() != prev_display_mode
             || had_actions
         {
             out.hal_events.push(self.power.to_hal_event(now_ms));
@@ -445,6 +455,8 @@ impl MzdCoreEngine {
 
     pub(super) fn tick_power(&mut self, now_ms: u64, rev: bool, out: &mut EngineStepOutput) {
         let prev_phase = self.power.power_phase();
+        let prev_display_mode = self.power.display_power_mode();
+        let was_quiescing = self.power.is_quiescing();
         let was_ss_pending = self.power.is_safe_shutdown_pending();
         let was_ss_seen = self.power.is_safe_shutdown_seen();
         let was_deferred = self.power.has_deferred_shutdown();
@@ -500,8 +512,14 @@ impl MzdCoreEngine {
                 out,
             );
         }
+        let power_changed = !p_acts.is_empty()
+            || new_phase != prev_phase
+            || self.power.display_power_mode() != prev_display_mode
+            || self.power.is_quiescing() != was_quiescing;
         if !p_acts.is_empty() {
             self.apply_power_actions(p_acts, now_ms, out);
+        }
+        if power_changed {
             out.hal_events.push(self.power.to_hal_event(now_ms));
         }
         if self.power.is_safe_shutdown_seen() != was_ss_seen {

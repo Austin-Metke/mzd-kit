@@ -271,17 +271,7 @@ impl MzdCoreEngine {
                 name,
                 passkey,
                 clear,
-            } => {
-                out.hal_events.push(if clear {
-                    HalEvent::BtSspCleared
-                } else {
-                    HalEvent::BtSspRequest {
-                        address,
-                        name,
-                        passkey,
-                    }
-                });
-            }
+            } => self.bt.sim_inject_ssp(address, name, passkey, clear, out),
             SimInject::BtDevices(devices) => self.bt.sim_set_devices(devices, out),
         }
     }
