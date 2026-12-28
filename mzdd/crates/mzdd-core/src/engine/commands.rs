@@ -470,8 +470,10 @@ impl MzdCoreEngine {
         if !self.cfg.allow_sim_inject {
             err_ack(AckStatus::Unsupported, "sim_inject disabled on hardware")
         } else {
-            self.apply_sim_inject(inj, now_ms, out);
-            ok_ack("sim injected", false)
+            match self.apply_sim_inject(inj, now_ms, out) {
+                Ok(()) => ok_ack("sim injected", false),
+                Err(ack) => ack,
+            }
         }
     }
 

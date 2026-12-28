@@ -311,7 +311,7 @@ fn create_nonblocking_unix_socket() -> io::Result<RawFd> {
     Ok(fd)
 }
 
-/// Non-blocking Layer-1 input publisher (`mzdd` / `mzdd-sim`) broadcasting 16-byte events.
+/// Non-blocking Layer-1 input publisher (`mzdd` / `mzd-vm`) broadcasting 16-byte events.
 pub struct InputServer {
     listen_fd: RawFd,
     clients: Vec<RawFd>,

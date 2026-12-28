@@ -27,7 +27,7 @@ When the default optional `mzdd` daemon is enabled, Layer-1 daemons bind every `
 
 **Optional external CarPlay sidecar (strictly outside `/run/mzd/`):** `aeharding/cprxd` is quarantined in `/run/cprxd/` (`0750`), where `cprxd` binds `/run/cprxd/control.sock` and `/run/cprxd/hid.sock` (`0660`, see §8). Core `mzd-kit` has zero JSON and zero `cprxd` coupling.
 
-**macOS dev/sim parity (`mzd-vm`):** `mzd-vm` is the single user-facing virtual CMU simulator (implementing a pure API-level `/run/mzd/*` mock verified against real trace-driven `mzdd-core` by `mzd-conformance`; `mzdd-sim` remains as an internal/legacy binary until downstream repos migrate). Where Darwin lacks `AF_UNIX` `SOCK_SEQPACKET`, `mzd-protocol` transparently carries the exact same 16-byte `input.sock` records and `[MzdHalHdr(16) || payload]` `hal.sock` frames over `AF_UNIX` `SOCK_STREAM`.
+**macOS dev/sim parity (`mzd-vm`):** `mzd-vm` is the single unified virtual CMU simulator, running the exact production `mzdd-core::MzdCoreEngine` and `MzdRuntimeServer` state machines directly (verified against trace-driven raw VIP/GPIO `mzdd-core` by `mzd-conformance`). Where Darwin lacks `AF_UNIX` `SOCK_SEQPACKET`, `mzd-protocol` transparently carries the exact same 16-byte `input.sock` records and `[MzdHalHdr(16) || payload]` `hal.sock` frames over `AF_UNIX` `SOCK_STREAM`.
 
 **Environment exported to every Guest:** `MZD_DRM_DEVICE` (discovered `imx-drm` KMS node — **never** hardcode `/dev/dri/card0`), `MZD_RUN_DIR` (default `/run/mzd`, overridden by `mzd-vm`), `MZD_GUEST_ID`, and `MZD_GUEST_DIR` (default `/var/lib/mzd/guest/$MZD_GUEST_ID`). Inside `mzd-vm` only (never on car hardware), `MZD_SIM_DISPLAY_SHM` is also exported (see §7.4).
 
@@ -273,7 +273,7 @@ Strictly low-rate (`~0–5 msgs/s`) — **never carries 100 Hz input or pixel da
 | `0x0168` | `CmdDumpFlightRecorder` | `0 B` | Streams bounded `64 KiB` flight-recorder ring via `EvtFlightRecorder` (`0x0013`) |
 | `0x0169` | `CmdEnterBootMenu` | `0 B` | Interlock-guarded reboot/handover into standalone `mzd-boot` menu (stationary `0 km/h`, `ACC ON`, not Reverse) |
 | `0x0170` | `CmdCameraTestPattern` | `4 B`: `[enabled:u8]` | Bench diagnostic only; rejected while moving or in Reverse |
-| `0x0F00` | `CmdSimInject` | `4 B` `[sim_kind:u8]` + body | **Simulator only (`mzd-vm`/`mzdd-sim`)**; real `mzdd` ALWAYS fails closed with `Unsupported` |
+| `0x0F00` | `CmdSimInject` | `4 B` `[sim_kind:u8]` + body | **Simulator only (`mzd-vm`)**; real `mzdd` ALWAYS fails closed with `Unsupported` |
 <!-- generated:protocol-hal-commands:end -->
 
 ### 6.4 TLV Tag Registry (`u16`)

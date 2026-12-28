@@ -42,6 +42,14 @@ impl BatteryMonitor {
         self.low_voltage_streak = 0;
     }
 
+    /// Clear battery telemetry in virtual CMU simulator mode when `battery 0` is injected.
+    pub(crate) fn clear_for_sim(&mut self) {
+        self.mv = None;
+        self.ts_ms = None;
+        self.seen_calibrated = false;
+        self.low_voltage_streak = 0;
+    }
+
     /// Accept one calibrated 12 V rail sample (`5_000..=20_000 mV`).
     /// Implausible values (such as CAN SNA `0xFFFF`) return `None` without refreshing timestamps
     /// or clearing `low_voltage_streak`.

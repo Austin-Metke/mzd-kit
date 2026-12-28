@@ -19,6 +19,7 @@ pub(super) struct TelemetryController {
     speed_kph_x10: u16,
     steering_deg_x10: i16,
     gear: VehicleGear,
+    prev_non_reverse_gear: VehicleGear,
     parking_brake: bool,
     powertrain: PowertrainTelemetry,
     keyless_driver: KeylessDriverEvent,
@@ -38,6 +39,7 @@ impl TelemetryController {
             speed_kph_x10: 0,
             steering_deg_x10: 0,
             gear: VehicleGear::Park,
+            prev_non_reverse_gear: VehicleGear::Park,
             parking_brake: true,
             powertrain: PowertrainTelemetry::default(),
             keyless_driver: KeylessDriverEvent::default(),
@@ -354,6 +356,32 @@ impl TelemetryController {
         out.hal_events.push(HalEvent::GnssFix(fix));
     }
 
+    pub(super) fn seed_virtual_cmu_baseline(
+        &mut self,
+        caps: VehicleCapabilitiesEvent,
+        keyless: KeylessDriverEvent,
+        parking: ParkingSensorsEvent,
+        dynamics: VehicleDynamicsEvent,
+        clock: VehicleClockEvent,
+    ) {
+        self.vehicle_capabilities = caps;
+        self.keyless_driver = keyless;
+        self.parking_sensors = parking;
+        self.dynamics.seed_sim_baseline(dynamics);
+        self.clock.seed_sim_baseline(clock);
+    }
+
+    pub(super) fn sim_on_reverse_gear(&mut self, engaged: bool) {
+        if engaged {
+            if self.gear != VehicleGear::Reverse {
+                self.prev_non_reverse_gear = self.gear;
+            }
+            self.gear = VehicleGear::Reverse;
+        } else if self.gear == VehicleGear::Reverse {
+            self.gear = self.prev_non_reverse_gear;
+        }
+    }
+
     pub(super) fn sim_set_vehicle(
         &mut self,
         speed_kph_x10: u16,
@@ -364,6 +392,9 @@ impl TelemetryController {
         self.speed_kph_x10 = speed_kph_x10;
         self.steering_deg_x10 = steering_deg_x10;
         self.gear = gear;
+        if gear != VehicleGear::Reverse {
+            self.prev_non_reverse_gear = gear;
+        }
         self.parking_brake = parking_brake;
     }
 

@@ -538,6 +538,21 @@ impl WarningController {
         }
     }
 
+    pub(super) fn seed_virtual_cmu_baseline(
+        &mut self,
+        body: BodyLightingWipersEvent,
+        safety: SafetyAdasEvent,
+        warnings: VehicleWarningsEvent,
+    ) {
+        self.body_lighting_wipers = body;
+        self.body_sim_source_mask = body.valid_mask;
+        self.safety_adas = safety;
+        self.safety_adas_sim_source_mask = safety.valid_mask;
+        self.vehicle_warnings = warnings;
+        self.vehicle_warnings_sim = warnings;
+        self.vehicle_warnings_sim_override_mask = warnings.valid_mask;
+    }
+
     pub(super) fn recompute_all_gates(
         &mut self,
         now_ms: u64,

@@ -104,7 +104,7 @@ Inside `mzd-vm` on macOS, `GlDisplay::open()` creates an offscreen **OpenGL 2.1 
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Default runtime directory owned by Layer 1 (`mzd-kit`).
 pub const DEFAULT_RUN_DIR: &str = "/run/mzd";
-/// Environment variable overriding [`DEFAULT_RUN_DIR`] (used by `mzdd-sim` / `mzd-vm`).
+/// Environment variable overriding [`DEFAULT_RUN_DIR`] (used by `mzd-vm`).
 pub const ENV_RUN_DIR: &str = "MZD_RUN_DIR";
 /// Environment variable specifying the discovered `imx-drm` KMS node.
 pub const ENV_DRM_DEVICE: &str = "MZD_DRM_DEVICE";
@@ -331,7 +331,7 @@ impl StateShmReader {
 #### `StateShmWriter` (struct)
 
 ```rust
-/// Single-writer seqlock publisher used by `mzdd` and `mzdd-sim`.
+/// Single-writer seqlock publisher used by `mzdd` and `mzd-vm`.
 pub struct StateShmWriter {
     /* private fields */
 }
@@ -454,7 +454,7 @@ impl MzdInputEvent {
 #### `InputServer` (struct)
 
 ```rust
-/// Non-blocking Layer-1 input publisher (`mzdd` / `mzdd-sim`) broadcasting 16-byte events.
+/// Non-blocking Layer-1 input publisher (`mzdd` / `mzd-vm`) broadcasting 16-byte events.
 pub struct InputServer {
     /* private fields */
 }
@@ -2151,7 +2151,7 @@ impl HalEvent {
 #### `SimInject` (enum)
 
 ```rust
-/// Simulator-only hardware injection event (`0x0F00`, honored ONLY by `mzdd-sim`;
+/// Simulator-only hardware injection event (`0x0F00`, honored ONLY by `mzd-vm`;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimInject {
     Reverse { engaged: bool, source: ReverseSource },
@@ -2312,7 +2312,7 @@ impl HalClient {
 #### `HalServer` (struct)
 
 ```rust
-/// Non-blocking Layer-1 binary server for `/run/mzd/hal.sock` (`mzdd` / `mzdd-sim`).
+/// Non-blocking Layer-1 binary server for `/run/mzd/hal.sock` (`mzdd` / `mzd-vm`).
 pub struct HalServer {
     /* private fields */
 }
@@ -2941,7 +2941,7 @@ pub enum VerificationStatus {
     VerifiedOnCar,
     /// Proven on real Mazda Connect Gen-1 bench CMU silicon (no vehicle CAN/BCM) with in-repo evidence.
     VerifiedOnBench,
-    /// Implemented in `mzd-vm` / `mzdd-sim` only; not yet confirmed on car or bench hardware.
+    /// Implemented in `mzd-vm` only; not yet confirmed on car or bench hardware.
     SimulatorOnly,
     /// Known to exist in Stock Mazda Connect firmware, not yet decoded or wired in `mzd-kit`.
     KnownInStockNotDecoded,

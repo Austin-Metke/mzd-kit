@@ -734,7 +734,7 @@ fn hud_status_and_vehicle_warnings_engine_lifecycle_owner_replay_and_sim_inject(
     // 3. Invalid SimInject payloads are silent no-ops; valid SimInject + zero-mask reset work.
     assert_hud_and_warnings_sim_inject_lifecycle(&mut eng);
 
-    // Verified-policy engine matching `mzdd-sim --with-hud`
+    // Verified-policy engine matching `mzd-vm` virtual CMU HUD profile
     assert_verified_hud_sim_inject_settings_parity(&mut eng);
 
     // 4. Persisted hw-prefs hud_equipped=Some(false) hydrates initial hud_status cleanly.

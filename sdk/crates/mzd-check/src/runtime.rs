@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Live `PROTOCOL_V1` runtime conformance probe — runs identically against BOTH `mzd-vm` /
-//! `mzdd-sim` and real Mazda Connect Gen-1 bench CMU (`/run/mzd` or `$MZD_RUN_DIR`).
+//! Live `PROTOCOL_V1` runtime conformance probe — runs identically against BOTH `mzd-vm`
+//! and real Mazda Connect Gen-1 bench CMU (`/run/mzd` or `$MZD_RUN_DIR`).
 //!
 //! Speaks canonical `mzd-protocol` binary C-ABI + TLV codecs (`state.shm`, `hal.sock`, `input.sock`).
 

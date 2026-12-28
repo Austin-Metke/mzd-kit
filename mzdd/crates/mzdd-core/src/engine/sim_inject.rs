@@ -2,10 +2,11 @@
 //! Single-destructure exhaustive simulator-only `HalCommand::SimInject` router (zero wildcards).
 
 use super::state::MzdCoreEngine;
-use super::types::EngineStepOutput;
+use super::types::{err_ack, EngineStepOutput};
 use mzd_protocol::{
-    HalEvent, IgnitionState, MzdInputEvent, RadioBand, ReverseSource, SimInject, TimeObservation,
-    VehicleGear, INPUT_FLAG_SIM,
+    AckStatus, HalAck, HalEvent, IgnitionState, MzdInputEvent, RadioBand, ReverseSource, SimInject,
+    TimeObservation, VehicleGear, VehicleSettingKey, VehicleSettingValue, EEM_VALID_UNITS,
+    INPUT_FLAG_SIM, MAX_PLAUSIBLE_BATTERY_MV,
 };
 
 struct SimTunerSnapshot {
@@ -26,31 +27,21 @@ impl MzdCoreEngine {
         out: &mut EngineStepOutput,
     ) {
         let was_acc = self.power.acc_on();
+        let was_stealth_dark = self.power.is_stealth_dark();
+        let was_quiescing = self.power.is_quiescing();
         let rev = self.dual_rev.is_effective_reverse();
-        let acts = self.power.on_ignition(ignition, now_ms);
+        let acts =
+            self.power
+                .on_sim_acc_changed(on, ignition, now_ms, rev, self.cfg.virtual_cmu_profile);
         self.apply_power_actions(acts, now_ms, out);
-        let acts2 = self.power.on_acc_changed_with_reverse(on, now_ms, rev);
-        self.apply_power_actions(acts2, now_ms, out);
-        if was_acc && !self.power.acc_on() {
-            self.oem.settings.clear_pending_tx();
-            self.hud.clear_for_safety(
-                "acc_off",
-                &mut self.oem,
-                &mut self.hud_tx,
-                now_ms,
-                &mut self.flight,
-                out,
-            );
-            self.hud_tx.on_power_sleep();
-        } else if !was_acc && self.power.acc_on() {
-            self.oem.settings.clear_pending_tx();
-            self.hud_tx.on_power_sleep();
-        }
-        if !was_acc && self.power.acc_on() && self.backlight.on_acc_on(now_ms) {
-            out.desired_pwm = Some(self.effective_lvds_pwm());
-            out.hal_events
-                .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
-        }
+        self.sync_audio_and_display_on_acc_transition(
+            was_acc,
+            was_stealth_dark,
+            was_quiescing,
+            now_ms,
+            out,
+        );
+        self.sync_camera_power(now_ms, out);
         out.hal_events.push(self.power.to_hal_event(now_ms));
         out.hal_events.push(self.lifecycle_event(now_ms));
         self.evaluate_drm_failover(now_ms, out);
@@ -78,21 +69,47 @@ impl MzdCoreEngine {
                 self.dual_rev.set_vip(engaged);
             }
             ReverseSource::Sim => {
-                self.dual_rev.set_sim(engaged);
+                if engaged {
+                    self.dual_rev.set_sim(true);
+                } else {
+                    self.dual_rev.set_gpio(false);
+                    self.dual_rev.set_vip(false);
+                    self.dual_rev.set_sim(false);
+                }
             }
+        }
+        if self.cfg.virtual_cmu_profile {
+            self.telem
+                .sim_on_reverse_gear(self.dual_rev.is_effective_reverse());
         }
         self.sync_reverse_change(now_ms, out);
     }
 
-    fn sim_inject_battery_mv(&mut self, mv: u16, now_ms: u64, out: &mut EngineStepOutput) {
-        let rev = self.dual_rev.is_effective_reverse();
-        let (accepted, acts) = self.power.on_battery_sample(mv, now_ms, rev);
-        if accepted.is_some() {
-            self.apply_power_actions(acts, now_ms, out);
+    fn sim_inject_battery_mv(
+        &mut self,
+        mv: u16,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) -> Result<(), HalAck> {
+        if mv > MAX_PLAUSIBLE_BATTERY_MV {
+            return Err(err_ack(
+                AckStatus::InvalidValue,
+                "battery_mv exceeds 20000 mV",
+            ));
+        }
+        if mv == 0 && self.cfg.virtual_cmu_profile {
+            self.power.clear_battery_for_sim();
+        } else {
+            let rev = self.dual_rev.is_effective_reverse();
+            let (accepted, acts) = self.power.on_battery_sample(mv, now_ms, rev);
+            if accepted.is_some() {
+                self.apply_power_actions(acts, now_ms, out);
+            }
         }
         out.hal_events.push(self.power.to_hal_event(now_ms));
         out.hal_events.push(self.lifecycle_event(now_ms));
         self.evaluate_drm_failover(now_ms, out);
+        Ok(())
     }
 
     fn sim_inject_vehicle(
@@ -160,16 +177,40 @@ impl MzdCoreEngine {
         out.hal_events.push(self.time_sources.record(obs));
     }
 
+    fn sim_inject_energy_economy(
+        &mut self,
+        ev: mzd_protocol::EnergyEconomyEvent,
+        out: &mut EngineStepOutput,
+    ) {
+        let sync_dist = self.cfg.virtual_cmu_profile
+            && !ev.is_empty()
+            && (ev.valid_mask & EEM_VALID_UNITS) != 0
+            && matches!(ev.dist_unit_cfg, 1 | 2);
+        let dist_miles = ev.dist_unit_cfg == 2;
+        let merged = self.eco.set_sim_eco(ev);
+        if !merged.is_empty() {
+            out.hal_events.push(HalEvent::EnergyEconomy(merged));
+        }
+        if sync_dist {
+            if let Some(setting_ev) = self.oem.settings.set_sim_value(
+                VehicleSettingKey::DistanceUnitMiles,
+                VehicleSettingValue::Bool(dist_miles),
+            ) {
+                out.hal_events.push(setting_ev);
+            }
+        }
+    }
+
     pub(super) fn apply_sim_inject(
         &mut self,
         inj: SimInject,
         now_ms: u64,
         out: &mut EngineStepOutput,
-    ) {
+    ) -> Result<(), HalAck> {
         // Single-destructure exhaustive match over all `SimInject` variants (zero wildcards).
         match inj {
             SimInject::Reverse { engaged, source } => {
-                self.sim_inject_reverse(engaged, source, now_ms, out)
+                self.sim_inject_reverse(engaged, source, now_ms, out);
             }
             SimInject::Acc { on, ignition } => self.sim_inject_acc(on, ignition, now_ms, out),
             SimInject::DoorUnlockWake => {
@@ -178,7 +219,7 @@ impl MzdCoreEngine {
                 out.hal_events.push(HalEvent::DoorUnlockWake);
                 out.hal_events.push(self.power.to_hal_event(now_ms));
             }
-            SimInject::BatteryMv { mv } => self.sim_inject_battery_mv(mv, now_ms, out),
+            SimInject::BatteryMv { mv } => self.sim_inject_battery_mv(mv, now_ms, out)?,
             SimInject::Vehicle {
                 speed_kph_x10,
                 steering_deg_x10,
@@ -241,12 +282,7 @@ impl MzdCoreEngine {
             }
             SimInject::Powertrain(delta) => self.telem.sim_inject_powertrain(delta, out),
             SimInject::GnssFix(fix) => self.telem.sim_inject_gnss_fix(fix, now_ms, out),
-            SimInject::EnergyEconomy(ev) => {
-                let merged = self.eco.set_sim_eco(ev);
-                if !merged.is_empty() {
-                    out.hal_events.push(HalEvent::EnergyEconomy(merged));
-                }
-            }
+            SimInject::EnergyEconomy(ev) => self.sim_inject_energy_economy(ev, out),
             SimInject::Maintenance(ev) => {
                 let merged = self.eco.set_sim_maint(ev);
                 if !merged.is_empty() {
@@ -274,5 +310,6 @@ impl MzdCoreEngine {
             } => self.bt.sim_inject_ssp(address, name, passkey, clear, out),
             SimInject::BtDevices(devices) => self.bt.sim_set_devices(devices, out),
         }
+        Ok(())
     }
 }

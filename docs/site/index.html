@@ -3256,7 +3256,7 @@ cargo run --release --bin mzd-pack -- pack \
                 <a class="cap-spec-link" href="https://github.com/aeharding/mzd-kit/issues/10" target="_blank" rel="noopener" title="Issue #10">Track #10 &rarr;</a>
               </div>
             </article>
-            <article class="cap-card" data-status="sim" data-search="power &amp; storage simulator test triggers simulator only simulator only script fake reverse shifts, knob twists, low-battery events, and radio stations inside the laptop simulator for automated testing. permanently disabled on real cars. `cmdsiminject` (`0x0f00`) works only in `mzd-vm`/`mzdd-sim`; real hardware `mzdd` always fails closed with `ackstatus::unsupported`. os → car">
+            <article class="cap-card" data-status="sim" data-search="power &amp; storage simulator test triggers simulator only simulator only script fake reverse shifts, knob twists, low-battery events, and radio stations inside the laptop simulator for automated testing. permanently disabled on real cars. `cmdsiminject` (`0x0f00`) works only in `mzd-vm`; real hardware `mzdd` always fails closed with `ackstatus::unsupported`. os → car">
               <div class="cap-card-meta">
                 <span class="cap-badge dot-sim" title="Simulator only"><span class="cap-dot" aria-hidden="true"></span>Simulator only</span>
                 <span class="cap-dir-chip" title="Control or output sent from your OS to the car">OS → Car</span>
@@ -3266,7 +3266,7 @@ cargo run --release --bin mzd-pack -- pack \
               <div class="cap-card-foot">
                 <details class="cap-tech">
                   <summary>Technical details</summary>
-                  <p class="cap-tech-body"><code>CmdSimInject</code> (<code>0x0F00</code>) works only in <code>mzd-vm</code>/<code>mzdd-sim</code>; real hardware <code>mzdd</code> always fails closed with <code>AckStatus::Unsupported</code>.</p>
+                  <p class="cap-tech-body"><code>CmdSimInject</code> (<code>0x0F00</code>) works only in <code>mzd-vm</code>; real hardware <code>mzdd</code> always fails closed with <code>AckStatus::Unsupported</code>.</p>
                 </details>
                 <a class="cap-spec-link" href="#hal-sock" data-api-anchor="#hal-sock" data-from-cap="power-and-storage" title="Open PROTOCOL_V1 §6.3 (0x0F00) in API Reference">Wire spec &rarr;</a>
               </div>
@@ -4014,7 +4014,7 @@ cargo run --release --bin mzd-pack -- pack \
           </div>
           <div class="card">
             <h4><span class="badge b-green">LIVE</span> <code>mzdd/</code> — Optional HAL Daemon &amp; <code>libmzd</code></h4>
-            <p>Zero-<code>serde</code> optional default daemon plus a clean <code>libmzd</code> library boundary (<code>mzd-hal-mazda-gen1</code> / <code>mzdd-core</code>) for VIP SPI, GPIO, TAU/Bose audio, LVDS PWM, <code>DO_WDI</code>, and safe-by-default Reverse failover, plus 1:1 simulator <code>mzdd-sim</code>.</p>
+            <p>Zero-<code>serde</code> optional default daemon plus a clean <code>libmzd</code> library boundary (<code>mzd-hal-mazda-gen1</code> / <code>mzdd-core</code>) for VIP SPI, GPIO, TAU/Bose audio, LVDS PWM, <code>DO_WDI</code>, and safe-by-default Reverse failover (shared directly by <code>mzd-vm</code>).</p>
           </div>
           <div class="card">
             <h4><span class="badge b-cyan">LIVE</span> <code>sdk/</code> — Binary Contract &amp; Tools</h4>
@@ -4474,7 +4474,7 @@ mzdctl set-radio-coex wifi
 mzdctl diag
 mzdctl reboot-stock
 
-<span class="c-com"># Simulator injection (0x0F00 — honored by mzdd-sim, rejected by in-car mzdd)</span>
+<span class="c-com"># Simulator injection (0x0F00 — honored by mzd-vm, rejected by in-car mzdd)</span>
 mzdctl inject reverse on
 mzdctl inject acc on run
 mzdctl inject speed <span class="c-num">54.5</span> --steer <span class="c-num">-12.0</span> --gear drive
@@ -4499,7 +4499,7 @@ mzdctl inject touch down <span class="c-num">400</span> <span class="c-num">240<
 mzd-check elf target/armv7-unknown-linux-gnueabihf/release/hello-cmu --max-glibc <span class="c-num">2.34</span>
 mzd-check manifest sdk/templates/hello-cmu/mzd-guest.toml
 
-<span class="c-com"># Run live PROTOCOL_V1 conformance against mzdd-sim or mzd-vm</span>
+<span class="c-com"># Run live PROTOCOL_V1 conformance against mzd-vm</span>
 mzd-check live --run-dir /tmp/mzd-sim --test-sim-interlocks --require-healthy
 mzd-vm run -- mzd-check live --test-sim-interlocks
 

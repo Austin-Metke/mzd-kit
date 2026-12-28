@@ -30,7 +30,7 @@ use mzd_protocol::{
 use std::path::Path;
 use std::sync::Arc;
 
-/// Complete deterministic Layer-1 engine shared 1:1 between `mzdd` and `mzdd-sim`.
+/// Complete deterministic Layer-1 engine shared 1:1 between `mzdd` and `mzd-vm`.
 pub struct MzdCoreEngine {
     pub(super) cfg: EngineConfig,
     pub dual_rev: Arc<DualSourceReverse>,
@@ -226,6 +226,16 @@ impl MzdCoreEngine {
     /// Latched `EvtSafetyAndAdas` (`0x001B`) snapshot accumulated from `0x010C`/`0x0106`/`0x0102`/`0x0120`.
     pub const fn safety_adas(&self) -> SafetyAdasEvent {
         self.warnings.safety_adas()
+    }
+
+    /// Current rear backup camera signal lock state (`Unknown`, `NoSignal`, `Locked`).
+    pub const fn camera_signal(&self) -> CameraSignalState {
+        self.cam.signal()
+    }
+
+    /// True when this engine runs under `mzd-vm`'s virtual CMU simulator profile.
+    pub const fn is_virtual_cmu(&self) -> bool {
+        self.cfg.virtual_cmu_profile
     }
 
     /// True once a real OEM backup camera (`CameraSignalState::Locked`) has ever been observed

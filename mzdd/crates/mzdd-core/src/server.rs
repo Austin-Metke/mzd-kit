@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Shared zero-polling-sleep binary IPC server reactor for `mzdd` and `mzdd-sim`.
+//! Shared zero-polling-sleep binary IPC server reactor for `mzdd` and `mzd-vm`.
 //!
 //! Safety & performance invariants:
 //! - Preserves exact `mzd-protocol` socket/SHM permissions (`state.shm` `0640` via `O_NOFOLLOW` +
@@ -23,7 +23,7 @@ mod wakeup;
 #[cfg(test)]
 mod tests;
 
-pub use clients::{ClientSlot, MAX_HAL_CLIENTS};
+pub use clients::{ClientSlot, MAX_HAL_CLIENTS, MAX_SIM_HAL_CLIENTS};
 pub use outbound::{HAL_SOCK_BUF_BYTES, MAX_PENDING_FRAMES};
 pub use persistence::{sync_guest_directory, GUEST_READY_FILE};
 pub use wakeup::{WakeupHandle, WakeupSignal};
@@ -66,6 +66,7 @@ pub struct MzdRuntimeServer {
     pub input_server: InputServer,
     pub hal_server: HalServer,
     pub clients: Vec<ClientSlot>,
+    pub(super) max_clients: usize,
     pub(super) next_client_id: u64,
     pub wakeup: WakeupSignal,
     wakeup_closed: Arc<AtomicBool>,
@@ -86,6 +87,25 @@ impl MzdRuntimeServer {
     /// Bind all 3 runtime endpoints (`state.shm` `0640`, `input.sock` `0660`, `hal.sock` `0660`)
     /// immediately (`< 5 ms`, BEFORE any hardware bus settle).
     pub fn bind(run_dir: &Path, guest_dir: PathBuf, engine: MzdCoreEngine) -> io::Result<Self> {
+        Self::bind_with_options(
+            run_dir,
+            guest_dir,
+            engine,
+            MAX_HAL_CLIENTS,
+            Arc::new(AtomicU64::new(0)),
+        )
+    }
+
+    /// Bind all 3 runtime endpoints with explicit client capacity (`1..=MAX_SIM_HAL_CLIENTS`) and
+    /// injectable monotonic clock offset (used by `mzd-vm` and deterministic conformance harnesses).
+    pub fn bind_with_options(
+        run_dir: &Path,
+        guest_dir: PathBuf,
+        engine: MzdCoreEngine,
+        max_clients: usize,
+        clock_offset_ms: Arc<AtomicU64>,
+    ) -> io::Result<Self> {
+        let max_clients = max_clients.clamp(1, MAX_SIM_HAL_CLIENTS);
         match fs::symlink_metadata(run_dir) {
             Ok(meta) => {
                 if !meta.file_type().is_dir() {
@@ -142,7 +162,8 @@ impl MzdRuntimeServer {
             shm,
             input_server,
             hal_server,
-            clients: Vec::with_capacity(MAX_HAL_CLIENTS),
+            clients: Vec::with_capacity(max_clients),
+            max_clients,
             next_client_id: 1,
             wakeup,
             wakeup_closed: Arc::new(AtomicBool::new(false)),
@@ -156,7 +177,7 @@ impl MzdRuntimeServer {
             guest_ready_marker_written: false,
             hal_sock_buf_bytes: HAL_SOCK_BUF_BYTES,
             started: Instant::now(),
-            clock_offset_ms: Arc::new(AtomicU64::new(0)),
+            clock_offset_ms,
         })
     }
 
@@ -338,7 +359,7 @@ impl MzdRuntimeServer {
             fd: -1,
             events: 0,
             revents: 0,
-        }; 2 + MAX_HAL_CLIENTS];
+        }; 2 + MAX_SIM_HAL_CLIENTS];
         fds[0] = libc::pollfd {
             fd: self.wakeup.read_fd(),
             events: libc::POLLIN,
@@ -350,7 +371,7 @@ impl MzdRuntimeServer {
             revents: 0,
         };
         let mut n = 2usize;
-        for c in self.clients.iter().take(MAX_HAL_CLIENTS) {
+        for c in self.clients.iter().take(self.max_clients) {
             let events = if c.has_pending_writes() {
                 libc::POLLIN | libc::POLLOUT
             } else {
@@ -378,35 +399,53 @@ impl MzdRuntimeServer {
     /// Deterministic virtual-clock variant of [`Self::poll_sockets`] for hardware-level &
     /// trace-replay test harnesses asserting exact `/run/mzd/*` timing without sleeping.
     pub fn poll_sockets_at(&mut self, now_ms: u64) -> EngineStepOutput {
-        self.poll_sockets_with_at(now_ms, || {})
+        self.poll_sockets_with_hooks_at(now_ms, || {}, |_, _| {})
     }
 
     pub fn poll_sockets_with(&mut self, on_yield_drm: impl FnMut()) -> EngineStepOutput {
         let now_ms = self.monotonic_ms();
-        self.poll_sockets_with_at(now_ms, on_yield_drm)
+        self.poll_sockets_with_hooks_at(now_ms, on_yield_drm, |_, _| {})
     }
 
-    fn poll_sockets_with_at(
+    /// Poll sockets with both a pre-SHM DRM-yield hook and a linearizable pre-ACK hook (used by
+    /// `mzd-vm` to publish `/run/mzd/camera.shm` updates strictly before sending `Ack`).
+    pub fn poll_sockets_with_hooks(
+        &mut self,
+        on_yield_drm: impl FnMut(),
+        on_pre_ack: impl FnMut(&MzdCoreEngine, u64),
+    ) -> EngineStepOutput {
+        let now_ms = self.monotonic_ms();
+        self.poll_sockets_with_hooks_at(now_ms, on_yield_drm, on_pre_ack)
+    }
+
+    fn poll_sockets_with_hooks_at(
         &mut self,
         now_ms: u64,
         mut on_yield_drm: impl FnMut(),
+        mut on_pre_ack: impl FnMut(&MzdCoreEngine, u64),
     ) -> EngineStepOutput {
         let mut agg = EngineStepOutput::default();
 
         // 0. Drain any backpressured outbound frames on POLLOUT / EPOLLOUT wakeup first, reaping
-        //    broken peers before accepting newcomers at `MAX_HAL_CLIENTS`.
+        //    broken peers before accepting newcomers at `max_clients`.
         self.flush_pending_writes_at(now_ms, Some(&mut agg));
 
-        // 1. Poll & reap disconnected existing clients FIRST so freed slots at `MAX_HAL_CLIENTS`
+        // 1. Poll & reap disconnected existing clients FIRST so freed slots at `max_clients`
         //    are immediately available to newcomers connecting in the same wakeup tick!
-        self.drain_and_reap_clients(0, now_ms, &mut agg, &mut on_yield_drm);
+        self.drain_and_reap_clients(0, now_ms, &mut agg, &mut on_yield_drm, &mut on_pre_ack);
 
         // 2. Accept newly arriving input & HAL connections (queuing initial burst on WouldBlock).
         let first_new_idx = self.accept_new_clients(now_ms, &mut agg);
 
         // 3. Immediately service any commands already queued on newly accepted clients.
         if self.clients.len() > first_new_idx {
-            self.drain_and_reap_clients(first_new_idx, now_ms, &mut agg, &mut on_yield_drm);
+            self.drain_and_reap_clients(
+                first_new_idx,
+                now_ms,
+                &mut agg,
+                &mut on_yield_drm,
+                &mut on_pre_ack,
+            );
         }
 
         // Dispatch & consume hal_events / input_events / healthy / prefs / sync_guest_storage ONCE!

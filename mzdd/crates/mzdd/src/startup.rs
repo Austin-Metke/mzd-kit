@@ -130,6 +130,7 @@ pub(crate) fn build_engine_config(
         region: cli.region,
         boot1_bytes: probe.boot1_bytes,
         allow_sim_inject: false, // STRICT: 0x0F00 ALWAYS returns AckStatus::Unsupported on hardware!
+        virtual_cmu_profile: false,
         guest_storage_path: cli.guest_dir.to_string_lossy().into_owned(),
         guest_storage_backing,
         guest_storage_quota_bytes,

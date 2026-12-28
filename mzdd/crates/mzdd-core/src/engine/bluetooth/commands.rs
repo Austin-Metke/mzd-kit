@@ -43,7 +43,7 @@ impl BluetoothController {
         }
         let had_fault = self.fault.take().is_some();
         if self.sim_mode {
-            // Simulator mode (`mzdd-sim` / `mzd-conformance`) has no live BlueZ daemon.
+            // Simulator mode (`mzd-vm` / `mzd-conformance`) has no live BlueZ daemon.
             self.discoverable = true;
             self.pairable = true;
             self.session = PairingSession::Active {

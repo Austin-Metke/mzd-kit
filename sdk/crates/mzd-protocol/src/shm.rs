@@ -458,7 +458,7 @@ impl Drop for StateShmReader {
     }
 }
 
-/// Single-writer seqlock publisher used by `mzdd` and `mzdd-sim`.
+/// Single-writer seqlock publisher used by `mzdd` and `mzd-vm`.
 pub struct StateShmWriter {
     ptr: *const AtomicU32,
     seq: u32,

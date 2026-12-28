@@ -8,7 +8,7 @@
 //!   descriptor lists, and additive v1 fields (unknown TLV tags are skipped cleanly).
 //!
 //! Transport: `AF_UNIX` `SOCK_SEQPACKET` on Linux (CMU + `mzd-vm`) and length-framed `AF_UNIX`
-//! `SOCK_STREAM` on macOS dev/sim (`mzdd-sim`) carrying the exact same `[hdr(16) || payload]` bytes.
+//! `SOCK_STREAM` on macOS dev/sim (`mzd-vm`) carrying the exact same `[hdr(16) || payload]` bytes.
 //! 100 Hz touch / rotary / buttons NEVER travel over `hal.sock` — use [`crate::input`] instead.
 
 use crate::dmabuf::CameraSignalState;
@@ -4442,7 +4442,7 @@ impl HalEvent {
     }
 }
 
-/// Simulator-only hardware injection event (`0x0F00`, honored ONLY by `mzdd-sim`;
+/// Simulator-only hardware injection event (`0x0F00`, honored ONLY by `mzd-vm`;
 /// real in-car `mzdd` ALWAYS fails closed with [`AckStatus::Unsupported`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimInject {
@@ -7968,7 +7968,7 @@ impl AsRawFd for HalClient {
     }
 }
 
-/// Non-blocking Layer-1 binary server for `/run/mzd/hal.sock` (`mzdd` / `mzdd-sim`).
+/// Non-blocking Layer-1 binary server for `/run/mzd/hal.sock` (`mzdd` / `mzd-vm`).
 pub struct HalServer {
     listen_fd: RawFd,
     path: PathBuf,

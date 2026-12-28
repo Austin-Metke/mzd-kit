@@ -169,6 +169,45 @@ impl PowerSupervisor {
         accepted
     }
 
+    /// Clear cached battery sample in simulator mode (`SimInject::BatteryMv { mv: 0 }`).
+    pub fn clear_battery_for_sim(&mut self) {
+        self.battery.clear_for_sim();
+    }
+
+    /// Apply simulator-injected ACC and ignition transitions.
+    ///
+    /// When `instant_acc_off` is `true` (virtual CMU profile), falling ACC outside Reverse and
+    /// `PowerHold` enters `Quiescing(AccOff)` immediately without the `3 s` physical starter-crank
+    /// ride-through delay, while preserving FMVSS 111 Reverse power hold and `PowerHold` semantics.
+    pub fn on_sim_acc_changed(
+        &mut self,
+        on: bool,
+        ignition: IgnitionState,
+        now_ms: u64,
+        reverse_active: bool,
+        instant_acc_off: bool,
+    ) -> Vec<PowerAction> {
+        if on {
+            let acts = self.on_acc_changed_with_reverse(true, now_ms, reverse_active);
+            self.ignition = ignition;
+            return acts;
+        }
+        let mut acts = self.on_acc_changed_with_reverse(false, now_ms, reverse_active);
+        self.ignition = ignition;
+        if instant_acc_off && !self.client_hold_requested && !self.lifecycle.is_quiescing() {
+            if reverse_active {
+                self.deferred_shutdown_reason = Some(ShutdownReason::AccOff);
+                if !self.hw_power_hold {
+                    self.hw_power_hold = true;
+                    acts.push(PowerAction::SetPowerHold(true));
+                }
+            } else {
+                acts.extend(self.begin_quiesce(ShutdownReason::AccOff, now_ms));
+            }
+        }
+        acts
+    }
+
     /// Ingest a calibrated 12 V rail sample (`mV`), enforcing fail-closed plausibility bounds
     /// (`5_000..=20_000 mV`) and ACC-OFF battery protection without short-circuiting the
     /// `3_000 ms` `AccOffDebounce` starter-crank ride-through window.

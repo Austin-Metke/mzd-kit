@@ -1292,7 +1292,7 @@ fn render_capabilities_summary_md() -> String {
                 "Proven on real Gen-1 bench CMU silicon (no vehicle CAN/BCM) with an in-repo receipt"
             }
             VerificationStatus::SimulatorOnly => {
-                "Implemented in `mzd-vm` / `mzdd-sim`; not yet confirmed on car or bench hardware"
+                "Implemented in `mzd-vm`; not yet confirmed on car or bench hardware"
             }
             VerificationStatus::KnownInStockNotDecoded => {
                 "Known in Stock Mazda Connect firmware, not yet decoded or wired in `mzd-kit`"

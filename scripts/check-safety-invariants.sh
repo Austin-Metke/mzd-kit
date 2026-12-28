@@ -972,9 +972,6 @@ else
           DEVMEM:*)
             rest="${hit#DEVMEM:}"; ln="${rest%%:*}"
             case "${rel}" in
-              mzdd/crates/mzdd-sim/*)
-                fail "Forbidden /dev/mem access in simulator crate ${rel}:${ln}"
-                DEVMEM_HITS=$((DEVMEM_HITS + 1)) ;;
               boot/crates/mzd-carrier/src/platform.rs|mzdd/crates/mzd-hal-*/*) ;;
               *)
                 fail "Forbidden /dev/mem access outside Layer-0 carrier stager / Layer-1 board HAL in ${rel}:${ln}"
@@ -1062,7 +1059,7 @@ boot_crates = (
 )
 zero_ext_crates = ("mzd-boot-layout", "mzd-boot-kexec", "mzd-boot-menu", "mzd-boot-cli")
 banned = {
-    "mzdd", "mzdd-core", "mzdd-sim", "mzd-hal-mazda-gen1",
+    "mzdd", "mzdd-core", "mzd-hal-mazda-gen1",
     "mzd-protocol", "mzd-display", "mzd-dmabuf-egl",
     "mzd-pack", "mzd-check", "mzd-vm", "mzdctl", "mzd-persist", "libmzd",
     "serde", "serde_json", "serde_core", "serde_derive",
@@ -2044,7 +2041,6 @@ L1_MANIFESTS=(
   "mzdd/crates/mzdd-core/Cargo.toml"
   "mzdd/crates/mzd-hal-mazda-gen1/Cargo.toml"
   "mzdd/crates/mzdd/Cargo.toml"
-  "mzdd/crates/mzdd-sim/Cargo.toml"
   "sdk/crates/mzdctl/Cargo.toml"
 )
 for rel_m in "${L1_MANIFESTS[@]}"; do
@@ -2092,7 +2088,7 @@ for block in text.split("[[package]]")[1:]:
         for d in re.findall(r'"([^"]+)"', m_deps.group(1)):
             deps.append(d.split()[0])
     pkgs.setdefault(name, set()).update(deps)
-l1_crates = ("mzd-protocol", "mzdd-core", "mzd-hal-mazda-gen1", "mzdd", "mzdd-sim", "mzdctl")
+l1_crates = ("mzd-protocol", "mzdd-core", "mzd-hal-mazda-gen1", "mzdd", "mzdctl")
 banned = {"serde", "serde_json", "serde_core", "serde_derive"}
 bad_hits = []
 for root in l1_crates:
@@ -2122,7 +2118,7 @@ SERDE_PYEOF
     L1_SERDE_ISSUES=$((L1_SERDE_ISSUES + 1))
   fi
 fi
-[[ ${L1_SERDE_ISSUES} -eq 0 ]] && pass "All 6 Layer-1 crates (mzd-protocol, mzdd-core, mzd-hal-mazda-gen1, mzdd, mzdd-sim, mzdctl) have zero direct or transitive serde/serde_json deps"
+[[ ${L1_SERDE_ISSUES} -eq 0 ]] && pass "All 5 Layer-1 crates (mzd-protocol, mzdd-core, mzd-hal-mazda-gen1, mzdd, mzdctl) have zero direct or transitive serde/serde_json deps"
 
 echo "-------------------------------------------------------------------"
 if [[ "${FAILURES}" -gt 0 ]]; then

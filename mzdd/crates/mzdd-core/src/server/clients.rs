@@ -10,8 +10,10 @@ use super::{merge_step, sync_healthy_sentinel, MzdRuntimeServer};
 use crate::engine::EngineStepOutput;
 use mzd_protocol::{AckStatus, HalAck, HalCommand, HalConn, HalEvent, HalFrame, ProtocolError};
 
-/// Maximum concurrent `/run/mzd/hal.sock` clients (bounded to protect the 1 GiB CMU).
+/// Maximum concurrent `/run/mzd/hal.sock` clients on hardware (bounded for the 1 GiB CMU).
 pub const MAX_HAL_CLIENTS: usize = 4;
+/// Maximum concurrent `/run/mzd/hal.sock` clients allowed in `mzd-vm` desktop simulator sessions.
+pub const MAX_SIM_HAL_CLIENTS: usize = 16;
 
 /// Per-connection metadata tracked by [`MzdRuntimeServer`] for Fork A/C Guest ownership.
 pub struct ClientSlot {
@@ -246,7 +248,7 @@ impl MzdRuntimeServer {
         let first_new_idx = self.clients.len();
         let mut count_changed = false;
         while let Ok(Some(conn)) = self.hal_server.accept_nonblocking() {
-            if self.clients.len() >= MAX_HAL_CLIENTS {
+            if self.clients.len() >= self.max_clients {
                 drop(conn);
                 continue;
             }
@@ -311,6 +313,7 @@ impl MzdRuntimeServer {
         now_ms: u64,
         agg: &mut EngineStepOutput,
         on_yield_drm: &mut impl FnMut(),
+        on_pre_ack: &mut impl FnMut(&crate::engine::MzdCoreEngine, u64),
     ) -> bool {
         let IncomingCommand { id, want_ack, cmd } = incoming;
         let is_lifecycle = is_guest_lifecycle_command(&cmd);
@@ -357,6 +360,7 @@ impl MzdRuntimeServer {
             self.flush_guest_storage_before_ack(&mut step, is_sync_cmd, &mut ack);
         }
         self.publish_shm_at(now_ms);
+        on_pre_ack(&self.engine, now_ms);
         let mut send_ok = true;
         for ev in step.unicast_events.drain(..) {
             if !self.send_frame_to_slot(idx, &HalFrame::Event(ev), now_ms) {
@@ -408,6 +412,7 @@ impl MzdRuntimeServer {
         now_ms: u64,
         agg: &mut EngineStepOutput,
         on_yield_drm: &mut impl FnMut(),
+        on_pre_ack: &mut impl FnMut(&crate::engine::MzdCoreEngine, u64),
     ) {
         let mut dead_indices = Vec::new();
         for idx in start_idx..self.clients.len() {
@@ -420,6 +425,7 @@ impl MzdRuntimeServer {
                             now_ms,
                             agg,
                             on_yield_drm,
+                            on_pre_ack,
                         ) {
                             dead_indices.push(idx);
                             break;

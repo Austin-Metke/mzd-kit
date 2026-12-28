@@ -155,7 +155,7 @@ pub enum VerificationStatus {
     VerifiedOnCar,
     /// Proven on real Mazda Connect Gen-1 bench CMU silicon (no vehicle CAN/BCM) with in-repo evidence.
     VerifiedOnBench,
-    /// Implemented in `mzd-vm` / `mzdd-sim` only; not yet confirmed on car or bench hardware.
+    /// Implemented in `mzd-vm` only; not yet confirmed on car or bench hardware.
     SimulatorOnly,
     /// Known to exist in Stock Mazda Connect firmware, not yet decoded or wired in `mzd-kit`.
     KnownInStockNotDecoded,
@@ -1271,7 +1271,7 @@ pub const fn capability_entry(id: CapabilityId) -> CapabilityEntry {
             direction: CapabilityDirection::OsToCarWrite,
             status: VerificationStatus::SimulatorOnly,
             notes: "Script fake Reverse shifts, knob twists, low-battery events, and radio stations inside the laptop simulator for automated testing. Permanently disabled on real cars.",
-            tech_note: "`CmdSimInject` (`0x0F00`) works only in `mzd-vm`/`mzdd-sim`; real hardware `mzdd` always fails closed with `AckStatus::Unsupported`.",
+            tech_note: "`CmdSimInject` (`0x0F00`) works only in `mzd-vm`; real hardware `mzdd` always fails closed with `AckStatus::Unsupported`.",
             wire_ref: WireRef::Protocol {
                 label: "PROTOCOL_V1 §6.3 (0x0F00)",
                 protocol_anchor: "63-commands-guest--mzdd-0x01000x0170--0x0f00",
@@ -2814,7 +2814,7 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "CmdSimInject",
             is_command: true,
             payload_spec: "`4 B` `[sim_kind:u8]` + body",
-            wire_details: "**Simulator only (`mzd-vm`/`mzdd-sim`)**; real `mzdd` ALWAYS fails closed with `Unsupported`",
+            wire_details: "**Simulator only (`mzd-vm`)**; real `mzdd` ALWAYS fails closed with `Unsupported`",
             site_brief: "simulator-only inject (real mzdd -> Unsupported)",
             capability: CapabilityId::DiagnosticsSimInject,
         },

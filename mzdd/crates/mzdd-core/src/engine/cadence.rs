@@ -27,6 +27,13 @@ impl VehicleDynamicsTracker {
         self.current
     }
 
+    pub(super) fn seed_sim_baseline(&mut self, ev: VehicleDynamicsEvent) {
+        self.current = ev;
+        self.last_emitted = Some(ev);
+        self.last_emit_ms = Some(0);
+        self.ever_valid_mask = ev.valid_mask;
+    }
+
     pub(super) fn flush_deadline_ms(&self) -> Option<u64> {
         if self.last_emitted.is_none() && self.current.is_empty() {
             return None;
@@ -126,6 +133,19 @@ impl VehicleClockTracker {
     #[inline]
     pub(super) const fn last_global_real_time_ds(&self) -> Option<(u32, u64)> {
         self.last_global_real_time_ds
+    }
+
+    pub(super) fn seed_sim_baseline(&mut self, ev: VehicleClockEvent) {
+        self.current = ev;
+        self.last_emitted = Some(ev);
+        self.last_emit_ms = Some(0);
+        if let Some(grt) = ev.global_real_time_ds() {
+            self.last_global_real_time_ds = Some((grt, ev.observed_mono_ms));
+            self.last_grt = Some((grt, ev.observed_mono_ms));
+        }
+        if let Some(ig) = ev.ig_on_timer_s() {
+            self.last_ig = Some((ig, 0));
+        }
     }
 
     pub(super) fn on_global_real_time_ds(

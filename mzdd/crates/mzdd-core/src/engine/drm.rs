@@ -199,7 +199,21 @@ impl MzdCoreEngine {
         self.guest.set_connected_count(remaining_clients);
 
         let is_primary = self.guest.primary_guest_id() == Some(client_id);
-        let crashed_unready_guest = if is_primary {
+        let crashed_unready_guest = if self.cfg.virtual_cmu_profile {
+            if is_primary {
+                let was_ready = self.guest.clear_primary_guest();
+                self.drm.on_primary_cleared();
+                if was_ready {
+                    out.healthy_file_state = Some(false);
+                    self.flight.record(
+                        now_ms,
+                        "guest",
+                        "primary guest disconnected (cleared healthy)",
+                    );
+                }
+            }
+            false
+        } else if is_primary {
             let was_ready = self.guest.clear_primary_guest();
             self.drm.on_primary_cleared();
             if was_ready {
@@ -332,7 +346,26 @@ impl MzdCoreEngine {
         if self.guest.clear_primary_guest() {
             out.healthy_file_state = Some(false);
         }
+        self.guest.clear_backlight_scale_owner();
+        let _ = self.backlight.reset_transient_scale();
+        self.hud.clear_for_safety(
+            "guest_evicted",
+            &mut self.oem,
+            &mut self.hud_tx,
+            now_ms,
+            &mut self.flight,
+            out,
+        );
         self.drm.on_primary_cleared();
+    }
+
+    #[inline]
+    fn has_active_guest_for_drm(&self) -> bool {
+        if self.cfg.virtual_cmu_profile {
+            self.guest.primary_guest_id().is_some()
+        } else {
+            self.guest.connected_count() > 0
+        }
     }
 
     fn evaluate_drm_non_reverse(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
@@ -381,7 +414,7 @@ impl MzdCoreEngine {
         }
 
         // No Guest connected: host `mzd-boot usb-prompt` directly.
-        if self.guest.connected_count() == 0 {
+        if !self.has_active_guest_for_drm() {
             self.drm.boot_prompt_yield_deadline_ms = None;
             self.set_failover_mode(DrmFailoverMode::BootPrompt, now_ms, out);
             return;
@@ -447,7 +480,7 @@ impl MzdCoreEngine {
         }
 
         // No Guest connected during Reverse: Layer 1 owns DRM Reverse camera immediately.
-        if self.guest.connected_count() == 0 {
+        if !self.has_active_guest_for_drm() {
             self.drm.yield_deadline_ms = None;
             self.set_failover_mode(DrmFailoverMode::ReverseCamera, now_ms, out);
             return;

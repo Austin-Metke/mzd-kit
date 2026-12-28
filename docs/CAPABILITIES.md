@@ -17,7 +17,7 @@ Every `Verified on car` and `Verified on bench` row is backed by a real trace re
 | --- | ---: | --- |
 | **Verified on car** | `22` | Proven on real Mazda Connect Gen-1 vehicle hardware with an in-repo trace or test receipt |
 | Verified on bench | `6` | Proven on real Gen-1 bench CMU silicon (no vehicle CAN/BCM) with an in-repo receipt |
-| Simulator only | `17` | Implemented in `mzd-vm` / `mzdd-sim`; not yet confirmed on car or bench hardware |
+| Simulator only | `17` | Implemented in `mzd-vm`; not yet confirmed on car or bench hardware |
 | **Known in stock, not yet decoded** | `1` | Known in Stock Mazda Connect firmware, not yet decoded or wired in `mzd-kit` |
 | Not possible on Gen-1 | `2` | Physically limited or permanently blocked by Gen-1 zero-brick safety invariants |
 | **Total cataloged capabilities** | **`48`** | Covers 100% of `PROTOCOL_V1` (79 HAL opcodes, 21 `state.shm` fields, 23 status flags) plus documented Gen-1 gaps |

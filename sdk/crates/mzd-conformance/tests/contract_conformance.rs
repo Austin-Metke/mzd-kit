@@ -824,7 +824,7 @@ impl Drop for MzdVmBackend {
 
 impl ConformanceBackend for MzdVmBackend {
     fn name(&self) -> &'static str {
-        "mzd_vm_api_mock"
+        "mzd_vm_virtual_cmu"
     }
 
     fn run_dir(&self) -> &Path {
@@ -2759,7 +2759,7 @@ macro_rules! conformance_test {
             }
 
             #[test]
-            fn against_mzd_vm_api_mock() {
+            fn against_mzd_vm_virtual_cmu() {
                 let mut backend = MzdVmBackend::start();
                 $scenario(&mut backend);
             }

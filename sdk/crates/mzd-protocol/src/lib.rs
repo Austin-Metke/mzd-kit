@@ -26,7 +26,7 @@ pub const PROTOCOL_VERSION: u16 = 1;
 
 /// Default runtime directory owned by Layer 1 (`mzd-kit`).
 pub const DEFAULT_RUN_DIR: &str = "/run/mzd";
-/// Environment variable overriding [`DEFAULT_RUN_DIR`] (used by `mzdd-sim` / `mzd-vm`).
+/// Environment variable overriding [`DEFAULT_RUN_DIR`] (used by `mzd-vm`).
 pub const ENV_RUN_DIR: &str = "MZD_RUN_DIR";
 /// Environment variable specifying the discovered `imx-drm` KMS node.
 pub const ENV_DRM_DEVICE: &str = "MZD_DRM_DEVICE";

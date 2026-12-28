@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Unified board-agnostic `MzdCoreEngine` shared 1:1 by `mzdd` (hardware) and `mzdd-sim` (simulator).
+//! Unified board-agnostic `MzdCoreEngine` shared 1:1 by `mzdd` (hardware) and `mzd-vm` (simulator).
 
 mod audio_sync;
 mod bluetooth;
@@ -20,6 +20,7 @@ mod telemetry;
 mod tick;
 mod types;
 mod usb_prompt;
+mod virtual_cmu;
 mod warnings;
 
 #[cfg(test)]

@@ -248,6 +248,138 @@ impl VehicleSettingsController {
         self.hud_type = None;
     }
 
+    /// Seed the realistic parked US 2016 Mazda3 Grand Touring baseline (`25` verified settings:
+    /// AT6 `DoorLockMode` `0..=5`, Mono ADD HUD base 5 keys, North America units; `HudTilt` absent
+    /// unless `--type j78` is injected). Used exclusively by `MzdCoreEngine::new_virtual_cmu`.
+    pub fn seed_virtual_cmu_defaults(&mut self) {
+        const DEFAULTS: &[(VehicleSettingKey, VehicleSettingValue)] = &[
+            (
+                VehicleSettingKey::WalkAwayLock,
+                VehicleSettingValue::Bool(true),
+            ),
+            (
+                VehicleSettingKey::ThreeBlinkTurnSignal,
+                VehicleSettingValue::Bool(true),
+            ),
+            (
+                VehicleSettingKey::AutoHeadlightSensitivity,
+                VehicleSettingValue::Int(2),
+            ),
+            (VehicleSettingKey::HudHeight, VehicleSettingValue::Int(0)),
+            (
+                VehicleSettingKey::InteriorLightTimeoutSec,
+                VehicleSettingValue::Int(15),
+            ),
+            (
+                VehicleSettingKey::AutoRelockTimeSec,
+                VehicleSettingValue::Int(60),
+            ),
+            (
+                VehicleSettingKey::RainSensingWipers,
+                VehicleSettingValue::Bool(true),
+            ),
+            (VehicleSettingKey::DoorLockMode, VehicleSettingValue::Int(2)),
+            (
+                VehicleSettingKey::HudBrightness,
+                VehicleSettingValue::Int(0),
+            ),
+            (
+                VehicleSettingKey::InteriorLightDoorOpenMin,
+                VehicleSettingValue::Int(30),
+            ),
+            (
+                VehicleSettingKey::HeadlightOffTimerSec,
+                VehicleSettingValue::Int(120),
+            ),
+            (
+                VehicleSettingKey::KeylessUnlockMode,
+                VehicleSettingValue::Int(0),
+            ),
+            (
+                VehicleSettingKey::KeylessBeepVolume,
+                VehicleSettingValue::Int(2),
+            ),
+            (
+                VehicleSettingKey::TurnSignalVolume,
+                VehicleSettingValue::Int(1),
+            ),
+            (
+                VehicleSettingKey::HeadlightOnWarningVol,
+                VehicleSettingValue::Int(2),
+            ),
+            (VehicleSettingKey::BsmVolume, VehicleSettingValue::Int(2)),
+            (
+                VehicleSettingKey::FuelTripASync,
+                VehicleSettingValue::Bool(false),
+            ),
+            (
+                VehicleSettingKey::HighBeamControl,
+                VehicleSettingValue::Bool(true),
+            ),
+            (
+                VehicleSettingKey::LdwsAlertSound,
+                VehicleSettingValue::Int(0),
+            ),
+            (VehicleSettingKey::LdwsVolume, VehicleSettingValue::Int(1)),
+            (
+                VehicleSettingKey::HudActive,
+                VehicleSettingValue::Bool(true),
+            ),
+            (
+                VehicleSettingKey::HudAutoBrightness,
+                VehicleSettingValue::Bool(true),
+            ),
+            (
+                VehicleSettingKey::HudCalibration,
+                VehicleSettingValue::Int(0),
+            ),
+            (
+                VehicleSettingKey::DistanceUnitMiles,
+                VehicleSettingValue::Bool(true),
+            ),
+            (
+                VehicleSettingKey::TempUnitFahrenheit,
+                VehicleSettingValue::Bool(true),
+            ),
+        ];
+        self.door_lock_variant = Some(DoorLockVariant::At6);
+        self.hud_equipped = true;
+        self.hud_type = Some(0);
+        // Seed raw HUD caches matching neutral defaults (`active=true`, height=0 -> raw 14,
+        // brightness=0 -> raw 20, calibration=0 -> raw 2, auto_brightness=true -> raw 0,
+        // rotation=0 -> raw 3) so `--equipped off -> --equipped on/--reset` re-hydrates all 5
+        // base `Hud*` `HalEvent::VehicleSetting` events identically to live CAN RX.
+        self.last_hud_active = Some(true);
+        self.last_hud_height_raw = Some(14);
+        self.last_hud_brightness_raw = Some(20);
+        self.last_hud_calibration_raw = Some(2);
+        self.last_hud_auto_brightness_raw = Some(0);
+        self.last_hud_rotation_raw = Some(3);
+        let mut step = VehicleSettingsStep::default();
+        for &(key, val) in DEFAULTS {
+            self.promote_key(key, &mut step);
+            self.values.insert(key, val);
+        }
+    }
+
+    /// Synchronize one already-verified setting value in virtual CMU simulator mode (e.g.
+    /// bidirectional `EnergyEconomy.dist_unit_cfg` <-> `DistanceUnitMiles` parity).
+    pub fn set_sim_value(
+        &mut self,
+        key: VehicleSettingKey,
+        value: VehicleSettingValue,
+    ) -> Option<HalEvent> {
+        if !self.specs.contains_key(&key) {
+            return None;
+        }
+        self.values.insert(key, value);
+        Some(HalEvent::VehicleSetting {
+            key_id: key,
+            key: key.as_str().to_owned(),
+            value,
+        })
+    }
+
     pub(super) fn record_rx_value(
         &mut self,
         key: VehicleSettingKey,

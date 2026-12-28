@@ -297,6 +297,11 @@ pub struct EngineConfig {
     pub region: VehicleRegion,
     pub boot1_bytes: u64,
     pub allow_sim_inject: bool,
+    /// Enable the normalized virtual CMU simulator profile (`mzd-vm`): instant `SimInject::Acc`
+    /// quiesce, realistic parked US Mazda3 GT baseline snapshots, simulator loopback for
+    /// maintenance/unit settings, and non-blocking utility/injector client DRM handling.
+    /// Strictly `false` on real in-car hardware.
+    pub virtual_cmu_profile: bool,
     pub guest_storage_path: String,
     pub guest_storage_backing: GuestStorageBacking,
     pub guest_storage_quota_bytes: u64,
@@ -321,6 +326,7 @@ impl Default for EngineConfig {
             region: VehicleRegion::Unknown,
             boot1_bytes: 0,
             allow_sim_inject: false,
+            virtual_cmu_profile: false,
             guest_storage_path: "/var/lib/mzd/guest/default".to_string(),
             guest_storage_backing: GuestStorageBacking::Memory,
             guest_storage_quota_bytes: 16 * 1024 * 1024,

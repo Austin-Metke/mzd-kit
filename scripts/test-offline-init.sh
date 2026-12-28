@@ -5201,10 +5201,9 @@ if grep -Fq 'pub const MIN_SAFE_BATTERY_MV: u16 = 11_000;' "${REPO_DIR}/sdk/crat
     && grep -Fq 'pub use mzd_protocol::' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power/mod.rs" \
     && grep -Fq 'MIN_SAFE_BATTERY_MV' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power/mod.rs" \
     && ! grep -Fq 'const MIN_SAFE_BATTERY_MV' "${REPO_DIR}/mzdd/crates/mzdd-core/src/power/mod.rs" \
-    && grep -Fq 'use mzd_protocol::' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server.rs" \
-    && grep -Fq 'MIN_SAFE_BATTERY_MV' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server.rs" \
-    && ! grep -Fq 'const MIN_SAFE_BATTERY_MV' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server.rs" \
-    && ! grep -Fq '11_800' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server.rs" \
+    && grep -Fq 'MzdCoreEngine::new_virtual_cmu' "${REPO_DIR}/sdk/crates/mzd-vm/src/sim_server/mod.rs" \
+    && ! grep -R -Fq 'const MIN_SAFE_BATTERY_MV' "${REPO_DIR}/sdk/crates/mzd-vm/src" \
+    && ! grep -R -Fq '11_800' "${REPO_DIR}/sdk/crates/mzd-vm/src" \
     && grep -Fq 'pub const MIN_SAFE_BATTERY_MV: u16 = 11_000;' "${REPO_DIR}/boot/crates/mzd-boot-layout/src/lib.rs" \
     && grep -Fq '[ "$uv" -lt 11000000 ]' "${REPO_DIR}/boot/usb-bootstrapper/mzd-oem-prompt.sh"; then
     pass "Wave 9A battery floor SSOT (21i): MIN_SAFE_BATTERY_MV = 11_000 mV locked across protocol, mzd.h, mzdd-core, mzd-vm, mzd-boot-layout, and mzd-oem-prompt.sh"

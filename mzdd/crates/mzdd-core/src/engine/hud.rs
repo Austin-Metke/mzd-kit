@@ -100,6 +100,13 @@ impl HudController {
         self.status
     }
 
+    pub(super) fn seed_virtual_cmu_baseline(&mut self, status: HudStatusEvent) {
+        self.status = status;
+        self.equipped = Some(status.equipped != 0);
+        self.active = Some(status.active != 0);
+        self.hud_type = Some(0);
+    }
+
     #[inline]
     pub(super) const fn equipped(&self) -> Option<bool> {
         self.equipped

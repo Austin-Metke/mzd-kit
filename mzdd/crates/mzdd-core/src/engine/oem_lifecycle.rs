@@ -202,6 +202,13 @@ impl MzdCoreEngine {
                     key: resolved_key,
                     value,
                 });
+                if self.cfg.virtual_cmu_profile
+                    && resolved_id == VehicleSettingKey::DistanceUnitMiles
+                {
+                    if let VehicleSettingValue::Bool(miles) = value {
+                        self.sim_sync_dist_unit_from_setting(miles, out);
+                    }
+                }
                 ok_ack("vehicle setting updated", true)
             }
             Err((status, reason)) => err_ack(status, reason),
@@ -254,6 +261,9 @@ impl MzdCoreEngine {
             &format!("maint_tx action={kind:?} wire={wire}"),
         );
         out.bus_tx.push(bus_cmd);
+        if self.cfg.virtual_cmu_profile {
+            self.apply_virtual_cmu_maintenance_action(kind, act.value_u8, out);
+        }
         ok_ack("maintenance action queued", false)
     }
 
@@ -366,8 +376,10 @@ impl MzdCoreEngine {
         if self.reboot_stock_interlock(now_ms) == InterlockBlock::None {
             self.flight
                 .record(now_ms, "lifecycle", "CmdEnterBootMenu ok");
-            out.persistence.guest_storage_sync = true;
-            self.request_or_arm_boot_menu(now_ms, out);
+            if !self.cfg.virtual_cmu_profile {
+                out.persistence.guest_storage_sync = true;
+                self.request_or_arm_boot_menu(now_ms, out);
+            }
             ok_ack("entering boot menu", false)
         } else {
             err_ack(AckStatus::BlockedByInterlock, "enter_boot_menu blocked")
