@@ -181,10 +181,6 @@
     "mzdd/crates/mzdd-core/src/rds.rs": {
       "clippy::too_many_lines": 1
     },
-    "mzdd/crates/mzdd-core/src/server.rs": {
-      "clippy::cognitive_complexity": 2,
-      "clippy::too_many_lines": 3
-    },
     "mzdd/crates/mzdd-core/src/settings.rs": {
       "clippy::cognitive_complexity": 2,
       "clippy::too_many_arguments": 1,
@@ -354,12 +350,12 @@
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 113,
+    "clippy::cognitive_complexity": 111,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
     "clippy::struct_excessive_bools": 15,
     "clippy::too_many_arguments": 22,
-    "clippy::too_many_lines": 240
+    "clippy::too_many_lines": 237
   },
   "rs_files": {
     "boot/crates/mzd-boot-cli/src/main.rs": {
@@ -546,10 +542,6 @@
       "max_inline_test_loc": 312,
       "max_prod_loc": 600
     },
-    "mzdd/crates/mzdd-core/src/server.rs": {
-      "max_inline_test_loc": 1314,
-      "max_prod_loc": 1038
-    },
     "mzdd/crates/mzdd-core/src/settings.rs": {
       "max_inline_test_loc": 500,
       "max_prod_loc": 1338
@@ -711,7 +703,7 @@
       "max_loc": 2671
     },
     "bsp/mazda-gen1/init/init": {
-      "max_loc": 1361
+      "max_loc": 1369
     },
     "bsp/mazda-gen1/init/lib-boot-fast.sh": {
       "max_loc": 2343
@@ -732,7 +724,7 @@
       "max_loc": 2133
     },
     "scripts/test-offline-init.sh": {
-      "max_loc": 7861
+      "max_loc": 7888
     },
     "scripts/test-verify-consumer-stick.sh": {
       "max_loc": 1555

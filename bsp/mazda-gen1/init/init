@@ -101,6 +101,13 @@ write_sysctl() {
     [ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
 }
 
+# Raise AF_UNIX SEQPACKET/DGRAM queue depth from Linux's default 10 (11 packets max) to 512
+# before launching `mzdd` so cold-boot & reconnect `hal.sock` bursts never hit -EAGAIN.
+tune_unix_ipc_sysctls() {
+    _ipc_proc="${1:-/proc}"
+    write_sysctl "${_ipc_proc}/sys/net/unix/max_dgram_qlen" 512
+}
+
 # Zero-fork console + `/tmp/init.log` diagnostic logger (preserves UART2 HIL output while
 # capturing the full early-boot timeline for `drive-diag.sh` USB snapshots).
 init_log() {
@@ -903,6 +910,7 @@ fi
 #    cache staging (`-170 to -240 ms`!). `mzdd` never reads `/tmp/mesa-shader-cache`, while
 #    `stage_mesa_shader_cache_tmpfs` completes strictly BEFORE `mzd-guest` spawns so Mesa hits
 #    100% warm cache entries on Frame 0!
+tune_unix_ipc_sysctls
 MZD_MZDD_STARTED=0
 if should_launch_mzdd /etc/mzd/mzdd-disabled; then
     if [ -n "$MZD_STOCK_TOOB" ]; then

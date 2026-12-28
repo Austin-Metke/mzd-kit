@@ -7854,6 +7854,33 @@ else
 fi
 rm -rf "$Q3_SOCK_DIR"
 
+echo "[21z] Testing /init AF_UNIX max_dgram_qlen=512 pre-mzdd tuning & fail-soft behavior..."
+IPC_TUNE_LN="$(grep -n '^tune_unix_ipc_sysctls$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)"
+IPC_MZDD_LN="$(grep -n '^if should_launch_mzdd /etc/mzd/mzdd-disabled; then' "${INIT_DIR}/init" | tail -n 1 | cut -d: -f1)"
+if [ -n "$IPC_TUNE_LN" ] && [ -n "$IPC_MZDD_LN" ] && [ "$IPC_TUNE_LN" -lt "$IPC_MZDD_LN" ] \
+    && grep -Fq 'write_sysctl "${_ipc_proc}/sys/net/unix/max_dgram_qlen" 512' "${INIT_DIR}/init"; then
+    pass "hal.sock IPC sysctl (21z-1): /init raises /proc/sys/net/unix/max_dgram_qlen to 512 strictly before mzdd launch (line ${IPC_TUNE_LN} < ${IPC_MZDD_LN})"
+else
+    fail "hal.sock IPC sysctl (21z-1): /init missing max_dgram_qlen=512 or wrong ordering (tune=${IPC_TUNE_LN:-none}, mzdd=${IPC_MZDD_LN:-none})"
+fi
+
+IPC_MOCK_ROOT="${TMP_ROOT}/ipc-sysctl-mock"
+mkdir -p "${IPC_MOCK_ROOT}/rw/sys/net/unix" "${IPC_MOCK_ROOT}/ro/sys/net/unix"
+printf '10\n' > "${IPC_MOCK_ROOT}/rw/sys/net/unix/max_dgram_qlen"
+printf '10\n' > "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen"
+chmod 444 "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen"
+IPC_FUNCS="${IPC_MOCK_ROOT}/funcs.sh"
+sed -n '/^write_sysctl() {/,/^}/p; /^tune_unix_ipc_sysctls() {/,/^}/p' "${INIT_DIR}/init" > "$IPC_FUNCS"
+if sh -c ". '$IPC_FUNCS'; tune_unix_ipc_sysctls '${IPC_MOCK_ROOT}/rw' && tune_unix_ipc_sysctls '${IPC_MOCK_ROOT}/ro' && tune_unix_ipc_sysctls '${IPC_MOCK_ROOT}/absent'" 2>"${IPC_MOCK_ROOT}/err.log" \
+    && [ "$(cat "${IPC_MOCK_ROOT}/rw/sys/net/unix/max_dgram_qlen")" = "512" ] \
+    && [ "$(cat "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen")" = "10" ] \
+    && [ ! -s "${IPC_MOCK_ROOT}/err.log" ]; then
+    pass "hal.sock IPC sysctl (21z-2): tune_unix_ipc_sysctls writes 512 on writable procfs and fails soft with zero stderr on RO/absent procfs"
+else
+    fail "hal.sock IPC sysctl (21z-2): tune_unix_ipc_sysctls execution mismatch (rw=$(cat "${IPC_MOCK_ROOT}/rw/sys/net/unix/max_dgram_qlen" 2>/dev/null), err=$(cat "${IPC_MOCK_ROOT}/err.log" 2>/dev/null))"
+fi
+chmod 644 "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen" 2>/dev/null || true
+
 echo ""
 echo "=== Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed ==="
 if [ "$FAIL_COUNT" -ne 0 ]; then
