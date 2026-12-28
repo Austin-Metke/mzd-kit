@@ -278,6 +278,7 @@ validate_mesa_overlay_dir() {
   return 0
 }
 
+dispatch_base_image_standalone_modes() {
 if [ "$CHECK_MESA_OVERLAY_ONLY" = "1" ]; then
   validate_mesa_overlay_dir "$CHECK_MESA_OVERLAY_DIR" "cli --check-mesa-overlay"
   exit $?
@@ -316,6 +317,7 @@ if [ "$PACK_BASE_BUNDLE_ONLY" = "1" ]; then
     "$PACK_BUNDLE_SLOT_INITRAMFS"
   exit $?
 fi
+}
 
 finalize_base_image_outputs() {
 if [ "$GREENLIGHT_FASTBOOT_PROFILE" = "1" ]; then

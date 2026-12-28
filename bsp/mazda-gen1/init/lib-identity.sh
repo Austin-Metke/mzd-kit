@@ -52,16 +52,25 @@ _mzd_id_upper_mac() {
     esac
 }
 
-# Read first trimmed single-token line from a regular non-symlink file (0 forks on clean ASCII).
-_mzd_id_read_token_file() {
+# Zero-fork read of first trimmed single-token line into `_MZD_ID_TOKEN` (handles files without trailing `\n`).
+_mzd_id_read_token_into() {
+    _MZD_ID_TOKEN=""
     _rt_f="$1"
     [ -f "$_rt_f" ] && [ ! -L "$_rt_f" ] && [ -r "$_rt_f" ] || return 1
-    IFS= read -r _rt_v < "$_rt_f" 2>/dev/null || _rt_v=""
+    _rt_v=""
+    IFS= read -r _rt_v < "$_rt_f" 2>/dev/null || [ -n "$_rt_v" ] || return 1
     case "$_rt_v" in *[!0-9A-Za-z:._-]*) _rt_v=$(_mzd_id_clean_line "$_rt_v") ;; esac
     _rt_v="${_rt_v#"${_rt_v%%[! ]*}"}"
     _rt_v="${_rt_v%"${_rt_v##*[! ]}"}"
     [ -n "$_rt_v" ] || return 1
-    printf '%s\n' "$_rt_v"
+    _MZD_ID_TOKEN="$_rt_v"
+    return 0
+}
+
+# Read first trimmed single-token line from a regular non-symlink file (0 forks on clean ASCII).
+_mzd_id_read_token_file() {
+    _mzd_id_read_token_into "$1" || return 1
+    printf '%s\n' "$_MZD_ID_TOKEN"
 }
 
 # Check whether a BlueZ peer `info` file is regular, non-symlink, readable, and bonded.

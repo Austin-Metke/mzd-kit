@@ -452,6 +452,14 @@ source "$BASE_IMG_LIB_DIR/base-image-deps.sh"
 # shellcheck source=bsp/scripts/lib/base-image-daemons.sh
 source "$BASE_IMG_LIB_DIR/base-image-daemons.sh"
 
+dispatch_base_image_standalone_modes
+check_deps
+if [ "$CHECK_DEPS_ONLY" -eq 1 ]; then
+  exit 0
+fi
+DOCKER_EXTRA_ARGS=()
+build_base_image_daemons
+
 KEXEC_MOUNT_DIR="$REPO_DIR/bsp/mazda-gen1/kexec"
 if [ -d "$GREENLIGHT_KEXEC_DIR" ]; then
   KEXEC_MOUNT_DIR="$GREENLIGHT_KEXEC_DIR"

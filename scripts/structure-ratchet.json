@@ -50,7 +50,7 @@
       "max_loc": 2116
     },
     "scripts/test-offline-init.sh": {
-      "max_loc": 7881
+      "max_loc": 7886
     }
   }
 }

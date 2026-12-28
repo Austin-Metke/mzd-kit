@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # mzd-kit — Host Prebuilt Staging, Etnaviv Cache Check & Step 1 ARMv7 Daemon Builder.
 
+build_base_image_daemons() {
 mkdir -p "$GREENLIGHT_OUT_DIR"
 if [ -n "$GREENLIGHT_BLOBS_DIR" ]; then
   blob_list=(vpu_fw_imx6q_311.bin libstdc++.so.6 libssl.so.3)
@@ -249,4 +250,5 @@ arm-linux-gnueabihf-gcc -std=c11 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
   -o /preview/mzd-cam
 ls -lh /preview/mzd-boot /preview/mzd-carrier /preview/mzd-persist /preview/mzd-vpu /preview/mzd-cam $([ -f /preview/mzdd ] && echo /preview/mzdd) $([ -f /preview/mzdctl ] && echo /preview/mzdctl) $([ -f /preview/mzd-check ] && echo /preview/mzd-check)
 '
+}
 

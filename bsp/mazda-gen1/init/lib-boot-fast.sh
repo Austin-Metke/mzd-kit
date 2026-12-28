@@ -35,32 +35,78 @@ MZD_USB_MEDIA_DEV=""
 MZD_USB_MEDIA_FSTYPE=""
 
 _mzd_fast_dir=""
-for _mzd_fd_cand in \
-    "${MZD_INIT_DIR:-}" \
-    "${INIT_DIR:-}" \
-    "${SCRIPT_DIR:-}" \
-    "${0%/*}" \
-    "./bsp/mazda-gen1/init" \
-    "/etc/mzd/init"; do
-    if [ -n "$_mzd_fd_cand" ] && [ -r "${_mzd_fd_cand}/lib-boot-core.sh" ] && [ ! -L "${_mzd_fd_cand}/lib-boot-core.sh" ]; then
-        _mzd_fast_dir="$_mzd_fd_cand"
-        break
-    fi
-done
-if [ -n "$_mzd_fast_dir" ]; then
-    # shellcheck source=bsp/mazda-gen1/init/lib-identity.sh
-    [ -r "${_mzd_fast_dir}/lib-identity.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-identity.sh" ] && . "${_mzd_fast_dir}/lib-identity.sh"
-    # shellcheck source=bsp/mazda-gen1/init/lib-boot-core.sh
-    [ -r "${_mzd_fast_dir}/lib-boot-core.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-core.sh" ] && . "${_mzd_fast_dir}/lib-boot-core.sh"
-    # shellcheck source=bsp/mazda-gen1/init/lib-boot-p3-mount.sh
-    [ -r "${_mzd_fast_dir}/lib-boot-p3-mount.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-p3-mount.sh" ] && . "${_mzd_fast_dir}/lib-boot-p3-mount.sh"
-    # shellcheck source=bsp/mazda-gen1/init/lib-boot-p3-init.sh
-    [ -r "${_mzd_fast_dir}/lib-boot-p3-init.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-p3-init.sh" ] && . "${_mzd_fast_dir}/lib-boot-p3-init.sh"
-    # shellcheck source=bsp/mazda-gen1/init/lib-boot-stage.sh
-    [ -r "${_mzd_fast_dir}/lib-boot-stage.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-stage.sh" ] && . "${_mzd_fast_dir}/lib-boot-stage.sh"
-    # shellcheck source=bsp/mazda-gen1/init/lib-boot-radio.sh
-    [ -r "${_mzd_fast_dir}/lib-boot-radio.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-radio.sh" ] && . "${_mzd_fast_dir}/lib-boot-radio.sh"
-    # shellcheck source=bsp/mazda-gen1/init/lib-boot-hw.sh
-    [ -r "${_mzd_fast_dir}/lib-boot-hw.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-hw.sh" ] && . "${_mzd_fast_dir}/lib-boot-hw.sh"
+if [ -n "${MZD_INIT_DIR:-}" ]; then
+    _mzd_fast_dir="$MZD_INIT_DIR"
+else
+    for _mzd_fd_cand in \
+        "${INIT_DIR:-}" \
+        "${SCRIPT_DIR:-}" \
+        "${0%/*}" \
+        "./bsp/mazda-gen1/init" \
+        "/etc/mzd/init"; do
+        if [ -n "$_mzd_fd_cand" ] && [ -f "${_mzd_fd_cand}/lib-boot-core.sh" ] && [ -r "${_mzd_fd_cand}/lib-boot-core.sh" ] && [ ! -L "${_mzd_fd_cand}/lib-boot-core.sh" ]; then
+            _mzd_fast_dir="$_mzd_fd_cand"
+            break
+        fi
+    done
 fi
-unset _mzd_fast_dir _mzd_fd_cand
+_mzd_fast_rc=0
+if [ -z "$_mzd_fast_dir" ]; then
+    echo "MZD_INIT_ERR: lib-boot-fast.sh could not locate lib-boot-core.sh" >&2
+    _mzd_fast_rc=1
+else
+    if [ -f "${_mzd_fast_dir}/lib-identity.sh" ] && [ -r "${_mzd_fast_dir}/lib-identity.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-identity.sh" ]; then
+        # shellcheck source=bsp/mazda-gen1/init/lib-identity.sh
+        . "${_mzd_fast_dir}/lib-identity.sh"
+    else
+        echo "MZD_INIT_ERR: missing or symlinked helper: ${_mzd_fast_dir}/lib-identity.sh" >&2
+        _mzd_fast_rc=1
+    fi
+    if [ -f "${_mzd_fast_dir}/lib-boot-core.sh" ] && [ -r "${_mzd_fast_dir}/lib-boot-core.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-core.sh" ]; then
+        # shellcheck source=bsp/mazda-gen1/init/lib-boot-core.sh
+        . "${_mzd_fast_dir}/lib-boot-core.sh"
+    else
+        echo "MZD_INIT_ERR: missing or symlinked helper: ${_mzd_fast_dir}/lib-boot-core.sh" >&2
+        _mzd_fast_rc=1
+    fi
+    if [ -f "${_mzd_fast_dir}/lib-boot-p3-mount.sh" ] && [ -r "${_mzd_fast_dir}/lib-boot-p3-mount.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-p3-mount.sh" ]; then
+        # shellcheck source=bsp/mazda-gen1/init/lib-boot-p3-mount.sh
+        . "${_mzd_fast_dir}/lib-boot-p3-mount.sh"
+    else
+        echo "MZD_INIT_ERR: missing or symlinked helper: ${_mzd_fast_dir}/lib-boot-p3-mount.sh" >&2
+        _mzd_fast_rc=1
+    fi
+    if [ -f "${_mzd_fast_dir}/lib-boot-p3-init.sh" ] && [ -r "${_mzd_fast_dir}/lib-boot-p3-init.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-p3-init.sh" ]; then
+        # shellcheck source=bsp/mazda-gen1/init/lib-boot-p3-init.sh
+        . "${_mzd_fast_dir}/lib-boot-p3-init.sh"
+    else
+        echo "MZD_INIT_ERR: missing or symlinked helper: ${_mzd_fast_dir}/lib-boot-p3-init.sh" >&2
+        _mzd_fast_rc=1
+    fi
+    if [ -f "${_mzd_fast_dir}/lib-boot-stage.sh" ] && [ -r "${_mzd_fast_dir}/lib-boot-stage.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-stage.sh" ]; then
+        # shellcheck source=bsp/mazda-gen1/init/lib-boot-stage.sh
+        . "${_mzd_fast_dir}/lib-boot-stage.sh"
+    else
+        echo "MZD_INIT_ERR: missing or symlinked helper: ${_mzd_fast_dir}/lib-boot-stage.sh" >&2
+        _mzd_fast_rc=1
+    fi
+    if [ -f "${_mzd_fast_dir}/lib-boot-radio.sh" ] && [ -r "${_mzd_fast_dir}/lib-boot-radio.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-radio.sh" ]; then
+        # shellcheck source=bsp/mazda-gen1/init/lib-boot-radio.sh
+        . "${_mzd_fast_dir}/lib-boot-radio.sh"
+    else
+        echo "MZD_INIT_ERR: missing or symlinked helper: ${_mzd_fast_dir}/lib-boot-radio.sh" >&2
+        _mzd_fast_rc=1
+    fi
+    if [ -f "${_mzd_fast_dir}/lib-boot-hw.sh" ] && [ -r "${_mzd_fast_dir}/lib-boot-hw.sh" ] && [ ! -L "${_mzd_fast_dir}/lib-boot-hw.sh" ]; then
+        # shellcheck source=bsp/mazda-gen1/init/lib-boot-hw.sh
+        . "${_mzd_fast_dir}/lib-boot-hw.sh"
+    else
+        echo "MZD_INIT_ERR: missing or symlinked helper: ${_mzd_fast_dir}/lib-boot-hw.sh" >&2
+        _mzd_fast_rc=1
+    fi
+fi
+if [ "$_mzd_fast_rc" -ne 0 ]; then
+    unset _MZD_LIB_BOOT_FAST_LOADED _mzd_fast_dir _mzd_fd_cand _mzd_fast_rc
+    return 1 2>/dev/null || exit 1
+fi
+unset _mzd_fast_dir _mzd_fd_cand _mzd_fast_rc

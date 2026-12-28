@@ -46,16 +46,27 @@
 set -u
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+_dd_require_helper() {
+    [ -f "$1" ] && [ -r "$1" ] && [ ! -L "$1" ] && return 0
+    echo "MZD_INIT_ERR: missing or symlinked helper: $1" >&2
+    exit 1
+}
+_dd_require_helper "$SCRIPT_DIR/lib-runtime.sh"
 # shellcheck source=bsp/mazda-gen1/init/lib-runtime.sh
-. "$SCRIPT_DIR/lib-runtime.sh"
+. "$SCRIPT_DIR/lib-runtime.sh" || exit 1
+_dd_require_helper "$SCRIPT_DIR/lib-diag-mount.sh"
 # shellcheck source=bsp/mazda-gen1/init/lib-diag-mount.sh
 . "$SCRIPT_DIR/lib-diag-mount.sh"
+_dd_require_helper "$SCRIPT_DIR/lib-diag-probes.sh"
 # shellcheck source=bsp/mazda-gen1/init/lib-diag-probes.sh
 . "$SCRIPT_DIR/lib-diag-probes.sh"
+_dd_require_helper "$SCRIPT_DIR/lib-diag-telemetry.sh"
 # shellcheck source=bsp/mazda-gen1/init/lib-diag-telemetry.sh
 . "$SCRIPT_DIR/lib-diag-telemetry.sh"
+_dd_require_helper "$SCRIPT_DIR/lib-diag-stage.sh"
 # shellcheck source=bsp/mazda-gen1/init/lib-diag-stage.sh
 . "$SCRIPT_DIR/lib-diag-stage.sh"
+_dd_require_helper "$SCRIPT_DIR/lib-diag-flush.sh"
 # shellcheck source=bsp/mazda-gen1/init/lib-diag-flush.sh
 . "$SCRIPT_DIR/lib-diag-flush.sh"
 

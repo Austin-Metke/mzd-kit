@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -231,6 +232,156 @@ pub fn g() {}
         blankets, counts = cs.scan_lint_suppressions(src)
         self.assertEqual(len(blankets), 2)
         self.assertEqual(counts, {"clippy::too_many_lines": 1})
+
+
+class ModularShellContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="mzd-shell-ut-")
+        self.repo_root = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+        self.init_dir = os.path.join(self.repo_root, "bsp", "mazda-gen1", "init")
+        self.cprxd_hook = os.path.join(
+            self.repo_root,
+            "bsp",
+            "mazda-gen1",
+            "layers",
+            "cprxd",
+            "etc",
+            "mzd",
+            "services.d",
+            "cprxd.sh",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_cprxd_loads_identity_from_cprx_root_and_rejects_symlinks_and_dirs(self) -> None:
+        croot = os.path.join(self.tmp, "croot")
+        os.makedirs(os.path.join(croot, "etc", "mzd", "init"))
+        shutil.copy2(
+            os.path.join(self.init_dir, "lib-identity.sh"),
+            os.path.join(croot, "etc", "mzd", "init", "lib-identity.sh"),
+        )
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "CPRX_ROOT": croot,
+            "CPRXD_SOURCE_ONLY": "1",
+        }
+        proc = subprocess.run(["sh", self.cprxd_hook], env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        # Directory at lib-identity.sh path must fail closed.
+        bad_dir_root = os.path.join(self.tmp, "bad-dir-root")
+        os.makedirs(os.path.join(bad_dir_root, "etc", "mzd", "init", "lib-identity.sh"))
+        env_dir = dict(env, CPRX_ROOT=bad_dir_root)
+        proc_dir = subprocess.run(["sh", self.cprxd_hook], env=env_dir, capture_output=True, text=True)
+        self.assertNotEqual(proc_dir.returncode, 0)
+        self.assertIn("non-regular identity library", proc_dir.stderr)
+
+        # Symlink at lib-identity.sh path must fail closed.
+        bad_sym_root = os.path.join(self.tmp, "bad-sym-root")
+        os.makedirs(os.path.join(bad_sym_root, "etc", "mzd", "init"))
+        os.symlink(
+            os.path.join(self.init_dir, "lib-identity.sh"),
+            os.path.join(bad_sym_root, "etc", "mzd", "init", "lib-identity.sh"),
+        )
+        env_sym = dict(env, CPRX_ROOT=bad_sym_root)
+        proc_sym = subprocess.run(["sh", self.cprxd_hook], env=env_sym, capture_output=True, text=True)
+        self.assertNotEqual(proc_sym.returncode, 0)
+        self.assertIn("symlinked identity library", proc_sym.stderr)
+
+    def test_no_trailing_newline_token_and_psk_files_succeed(self) -> None:
+        croot = os.path.join(self.tmp, "nonl-root")
+        init_mock = os.path.join(self.tmp, "nonl-init")
+        for rel in (
+            "usr/bin",
+            "tmp",
+            "etc/mzd",
+            "run/mzd-init",
+            "sys/class/net/wlan0",
+            "var/lib/bluetooth",
+            "var/lib/greenlight/carplay",
+        ):
+            os.makedirs(os.path.join(croot, rel))
+        os.chmod(os.path.join(croot, "var/lib/greenlight/carplay"), 0o700)
+        os.makedirs(init_mock)
+        shutil.copy2(
+            os.path.join(self.init_dir, "lib-identity.sh"),
+            os.path.join(init_mock, "lib-identity.sh"),
+        )
+        sup = os.path.join(init_mock, "supervise.sh")
+        write_bytes(sup, b"#!/bin/sh\nprintf 'PASS=%s\\n' \"$CPRX_PASS\" > \"$CPRX_ROOT/cap.env\"\n")
+        os.chmod(sup, 0o755)
+        cbin = os.path.join(croot, "usr/bin/cprxd")
+        write_bytes(cbin, b"#!/bin/sh\nexit 0\n")
+        os.chmod(cbin, 0o755)
+        # Intentionally write every token/PSK file WITHOUT a trailing newline.
+        write_bytes(os.path.join(croot, "sys/class/net/wlan0/address"), b"0c:d9:c1:8d:89:38")
+        write_bytes(os.path.join(croot, "run/mzd-init/wifi-channel"), b"11")
+        write_bytes(os.path.join(croot, "run/mzd-init/wifi-psk"), b"NoNewlineCarPsk12345")
+        write_bytes(os.path.join(croot, "run/mzd-init/bt-name"), b"Mazda CarPlay")
+        write_bytes(os.path.join(croot, "var/lib/greenlight/carplay/homekit.bin"), b"BLOB")
+        write_bytes(os.path.join(croot, "var/lib/greenlight/carplay/bt-last.txt"), b"e4:53:41:b8:c2:05")
+
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "MZD_INIT_DIR": init_mock,
+            "MZD_INIT_RUN_DIR": os.path.join(croot, "run/mzd-init"),
+            "CPRX_ROOT": croot,
+            "CPRX_WLAN_WAIT_TICKS": "1",
+        }
+        proc = subprocess.run(["sh", self.cprxd_hook], env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(croot, "cap.env"), "r", encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), "PASS=NoNewlineCarPsk12345")
+        with open(os.path.join(croot, "tmp/cprxd.log"), "r", encoding="utf-8") as fh:
+            log = fh.read()
+        self.assertIn(
+            "channel=11 source=wifi-channel bssid=0c:d9:c1:8d:89:38 bt_mac=0E:D9:C1:8D:89:37",
+            log,
+        )
+
+    def test_missing_or_symlinked_submodules_fail_loudly(self) -> None:
+        broken = os.path.join(self.tmp, "broken-init")
+        os.makedirs(broken)
+        for name in os.listdir(self.init_dir):
+            if name.endswith(".sh") and name != "lib-boot-hw.sh":
+                shutil.copy2(os.path.join(self.init_dir, name), os.path.join(broken, name))
+
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "MZD_INIT_DIR": broken}
+        p_fast = subprocess.run(
+            ["sh", "-c", f". '{broken}/lib-boot-fast.sh'"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(p_fast.returncode, 0)
+        self.assertIn("MZD_INIT_ERR: missing or symlinked helper:", p_fast.stderr)
+        self.assertIn("lib-boot-hw.sh", p_fast.stderr)
+
+        p_rt = subprocess.run(
+            ["sh", "-c", f". '{broken}/lib-runtime.sh'"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(p_rt.returncode, 0)
+        self.assertIn("MZD_INIT_ERR: missing or symlinked helper:", p_rt.stderr)
+
+        # Symlinked helper must also fail loudly even when target exists.
+        os.symlink(
+            os.path.join(self.init_dir, "lib-boot-hw.sh"),
+            os.path.join(broken, "lib-boot-hw.sh"),
+        )
+        p_sym = subprocess.run(
+            ["sh", "-c", f". '{broken}/lib-boot-fast.sh'"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(p_sym.returncode, 0)
+        self.assertIn("MZD_INIT_ERR: missing or symlinked helper:", p_sym.stderr)
 
 
 if __name__ == "__main__":

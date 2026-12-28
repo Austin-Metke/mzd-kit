@@ -4370,14 +4370,15 @@ S1_W_TO_OUT=$(sh -c "
     . '${INIT_DIR}/lib-runtime.sh'
     wait_for_stage1_data_dev '${S1_WAIT_DIR}/p4-never' 3 10000 1
 " 2>&1) || S1_W_TO_RC=$?
-
-if [ "$S1_W_FAST" = "${S1_WAIT_DIR}/p4-fast" ] \
-    && [ "$S1_W_RACE" = "${S1_WAIT_DIR}/p4-race" ] \
-    && [ "$S1_W_TO_RC" -ne 0 ] \
-    && printf '%s\n' "$S1_W_TO_OUT" | grep -Fq "PATH_A_DISPATCH_FAIL: stage1 timed out"; then
-    pass "Stage 1 runtime (21e): wait_for_stage1_data_dev handles 0ms fast-path, async p4 arrival, and loud p4-only timeout failure"
+S1_NOWAIT_OUT=$(MZD_STAGE1_VER=2.0.0 MZD_STAGE1_TARGET=os MZD_STAGE1_DEV_WAITED=1 sh -c ". '${INIT_DIR}/lib-runtime.sh'; try_path_a_mmcblk0p3_boot '${S1_WAIT_DIR}/p4-never' '${S1_WAIT_DIR}/mnt' /bin/false '' '' '${S1_WAIT_DIR}/run'" 2>&1 || true)
+if [ "$S1_W_FAST" = "${S1_WAIT_DIR}/p4-fast" ] && [ "$S1_W_RACE" = "${S1_WAIT_DIR}/p4-race" ] && [ "$S1_W_TO_RC" -ne 0 ] \
+    && printf '%s\n' "$S1_W_TO_OUT" | grep -Fq "PATH_A_DISPATCH_FAIL: stage1 timed out" \
+    && grep -Fq 'MZD_STAGE1_DEV_WAITED=0' "${INIT_DIR}/init" && grep -Fq 'MZD_STAGE1_DEV_WAITED=1' "${INIT_DIR}/init" \
+    && printf '%s\n' "$S1_NOWAIT_OUT" | grep -Fq "stage1 eMMC data device unavailable" \
+    && ! printf '%s\n' "$S1_NOWAIT_OUT" | grep -Fq "stage1 timed out"; then
+    pass "Stage 1 runtime (21e): wait_for_stage1_data_dev handles 0ms fast-path, async p4 arrival, single-wait MZD_STAGE1_DEV_WAITED guard, and loud p4-only timeout failure"
 else
-    fail "Stage 1 runtime (21e): wait_for_stage1_data_dev failed (fast='${S1_W_FAST}' race='${S1_W_RACE}' to_rc=${S1_W_TO_RC} to_out='${S1_W_TO_OUT}')"
+    fail "Stage 1 runtime (21e): wait_for_stage1_data_dev failed (fast='${S1_W_FAST}' race='${S1_W_RACE}' to_rc=${S1_W_TO_RC} to_out='${S1_W_TO_OUT}' nowait='${S1_NOWAIT_OUT}')"
 fi
 
 # 21f: Minimal Stage 1 `slot-init` fast handoff + `--emit-slot-initramfs` fail-closed firmware check + init fast-boot invariants
@@ -5563,12 +5564,15 @@ mkdir -p "${W13_PAR}/bt-multi/02:11:22:33:44:55/AA:BB:CC:DD:EE:01" \
 printf '[General]\nName=Unbonded\n' > "${W13_PAR}/bt-multi/02:11:22:33:44:55/AA:BB:CC:DD:EE:01/info"
 printf '[LinkKey]\nKey=00112233445566778899AABBCCDDEEFF\n' > "${W13_PAR}/bt-multi/0e:d9:c1:8d:89:37/e4:53:41:b8:c2:05/info"
 printf '0c:d9:c1:8d:89:00\n' > "${W13_PAR}/wlan-00"
+printf '0c:d9:c1:8d:89:38' > "${W13_PAR}/wlan-no-nl"
 printf '0c:d9:c1:8d:00:00\n' > "${W13_PAR}/wlan-0000"
 printf '   \t  \nMazda Line2\n' > "${W13_PAR}/ws-line1.txt"
 printf 'aa:bb:cc:dd:ee:11\n' > "${W13_PAR}/vault-last-bt-mac"
 
 W13_CP_B00=$(CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; _cprx_find_bt_adapter_mac '${W13_PAR}/bt-empty' '${W13_PAR}/wlan-00'")
 W13_LB_B00=$(sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; find_expected_bt_adapter_mac '${W13_PAR}/bt-empty' '${W13_PAR}/wlan-00'")
+W13_LB_NONL=$(sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; find_expected_bt_adapter_mac '${W13_PAR}/bt-empty' '${W13_PAR}/wlan-no-nl'")
+W13_CP_NONL=$(CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; _cprx_find_bt_adapter_mac '${W13_PAR}/bt-empty' '${W13_PAR}/wlan-no-nl'")
 W13_CP_B0000=$(CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; _cprx_find_bt_adapter_mac '${W13_PAR}/bt-empty' '${W13_PAR}/wlan-0000'")
 W13_LB_B0000=$(sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; find_expected_bt_adapter_mac '${W13_PAR}/bt-empty' '${W13_PAR}/wlan-0000'")
 W13_CP_MULTI=$(CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; _cprx_find_bt_adapter_mac '${W13_PAR}/bt-multi' '${W13_PAR}/wlan-00'")
@@ -5584,14 +5588,15 @@ if [ "$W13_CP_RC" -eq 0 ] \
     && grep -Fq 'CPRXD_LAUNCH: ssid=Mazda Connect channel=11 source=wifi-channel bssid=0c:d9:c1:8d:89:38 bt_mac=0E:D9:C1:8D:89:37 alias=Mazda Greenlight' "${W13_CP}/tmp/cprxd.log" \
     && [ "$W13_NOPSK_RC" -eq 0 ] && [ "${#W13_NOPSK_VAL}" -ge 16 ] \
     && [ "$W13_CP_B00" = "0E:D9:C1:8D:88:FF" ] && [ "$W13_CP_B00" = "$W13_LB_B00" ] \
+    && [ "$W13_LB_NONL" = "0E:D9:C1:8D:89:37" ] && [ "$W13_CP_NONL" = "$W13_LB_NONL" ] \
     && [ "$W13_CP_B0000" = "0E:D9:C1:8C:FF:FF" ] && [ "$W13_CP_B0000" = "$W13_LB_B0000" ] \
     && [ "$W13_CP_MULTI" = "0E:D9:C1:8D:89:37" ] && [ "$W13_CP_MULTI" = "$W13_LB_MULTI" ] \
     && [ "$W13_CP_UNB" = "0E:D9:C1:8D:88:FF" ] && [ "$W13_CP_UNB" = "$W13_LB_UNB" ] \
     && [ "$W13_CP_WS1" = "Mazda Line2" ] \
     && [ "$W13_CP_VAULT_BT" = "AA:BB:CC:DD:EE:11" ]; then
-    pass "Wave 13A lean cprxd.sh (21l-3): self-contained (0 lib-runtime.sh), RO 0700 zero-chmod, lib-boot-fast-only PSK fallback, & exact BT/MAC borrow/multi-adapter/vault parity verified"
+    pass "Wave 13A lean cprxd.sh (21l-3): self-contained (0 lib-runtime.sh), RO 0700 zero-chmod, lib-boot-fast-only PSK fallback, & exact BT/MAC borrow/no-newline/multi-adapter/vault parity verified"
 else
-    fail "Wave 13A lean cprxd.sh (21l-3): failed (rc=${W13_CP_RC} nopsk_rc=${W13_NOPSK_RC} nopsk='${W13_NOPSK_VAL}' b00='${W13_CP_B00}/${W13_LB_B00}' b0000='${W13_CP_B0000}/${W13_LB_B0000}' multi='${W13_CP_MULTI}/${W13_LB_MULTI}' unb='${W13_CP_UNB}/${W13_LB_UNB}' ws1='${W13_CP_WS1}' vbt='${W13_CP_VAULT_BT}')"
+    fail "Wave 13A lean cprxd.sh (21l-3): failed (rc=${W13_CP_RC} nopsk_rc=${W13_NOPSK_RC} nopsk='${W13_NOPSK_VAL}' b00='${W13_CP_B00}/${W13_LB_B00}' nonl='${W13_CP_NONL}/${W13_LB_NONL}' b0000='${W13_CP_B0000}/${W13_LB_B0000}' multi='${W13_CP_MULTI}/${W13_LB_MULTI}' unb='${W13_CP_UNB}/${W13_LB_UNB}' ws1='${W13_CP_WS1}' vbt='${W13_CP_VAULT_BT}')"
 fi
 
 # 21l-4 (Wave 13A): `is_steady_state_paired_boot` + `run_at_nice 5` + `promote_pids_nice0` + early-radio /init wiring!

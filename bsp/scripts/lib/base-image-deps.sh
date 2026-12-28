@@ -394,8 +394,3 @@ A2_ELF_PYEOF
   echo "PREFLIGHT OK: all $ok_count build dependencies verified."
   return 0
 }
-
-check_deps
-if [ "$CHECK_DEPS_ONLY" -eq 1 ]; then
-  exit 0
-fi

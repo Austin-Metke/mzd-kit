@@ -42,23 +42,29 @@ cprxd_fatal() {
     exit 1
 }
 
-# Source Layer-1's shared zero-fork identity library (`lib-identity.sh`) fail-closed on symlinks.
+# Source Layer-1's shared zero-fork identity library (`lib-identity.sh`) fail-closed on symlinks/non-files.
 _cprx_load_identity_lib() {
     if [ -n "${MZD_INIT_DIR:-}" ]; then
         _cid="${MZD_INIT_DIR}/lib-identity.sh"
-        [ ! -L "$_cid" ] && [ -r "$_cid" ] || cprxd_fatal "missing or symlinked identity library: $_cid"
+        [ ! -L "$_cid" ] && [ -f "$_cid" ] && [ -r "$_cid" ] || cprxd_fatal "missing or symlinked identity library: $_cid"
         # shellcheck source=bsp/mazda-gen1/init/lib-identity.sh
         . "$_cid"
         return 0
     fi
-    for _cid in "${INIT_DIR:-}/lib-identity.sh" "/etc/mzd/init/lib-identity.sh"; do
+    for _cid in \
+        "${INIT_DIR:-}/lib-identity.sh" \
+        "${CPRX_ROOT}/etc/mzd/init/lib-identity.sh" \
+        "/etc/mzd/init/lib-identity.sh"; do
         case "$_cid" in
             /lib-identity.sh) continue ;;
         esac
         if [ -L "$_cid" ]; then
             cprxd_fatal "refusing symlinked identity library: $_cid"
         fi
-        if [ -r "$_cid" ]; then
+        if [ -e "$_cid" ] && [ ! -f "$_cid" ]; then
+            cprxd_fatal "refusing non-regular identity library: $_cid"
+        fi
+        if [ -f "$_cid" ] && [ -r "$_cid" ]; then
             # shellcheck source=bsp/mazda-gen1/init/lib-identity.sh
             . "$_cid"
             return 0
@@ -188,9 +194,9 @@ if [ ! -s "$STATE_DIR/homekit.bin" ] || [ ! -s "$STATE_DIR/bt-last.txt" ]; then
             fi
         fi
         if [ ! -s "$STATE_DIR/bt-last.txt" ] \
-            && _leg_bt=$(_mzd_id_read_token_file "$LEGACY_STATE_DIR/bt-last.txt") \
-            && validate_bt_mac "$_leg_bt"; then
-            if _cprx_write_0600_line "$STATE_DIR/bt-last.txt" "$_leg_bt"; then
+            && _mzd_id_read_token_into "$LEGACY_STATE_DIR/bt-last.txt" \
+            && validate_bt_mac "$_MZD_ID_TOKEN"; then
+            if _cprx_write_0600_line "$STATE_DIR/bt-last.txt" "$_MZD_ID_TOKEN"; then
                 cprxd_log "CPRXD_VAULT_MIGRATE: migrated legacy bt-last.txt -> $STATE_DIR/bt-last.txt"
             else
                 cprxd_log "CPRXD_WARN: failed to migrate legacy bt-last.txt into $STATE_DIR"
@@ -215,8 +221,8 @@ WLAN_WAIT_TICKS="${CPRX_WLAN_WAIT_TICKS:-300}"
 cp_bssid=""
 b_i=0
 while [ "$b_i" -lt "$WLAN_WAIT_TICKS" ]; do
-    if cand_bssid=$(_mzd_id_read_token_file "$WLAN_ADDR_PATH") && validate_bt_mac "$cand_bssid"; then
-        cp_bssid="$cand_bssid"
+    if _mzd_id_read_token_into "$WLAN_ADDR_PATH" && validate_bt_mac "$_MZD_ID_TOKEN"; then
+        cp_bssid="$_MZD_ID_TOKEN"
         break
     fi
     usleep 10000 2>/dev/null || sleep 1
@@ -240,10 +246,10 @@ else
 fi
 ch_i=0
 while [ "$ch_i" -lt "$WIFI_CH_WAIT_TICKS" ]; do
-    if cand_ch=$(_mzd_id_read_token_file "$WIFI_CH_PATH"); then
-        case "$cand_ch" in
+    if _mzd_id_read_token_into "$WIFI_CH_PATH"; then
+        case "$_MZD_ID_TOKEN" in
             1|6|11)
-                cp_channel="$cand_ch"
+                cp_channel="$_MZD_ID_TOKEN"
                 cp_channel_src="wifi-channel"
                 break
                 ;;
@@ -275,7 +281,8 @@ done
 cp_psk=""
 WIFI_PSK_PATH="${CPRX_ROOT}/run/mzd-init/wifi-psk"
 if [ -f "$WIFI_PSK_PATH" ] && [ ! -L "$WIFI_PSK_PATH" ] && [ -r "$WIFI_PSK_PATH" ]; then
-    IFS= read -r _cand_psk < "$WIFI_PSK_PATH" 2>/dev/null || _cand_psk=""
+    _cand_psk=""
+    IFS= read -r _cand_psk < "$WIFI_PSK_PATH" 2>/dev/null || [ -n "$_cand_psk" ] || _cand_psk=""
     case "$_cand_psk" in *[!0-9A-Za-z_-]*) _cand_psk=$(_mzd_id_clean_line "$_cand_psk") ;; esac
     if validate_wifi_psk "$_cand_psk"; then
         cp_psk="$_cand_psk"
@@ -283,7 +290,7 @@ if [ -f "$WIFI_PSK_PATH" ] && [ ! -L "$WIFI_PSK_PATH" ] && [ -r "$WIFI_PSK_PATH"
 fi
 if [ -z "$cp_psk" ]; then
     for _psk_lib in "$INIT_DIR/lib-boot-fast.sh" "$INIT_DIR/lib-runtime.sh"; do
-        if [ -r "$_psk_lib" ] && [ ! -L "$_psk_lib" ]; then
+        if [ -f "$_psk_lib" ] && [ -r "$_psk_lib" ] && [ ! -L "$_psk_lib" ]; then
             # shellcheck source=bsp/mazda-gen1/init/lib-boot-fast.sh
             . "$_psk_lib"
             cp_psk=$(ensure_atomic_wifi_psk "$WIFI_PSK_PATH" "" "${CPRX_ROOT}/run/mzd-init/wifi-psk.lock" 2>/dev/null || true)
