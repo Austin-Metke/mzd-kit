@@ -181,53 +181,42 @@ else
   printf '%s\n' "${GLOBAL_HITS}" >&2
 fi
 
-PID1_RS="${ROOT_DIR}/boot/crates/mzd-option-a2-ffx00/src/pid1_helper.rs"
-if [[ -f "${PID1_RS}" ]]; then
-  PID1_BAD="$(awk '
-    BEGIN { in_bc = 0; test_attr_pending = 0; in_test_block = 0; test_brace_depth = 0 }
-    {
-      line = $0; out = ""
-      while (length(line) > 0) {
-        if (in_bc) {
-          idx = index(line, "*/")
-          if (idx == 0) { line = "" } else { line = substr(line, idx + 2); in_bc = 0 }
-        } else {
-          idx_lc = index(line, "//"); idx_bc = index(line, "/*")
-          if (idx_lc > 0 && (idx_bc == 0 || idx_lc < idx_bc)) { out = out substr(line, 1, idx_lc - 1); line = "" }
-          else if (idx_bc > 0) { out = out substr(line, 1, idx_bc - 1); line = substr(line, idx_bc + 2); in_bc = 1 }
-          else { out = out line; line = "" }
-        }
-      }
-      if (!in_test_block && match(out, /^[[:space:]]*#\[cfg\(test\)\]/)) {
-        test_attr_pending = 1; out = substr(out, RSTART + RLENGTH)
-      }
-      if (test_attr_pending || in_test_block) {
-        n = length(out); in_q = 0
-        for (i = 1; i <= n; i++) {
-          ch = substr(out, i, 1)
-          if (in_q) { if (ch == "\\" && i < n) { i++; continue }; if (ch == "\"") in_q = 0; continue }
-          if (ch == "\"") { in_q = 1; continue }
-          if (test_attr_pending) {
-            if (ch == "{") { test_attr_pending = 0; in_test_block = 1; test_brace_depth = 1 }
-            else if (ch == ";") { test_attr_pending = 0 }
-          } else if (in_test_block) {
-            if (ch == "{") { test_brace_depth++ }
-            else if (ch == "}") { test_brace_depth--; if (test_brace_depth <= 0) { in_test_block = 0; test_brace_depth = 0 } }
-          }
-        }
-        next
-      }
-      low = tolower(out)
-      if (low ~ /(spidev0(\.[0-9]+)?|ecspi1|\/dev\/mtd|\/sys\/class\/mtd|(^|[^a-z0-9_])mtd([0-9]+|block)?([^a-z0-9_]|$))/) {
-        printf "%d:%s\n", NR, out
-      }
-    }
-  ' "${PID1_RS}")"
-  if [[ -z "${PID1_BAD}" ]]; then
-    pass "PID-1 flash-helper (pid1_helper.rs) references zero SPI-NOR spidev0.0 / ecspi1 / mtd paths (VIP spidev1.0 only)"
-  else
-    fail "PID-1 flash-helper references forbidden SPI-NOR/MTD path: ${PID1_BAD}"
-  fi
+PID1_OUT="$(python3 -B - "${ROOT_DIR}/boot/crates/mzd-option-a2-ffx00/src/pid1_helper" << 'PID1_PYEOF'
+import os, re, sys
+root = sys.argv[1]
+files = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(root) for f in fs if f.endswith(".rs"))
+if not files:
+    print("MISSING_FILES")
+    raise SystemExit(0)
+pat = re.compile(r"(spidev0(\.[0-9]+)?|ecspi1|/dev/mtd|/sys/class/mtd|(^|[^a-z0-9_])mtd([0-9]+|block)?([^a-z0-9_]|$))", re.I)
+hits = []
+for path in files:
+    src = open(path, encoding="utf-8").read()
+    src = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), src, flags=re.S)
+    src = re.sub(r"//[^\n]*", "", src)
+    in_test, pending, depth = False, False, 0
+    for lineno, line in enumerate(src.splitlines(), 1):
+        if not in_test and re.match(r"^\s*#\[cfg\(test\)\]", line):
+            pending = True
+        if pending or in_test:
+            code_only = re.sub(r'"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^'\\])'", "", line)
+            for ch in code_only:
+                if pending and ch == "{": pending, in_test, depth = False, True, 1
+                elif pending and ch == ";": pending = False
+                elif in_test and ch == "{": depth += 1
+                elif in_test and ch == "}":
+                    depth -= 1
+                    if depth <= 0: in_test, depth = False, 0
+            continue
+        if pat.search(line):
+            hits.append(f"{os.path.relpath(path, root)}:{lineno}:{line.strip()}")
+print("\n".join(hits) if hits else f"OK:{len(files)}")
+PID1_PYEOF
+)"
+if [[ "${PID1_OUT}" == OK:* ]]; then
+  pass "PID-1 flash-helper (pid1_helper/**/*.rs, ${PID1_OUT#OK:} files) references zero SPI-NOR spidev0.0 / ecspi1 / mtd paths (VIP spidev1.0 only)"
+else
+  fail "PID-1 flash-helper SPI-NOR/MTD audit failed: ${PID1_OUT}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1099,12 +1088,12 @@ fi
 
 SAFE_BOOT_SRCS=()
 for f in boot/crates/mzd-boot-kexec/src/{sha256,toob,zimage}.rs \
-         boot/crates/mzd-boot-menu/src/{font_inter,png}.rs \
-         boot/crates/mzd-option-a2-ffx00/src/tar_stream.rs; do
+         boot/crates/mzd-boot-menu/src/{font_inter,png}.rs; do
   [[ -f "${ROOT_DIR}/${f}" ]] && SAFE_BOOT_SRCS+=("${f}") || { fail "Layer-0 module ${f} missing"; BOOT_DECOUPLE_BAD=$((BOOT_DECOUPLE_BAD + 1)); }
 done
 for d in boot/crates/mzd-boot-layout/src boot/crates/mzd-boot-kexec/src/{manifest,fdt} \
-         boot/crates/mzd-boot-menu/src/{state,render} boot/crates/mzd-boot-cli/src; do
+         boot/crates/mzd-boot-menu/src/{state,render} boot/crates/mzd-boot-cli/src \
+         boot/crates/mzd-option-a2-ffx00/src/tar_stream; do
   dir_n=0
   if [[ -d "${ROOT_DIR}/${d}" ]]; then
     while IFS= read -r abs_rs; do

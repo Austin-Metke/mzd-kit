@@ -43,42 +43,6 @@
       "clippy::cognitive_complexity": 9,
       "clippy::too_many_lines": 16
     },
-    "boot/crates/mzd-option-a2-ffx00/src/fb_progress.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/gzip.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/lib.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_lines": 2
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/main.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/path_a.rs": {
-      "clippy::cognitive_complexity": 3,
-      "clippy::too_many_arguments": 3,
-      "clippy::too_many_lines": 7
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/pid1_helper.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_arguments": 2,
-      "clippy::too_many_lines": 8
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/stage2_menu.rs": {
-      "clippy::cognitive_complexity": 2,
-      "clippy::too_many_lines": 5
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/tar_stream.rs": {
-      "clippy::cognitive_complexity": 2,
-      "clippy::too_many_lines": 2
-    },
-    "boot/crates/mzd-option-a2-ffx00/tests/option_a2_tests.rs": {
-      "clippy::cognitive_complexity": 3,
-      "clippy::too_many_lines": 5
-    },
     "sdk/crates/mzd-conformance/tests/contract_conformance.rs": {
       "clippy::cognitive_complexity": 2,
       "clippy::too_many_lines": 10
@@ -91,12 +55,12 @@
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 25,
+    "clippy::cognitive_complexity": 12,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
     "clippy::struct_excessive_bools": 2,
-    "clippy::too_many_arguments": 5,
-    "clippy::too_many_lines": 77
+    "clippy::too_many_arguments": 0,
+    "clippy::too_many_lines": 45
   },
   "rs_files": {
     "boot/crates/mzd-carrier/src/bt_mgmt.rs": {
@@ -130,42 +94,6 @@
     "boot/crates/mzd-carrier/src/verify.rs": {
       "max_inline_test_loc": 200,
       "max_prod_loc": 754
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/cpio.rs": {
-      "max_inline_test_loc": 220,
-      "max_prod_loc": 600
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/gzip.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 646
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/lib.rs": {
-      "max_inline_test_loc": 473,
-      "max_prod_loc": 2016
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/main.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1403
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/mzf1.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 904
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/path_a.rs": {
-      "max_inline_test_loc": 2331,
-      "max_prod_loc": 2610
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/pid1_helper.rs": {
-      "max_inline_test_loc": 353,
-      "max_prod_loc": 4656
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/stage2_menu.rs": {
-      "max_inline_test_loc": 1195,
-      "max_prod_loc": 2793
-    },
-    "boot/crates/mzd-option-a2-ffx00/src/tar_stream.rs": {
-      "max_inline_test_loc": 612,
-      "max_prod_loc": 2156
     }
   },
   "schema_version": 1,
@@ -210,7 +138,7 @@
       "max_loc": 949
     },
     "scripts/check-safety-invariants.sh": {
-      "max_loc": 2127
+      "max_loc": 2116
     },
     "scripts/test-offline-init.sh": {
       "max_loc": 7887
