@@ -10,39 +10,6 @@
     "sdk/crates/mzd-protocol/src/catalog.rs": "Canonical PROTOCOL_V1 wire/HAL event & capability catalog tables"
   },
   "max_file_lint_suppressions": {
-    "boot/crates/mzd-carrier/src/engine.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-carrier/src/flash_helper.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-carrier/src/main.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_lines": 3
-    },
-    "boot/crates/mzd-carrier/src/manifest.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-carrier/src/pack.rs": {
-      "clippy::too_many_lines": 2
-    },
-    "boot/crates/mzd-carrier/src/platform.rs": {
-      "clippy::struct_excessive_bools": 1,
-      "clippy::too_many_lines": 2
-    },
-    "boot/crates/mzd-carrier/src/sha256.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-carrier/src/stager.rs": {
-      "clippy::too_many_lines": 2
-    },
-    "boot/crates/mzd-carrier/src/verify.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "boot/crates/mzd-carrier/tests/chainloader_tests.rs": {
-      "clippy::cognitive_complexity": 9,
-      "clippy::too_many_lines": 16
-    },
     "sdk/crates/mzd-conformance/tests/contract_conformance.rs": {
       "clippy::cognitive_complexity": 2,
       "clippy::too_many_lines": 10
@@ -55,47 +22,14 @@
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 12,
+    "clippy::cognitive_complexity": 2,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
-    "clippy::struct_excessive_bools": 2,
+    "clippy::struct_excessive_bools": 1,
     "clippy::too_many_arguments": 0,
-    "clippy::too_many_lines": 45
+    "clippy::too_many_lines": 15
   },
-  "rs_files": {
-    "boot/crates/mzd-carrier/src/bt_mgmt.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 952
-    },
-    "boot/crates/mzd-carrier/src/kexec_stock.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1526
-    },
-    "boot/crates/mzd-carrier/src/main.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1816
-    },
-    "boot/crates/mzd-carrier/src/manifest.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1245
-    },
-    "boot/crates/mzd-carrier/src/platform.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 2705
-    },
-    "boot/crates/mzd-carrier/src/stager.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1484
-    },
-    "boot/crates/mzd-carrier/src/vault.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1629
-    },
-    "boot/crates/mzd-carrier/src/verify.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 754
-    }
-  },
+  "rs_files": {},
   "schema_version": 1,
   "sh_files": {
     "boot/usb-bootstrapper/build-usb-bootstrapper.sh": {

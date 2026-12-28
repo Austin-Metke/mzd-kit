@@ -961,7 +961,7 @@ else
           DEVMEM:*)
             rest="${hit#DEVMEM:}"; ln="${rest%%:*}"
             case "${rel}" in
-              boot/crates/mzd-carrier/src/platform.rs|mzdd/crates/mzd-hal-*/*) ;;
+              boot/crates/mzd-carrier/src/platform/mod.rs|boot/crates/mzd-carrier/src/platform/devmem.rs|boot/crates/mzd-carrier/src/platform/wdog.rs|mzdd/crates/mzd-hal-*/*) ;;
               *)
                 fail "Forbidden /dev/mem access outside Layer-0 carrier stager / Layer-1 board HAL in ${rel}:${ln}"
                 DEVMEM_HITS=$((DEVMEM_HITS + 1)) ;;
