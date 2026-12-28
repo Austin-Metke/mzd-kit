@@ -4,6 +4,11 @@
 # proprietary blob ban, public-repo privacy guard, shell syntax/BusyBox 1.20 hooks,
 # and Rust workspace fmt/clippy/test/structure-ratchet/docs-drift checks.
 
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  echo "Error: $(basename "${BASH_SOURCE[0]}") must be sourced by scripts/check-safety-invariants.sh" >&2
+  exit 1
+fi
+
 gate_01_license_spdx() {
   echo "[1/20] License (GPL-3.0-or-later), clean-room deps & SPDX headers"
   local req src mf spdx_missing="" bad_cargo_deps=""
@@ -22,11 +27,13 @@ gate_01_license_spdx() {
   else
     fail "LICENSE or Cargo.toml missing GPL-3.0-or-later declaration"
   fi
-  while IFS= read -r src; do
-    if ! head -n 3 "${src}" | grep -Fq "SPDX-License-Identifier: GPL-3.0-or-later"; then
-      spdx_missing+="${src}"$'\n'
-    fi
-  done < <(find "${CODE_DIRS[@]}" -type f \( -name '*.rs' -o -name '*.sh' \) | sort)
+  if [[ ${#CODE_DIRS[@]} -gt 0 ]]; then
+    while IFS= read -r src; do
+      if ! head -n 3 "${src}" | grep -Fq "SPDX-License-Identifier: GPL-3.0-or-later"; then
+        spdx_missing+="${src}"$'\n'
+      fi
+    done < <(find "${CODE_DIRS[@]}" -type f \( -name '*.rs' -o -name '*.sh' \) | sort)
+  fi
   if [[ -z "${spdx_missing}" ]]; then
     pass "All Rust and shell source files carry SPDX-License-Identifier: GPL-3.0-or-later"
   else
@@ -51,7 +58,6 @@ gate_02_flash_write_ban() {
   local forbidden_global_re='flash_erase|flashcp|nandwrite|mtd_debug|/dev/spidev0'
   local f hits code_hits="" global_hits=""
   while IFS= read -r f; do
-    [[ "${f}" == "${ROOT_DIR}/scripts/check-safety-invariants.sh" ]] && continue
     hits="$(awk '!/^[[:space:]]*(\/\/|#)/' "${f}" | grep -En "${forbidden_strict_re}" || true)"
     if [[ -n "${hits}" ]]; then
       code_hits+="${f}:${hits}"$'\n'
@@ -60,7 +66,7 @@ gate_02_flash_write_ban() {
                 "${ROOT_DIR}/boot/crates/mzd-boot-kexec" \
                 "${ROOT_DIR}/boot/crates/mzd-boot-menu" \
                 "${ROOT_DIR}/boot/crates/mzd-boot-cli" \
-                -type f -name '*.rs' | sort)
+                -type f -name '*.rs' 2>/dev/null | sort)
   if [[ -z "${code_hits}" ]]; then
     pass "Zero SPI-NOR/MTD/OCOTP/boot0/rpmb write primitives in mzd-boot-{layout,kexec,menu,cli}"
   else
@@ -68,15 +74,16 @@ gate_02_flash_write_ban() {
     printf '%s\n' "${code_hits}" >&2
   fi
 
-  while IFS= read -r f; do
-    [[ "${f}" == "${ROOT_DIR}/scripts/check-safety-invariants.sh" ]] && continue
-    [[ "${f}" == "${ROOT_DIR}/scripts/lib/safety_gates/repo_hygiene.sh" ]] && continue
-    [[ "${f}" == */tests/* ]] && continue
-    hits="$(awk '!/^[[:space:]]*(\/\/|#)/' "${f}" | grep -En "${forbidden_global_re}" || true)"
-    if [[ -n "${hits}" ]]; then
-      global_hits+="${f}:${hits}"$'\n'
-    fi
-  done < <(find "${CODE_DIRS[@]}" -type f \( -name '*.rs' -o -name '*.sh' -o -name '*.c' -o -name '*.cpp' \) | sort)
+  if [[ ${#CODE_DIRS[@]} -gt 0 ]]; then
+    while IFS= read -r f; do
+      [[ "${f}" == "${ROOT_DIR}/scripts/lib/safety_gates/repo_hygiene.sh" ]] && continue
+      [[ "${f}" == */tests/* ]] && continue
+      hits="$(awk '!/^[[:space:]]*(\/\/|#)/' "${f}" | grep -En "${forbidden_global_re}" || true)"
+      if [[ -n "${hits}" ]]; then
+        global_hits+="${f}:${hits}"$'\n'
+      fi
+    done < <(find "${CODE_DIRS[@]}" -type f \( -name '*.rs' -o -name '*.sh' -o -name '*.c' -o -name '*.cpp' \) | sort)
+  fi
   if [[ -z "${global_hits}" ]]; then
     pass "Zero SPI-NOR/MTD flash write tools across boot/, bsp/, mzdd/, sdk/, and scripts/"
   else
@@ -178,14 +185,16 @@ gate_05_privacy_guard() {
 gate_06_shell_syntax_and_hooks() {
   echo "[6/20] Shell script syntax & BusyBox 1.20 hook compatibility checks"
   local sh_count=0 s bs_sh legacy_bs_left
-  while IFS= read -r s; do
-    sh_count=$((sh_count + 1))
-    if head -n 1 "${s}" | grep -Fq "bash"; then
-      bash -n "${s}" || fail "bash -n failed: ${s}"
-    else
-      sh -n "${s}" || fail "sh -n failed: ${s}"
-    fi
-  done < <(find "${CODE_DIRS[@]}" -type f -name '*.sh' | sort)
+  if [[ ${#CODE_DIRS[@]} -gt 0 ]]; then
+    while IFS= read -r s; do
+      sh_count=$((sh_count + 1))
+      if head -n 1 "${s}" | grep -Fq "bash"; then
+        bash -n "${s}" || fail "bash -n failed: ${s}"
+      else
+        sh -n "${s}" || fail "sh -n failed: ${s}"
+      fi
+    done < <(find "${CODE_DIRS[@]}" -type f -name '*.sh' | sort)
+  fi
   for bs_sh in "${ROOT_DIR}"/boot/usb-bootstrapper/{mzd-bootstrap*,mzd-oem-prompt*,run,tweaks}.sh; do
     if [[ ! -f "${bs_sh}" ]]; then
       fail "Missing required mzd-boot bootstrapper script: ${bs_sh#"${ROOT_DIR}/"}"

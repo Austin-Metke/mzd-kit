@@ -3,6 +3,11 @@
 # Safety Gates [8/20]..[9/20]: Zero-Brick DTS hardware locks, Phase 2B hard-RO
 # kernel patches (0009/0010), and mandatory kernel Kconfig lock-offs.
 
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  echo "Error: $(basename "${BASH_SOURCE[0]}") must be sourced by scripts/check-safety-invariants.sh" >&2
+  exit 1
+fi
+
 gate_08_dts_and_kernel_patches() {
   echo "[8/20] Zero-Brick DTS hardware locks & Phase 2B hard-RO kernel patches (profile: ${PROFILE_LABEL})"
   local dts_file="${BSP_BOARD_DIR}/imx6q-mazda-cmu.dts"
@@ -288,7 +293,9 @@ gate_08_dts_and_kernel_patches() {
         fail "Fast-Boot hard-RO patch 0010 must return -EROFS in force_ro_store, mmc_blk_set_read_only, and mmc_blk_rw_rq_prep"
         hardro_ok=0
       fi
-      [[ ${hardro_ok} -eq 1 ]] && pass "Kernel hard-RO + kexec idle patch 0010 verified (all 15 guards + EPERM/EROFS)"
+      if [[ ${hardro_ok} -eq 1 ]]; then
+        pass "Kernel hard-RO + kexec idle patch 0010 verified (all 15 guards + EPERM/EROFS)"
+      fi
     fi
 
     if [[ ${FASTBOOT_EMMC_BOOT1} -eq 1 ]]; then
@@ -372,7 +379,9 @@ gate_09_kconfig_locks() {
         fail "kernel-fastboot.fragment MUST NOT enable CMDLINE_FROM_BOOTLOADER"
         fb_contract_ok=0
       fi
-      [[ ${fb_contract_ok} -eq 1 ]] && pass "Opt-in kernel-fastboot.fragment Split-TOOB contract verified"
+      if [[ ${fb_contract_ok} -eq 1 ]]; then
+        pass "Opt-in kernel-fastboot.fragment Split-TOOB contract verified"
+      fi
     fi
   fi
 }

@@ -4,10 +4,19 @@
 # source audits (GLSL ES 1.00 / GC2000, DRM /dev/dri/card0 & /dev/mem & RFC 8032,
 # unreaped Command::spawn(), C/C++ system()/popen(), and Instant::now() - ban).
 
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  echo "Error: $(basename "${BASH_SOURCE[0]}") must be sourced by scripts/check-safety-invariants.sh" >&2
+  exit 1
+fi
+
 ensure_rs_prod_list() {
   if [[ "${RS_PROD_LIST_READY:-0}" -eq 0 ]]; then
-    RS_PROD_LIST="$(find "${SRC_SCAN_DIRS[@]}" -type f -name "*.rs" \
-      ! -path "*/tests/*" ! -name "tests.rs" ! -name "*_tests.rs" | sort)"
+    if [[ ${#SRC_SCAN_DIRS[@]} -gt 0 ]]; then
+      RS_PROD_LIST="$(find "${SRC_SCAN_DIRS[@]}" -type f -name "*.rs" \
+        ! -path "*/tests/*" ! -name "tests.rs" ! -name "*_tests.rs" | sort)"
+    else
+      RS_PROD_LIST=""
+    fi
     RS_PROD_LIST_READY=1
   fi
 }
@@ -15,10 +24,12 @@ ensure_rs_prod_list() {
 gate_10_glsl_shader_hygiene() {
   echo "[10/20] GLSL ES 1.00 / Vivante GC2000 shader hygiene"
   local -a shader_candidates=()
-  local raw_shader_list f sf rel is_rs report rline glsl_issues=0 glsl_shaders_scanned=0
-  raw_shader_list="$(find "${SRC_SCAN_DIRS[@]}" -type f \
-    \( -name "*.rs" -o -name "*.glsl" -o -name "*.frag" -o -name "*.vert" \) \
-    ! -path "*/tests/*" ! -name "tests.rs" | sort)"
+  local raw_shader_list="" f sf rel is_rs report rline glsl_issues=0 glsl_shaders_scanned=0
+  if [[ ${#SRC_SCAN_DIRS[@]} -gt 0 ]]; then
+    raw_shader_list="$(find "${SRC_SCAN_DIRS[@]}" -type f \
+      \( -name "*.rs" -o -name "*.glsl" -o -name "*.frag" -o -name "*.vert" \) \
+      ! -path "*/tests/*" ! -name "tests.rs" | sort)"
+  fi
   if [[ -n "${raw_shader_list}" ]]; then
     while IFS= read -r f; do
       [[ -z "${f}" ]] && continue
@@ -142,10 +153,12 @@ gate_10_glsl_shader_hygiene() {
 gate_11_drm_devmem_rfc8032() {
   echo "[11/20] Strict DRM node discovery (zero /dev/dri/card0), zero unauthorized /dev/mem & zero RFC 8032 prod keys"
   local card0_hits=0 devmem_hits=0 rfc8032_hits=0 src_scanned=0
-  local src_list src rel is_rs hits hit rest ln
-  src_list="$(find "${SRC_SCAN_DIRS[@]}" -type f \
-    \( -name "*.rs" -o -name "*.c" -o -name "*.cpp" -o -name "*.h" \) \
-    ! -path "*/tests/*" ! -name "tests.rs" ! -name "*_tests.rs" ! -name "test_*.c" ! -name "test_*.cpp" | sort)"
+  local src_list="" src rel is_rs hits hit rest ln
+  if [[ ${#SRC_SCAN_DIRS[@]} -gt 0 ]]; then
+    src_list="$(find "${SRC_SCAN_DIRS[@]}" -type f \
+      \( -name "*.rs" -o -name "*.c" -o -name "*.cpp" -o -name "*.h" \) \
+      ! -path "*/tests/*" ! -name "tests.rs" ! -name "*_tests.rs" ! -name "test_*.c" ! -name "test_*.cpp" | sort)"
+  fi
   if [[ -z "${src_list}" ]]; then
     fail "Fail-closed: 0 production source files found in [11/20]"
     return 0
@@ -220,9 +233,15 @@ gate_11_drm_devmem_rfc8032() {
       done <<< "${hits}"
     fi
   done <<< "${src_list}"
-  [[ ${card0_hits} -eq 0 ]] && pass "Zero hardcoded /dev/dri/card0 call sites across ${src_scanned} production source file(s)"
-  [[ ${devmem_hits} -eq 0 ]] && pass "Zero unauthorized /dev/mem accesses across ${src_scanned} production source file(s)"
-  [[ ${rfc8032_hits} -eq 0 ]] && pass "Zero RFC 8032 TV#1..#3 hex keys across ${src_scanned} production source file(s)"
+  if [[ ${card0_hits} -eq 0 ]]; then
+    pass "Zero hardcoded /dev/dri/card0 call sites across ${src_scanned} production source file(s)"
+  fi
+  if [[ ${devmem_hits} -eq 0 ]]; then
+    pass "Zero unauthorized /dev/mem accesses across ${src_scanned} production source file(s)"
+  fi
+  if [[ ${rfc8032_hits} -eq 0 ]]; then
+    pass "Zero RFC 8032 TV#1..#3 hex keys across ${src_scanned} production source file(s)"
+  fi
 }
 
 gate_17_unreaped_spawn() {
@@ -292,7 +311,9 @@ gate_17_unreaped_spawn() {
       UNREAPED:*) fail "Unreaped Command::spawn() in ${rel}:${spawn_verdict#UNREAPED:}"; spawn_issues=$((spawn_issues + 1)) ;;
     esac
   done <<< "${RS_PROD_LIST}"
-  [[ ${spawn_issues} -eq 0 ]] && pass "All ${spawn_files_checked} production file(s) using Command::spawn() explicitly reap children (0 unreaped/discarded)"
+  if [[ ${spawn_issues} -eq 0 ]]; then
+    pass "All ${spawn_files_checked} production file(s) using Command::spawn() explicitly reap children (0 unreaped/discarded)"
+  fi
 }
 
 gate_18_daemon_c_system_popen() {
@@ -328,7 +349,9 @@ gate_18_daemon_c_system_popen() {
       daemon_c_issues=$((daemon_c_issues + 1))
     fi
   done < <(find "${ROOT_DIR}/bsp/daemons" -type f \( -name "*.c" -o -name "*.cpp" -o -name "*.h" \) ! -name "test_*" | sort)
-  [[ ${daemon_c_issues} -eq 0 ]] && pass "All ${daemon_c_count} C/C++ daemon source/header file(s) contain zero system()/popen() calls"
+  if [[ ${daemon_c_issues} -eq 0 ]]; then
+    pass "All ${daemon_c_count} C/C++ daemon source/header file(s) contain zero system()/popen() calls"
+  fi
 }
 
 gate_19_instant_now_sub() {
@@ -404,5 +427,7 @@ gate_19_instant_now_sub() {
       done <<< "${inst_hits}"
     fi
   done <<< "${RS_PROD_LIST}"
-  [[ ${instant_sub_issues} -eq 0 ]] && pass "Zero panicking Instant::now() - subtractions across ${instant_files_scanned} production Rust file(s)"
+  if [[ ${instant_sub_issues} -eq 0 ]]; then
+    pass "Zero panicking Instant::now() - subtractions across ${instant_files_scanned} production Rust file(s)"
+  fi
 }

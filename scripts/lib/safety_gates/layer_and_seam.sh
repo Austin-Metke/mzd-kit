@@ -4,33 +4,40 @@
 # FMVSS 111 / VPU-Cam ABI locks, MZD_*/CPRX_* seam contract parity, zImage/initrd
 # compression & Split-TOOB validation, and ARMv7 Layer-1 zero-serde guard.
 
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  echo "Error: $(basename "${BASH_SOURCE[0]}") must be sourced by scripts/check-safety-invariants.sh" >&2
+  exit 1
+fi
+
 gate_12_layer_decoupling() {
   echo "[12/20] Strict Layer-0 (boot/) OS-agnostic & Layer-1 / Layer-2 HAL decoupling boundary"
   local hal_boundary_bad=0 manifests_scanned=0 manifest rel bad_dep
-  while IFS= read -r manifest; do
-    [[ -z "${manifest}" ]] && continue
-    rel="${manifest#"${ROOT_DIR}/"}"
-    case "${rel}" in
-      # mzdd, board HAL crates, and host-only xtask doc automation may reference mzd-hal-*.
-      mzdd/crates/mzdd/Cargo.toml|mzdd/crates/mzd-hal-*/Cargo.toml|xtask/Cargo.toml) continue ;;
-    esac
-    manifests_scanned=$((manifests_scanned + 1))
-    bad_dep="$(awk '
-      BEGIN { in_dev_deps = 0 }
-      {
-        line = $0; sub(/#.*/, "", line)
-        if (line ~ /^[[:space:]]*\[/) in_dev_deps = (line ~ /dev-dependencies/)
-        if (!in_dev_deps && match(line, /(mzd-hal-|greenlight-hal-)[A-Za-z0-9_-]+/)) {
-          matched = substr(line, RSTART, RLENGTH)
-          if (matched != "greenlight-hal-sim") printf "%d:%s\n", NR, matched
+  if [[ ${#SRC_SCAN_DIRS[@]} -gt 0 ]]; then
+    while IFS= read -r manifest; do
+      [[ -z "${manifest}" ]] && continue
+      rel="${manifest#"${ROOT_DIR}/"}"
+      case "${rel}" in
+        # mzdd, board HAL crates, and host-only xtask doc automation may reference mzd-hal-*.
+        mzdd/crates/mzdd/Cargo.toml|mzdd/crates/mzd-hal-*/Cargo.toml|xtask/Cargo.toml) continue ;;
+      esac
+      manifests_scanned=$((manifests_scanned + 1))
+      bad_dep="$(awk '
+        BEGIN { in_dev_deps = 0 }
+        {
+          line = $0; sub(/#.*/, "", line)
+          if (line ~ /^[[:space:]]*\[/) in_dev_deps = (line ~ /dev-dependencies/)
+          if (!in_dev_deps && match(line, /(mzd-hal-|greenlight-hal-)[A-Za-z0-9_-]+/)) {
+            matched = substr(line, RSTART, RLENGTH)
+            if (matched != "greenlight-hal-sim") printf "%d:%s\n", NR, matched
+          }
         }
-      }
-    ' "${manifest}")"
-    if [[ -n "${bad_dep}" ]]; then
-      fail "Decoupled crate ${rel} depends on board-specific HAL (${bad_dep})"
-      hal_boundary_bad=$((hal_boundary_bad + 1))
-    fi
-  done < <(find "${SRC_SCAN_DIRS[@]}" -maxdepth 4 -name "Cargo.toml" | sort)
+      ' "${manifest}")"
+      if [[ -n "${bad_dep}" ]]; then
+        fail "Decoupled crate ${rel} depends on board-specific HAL (${bad_dep})"
+        hal_boundary_bad=$((hal_boundary_bad + 1))
+      fi
+    done < <(find "${SRC_SCAN_DIRS[@]}" -maxdepth 4 -name "Cargo.toml" | sort)
+  fi
   if [[ ${manifests_scanned} -eq 0 ]]; then
     fail "Fail-closed: 0 crate manifests scanned in [12/20]"
   elif [[ ${hal_boundary_bad} -eq 0 ]]; then
@@ -77,12 +84,14 @@ gate_12_layer_decoupling() {
       boot_decouple_bad=$((boot_decouple_bad + 1))
     fi
   done
-  for safe_boot_src in "${safe_boot_srcs[@]}"; do
-    if ! grep -Fq '#![forbid(unsafe_code)]' "${ROOT_DIR}/${safe_boot_src}"; then
-      fail "Layer-0 module ${safe_boot_src} missing mandatory #![forbid(unsafe_code)]"
-      boot_decouple_bad=$((boot_decouple_bad + 1))
-    fi
-  done
+  if [[ ${#safe_boot_srcs[@]} -gt 0 ]]; then
+    for safe_boot_src in "${safe_boot_srcs[@]}"; do
+      if ! grep -Fq '#![forbid(unsafe_code)]' "${ROOT_DIR}/${safe_boot_src}"; then
+        fail "Layer-0 module ${safe_boot_src} missing mandatory #![forbid(unsafe_code)]"
+        boot_decouple_bad=$((boot_decouple_bad + 1))
+      fi
+    done
+  fi
 
   if ! grep -Eq '^name[[:space:]]*=[[:space:]]*"mzd-carrier"' "${ROOT_DIR}/boot/crates/mzd-carrier/Cargo.toml" \
      || grep -Eq 'name[[:space:]]*=[[:space:]]*"greenlight[-_]boot"' "${ROOT_DIR}/boot/crates/mzd-carrier/Cargo.toml"; then
@@ -240,7 +249,7 @@ gate_15_seam_contract() {
             rest="${erow#EXPORTED:}"; ln="${rest%%:*}"; var="${rest#*:}"
             env_exports_checked=$((env_exports_checked + 1))
             [[ "${var}" =~ ${external_contract_env_regex} ]] && continue
-            if ! grep -rqE "(^|[^A-Za-z0-9_])${var}([^A-Za-z0-9_]|$)" "${SRC_SCAN_DIRS[@]}" 2>/dev/null; then
+            if [[ ${#SRC_SCAN_DIRS[@]} -eq 0 ]] || ! grep -rqE "(^|[^A-Za-z0-9_])${var}([^A-Za-z0-9_]|$)" "${SRC_SCAN_DIRS[@]}" 2>/dev/null; then
               fail "Orphaned exported env '${var}' in ${rel}:${ln} (no consumer in boot/, bsp/, mzdd/, sdk/, or contract allowlist)"
               env_issues=$((env_issues + 1))
             fi ;;
@@ -281,7 +290,9 @@ gate_15_seam_contract() {
       fi
     fi
   fi
-  [[ ${env_issues} -eq 0 ]] && pass "All ${env_exports_checked} MZD_* contract(s) & cross-repo seam parity (${seam_out#SEAM_OK:}) verified (0 unexported, 0 orphans, 0 vault/socket/CPRX_* drift)"
+  if [[ ${env_issues} -eq 0 ]]; then
+    pass "All ${env_exports_checked} MZD_* contract(s) & cross-repo seam parity (${seam_out#SEAM_OK:}) verified (0 unexported, 0 orphans, 0 vault/socket/CPRX_* drift)"
+  fi
 }
 
 gate_16_boot_artifacts() {
@@ -337,7 +348,9 @@ gate_16_boot_artifacts() {
       fi
     fi
   fi
-  [[ ${dbl_comp_issues} -eq 0 ]] && pass "Zero double-compressed initramfs Kconfig locks across kernel fragments"
+  if [[ ${dbl_comp_issues} -eq 0 ]]; then
+    pass "Zero double-compressed initramfs Kconfig locks across kernel fragments"
+  fi
 }
 
 gate_20_layer1_zero_serde() {
@@ -385,5 +398,7 @@ gate_20_layer1_zero_serde() {
       l1_serde_issues=$((l1_serde_issues + 1))
     fi
   fi
-  [[ ${l1_serde_issues} -eq 0 ]] && pass "All 5 Layer-1 crates (mzd-protocol, mzdd-core, mzd-hal-mazda-gen1, mzdd, mzdctl) have zero direct or transitive serde/serde_json deps"
+  if [[ ${l1_serde_issues} -eq 0 ]]; then
+    pass "All 5 Layer-1 crates (mzd-protocol, mzdd-core, mzd-hal-mazda-gen1, mzdd, mzdctl) have zero direct or transitive serde/serde_json deps"
+  fi
 }

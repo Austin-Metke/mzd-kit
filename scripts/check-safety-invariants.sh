@@ -141,6 +141,19 @@ for req_mod in \
   require_safety_file "${SAFETY_LIB_DIR}/${req_mod}"
 done
 
+while IFS= read -r -d '' entry; do
+  [[ -z "${entry}" ]] && continue
+  entry_base="$(basename "${entry}")"
+  case "${entry_base}" in
+    repo_hygiene.sh|bsp_dts_kconfig.sh|source_audits.sh|layer_and_seam.sh|\
+    __init__.py|pid1_audit.py|cargo_lock.py|seam_contract.py|zimage_initrd.py) ;;
+    *)
+      echo "SAFETY GATE PREFLIGHT FAILED: unexpected/unregistered entry in ${SAFETY_LIB_DIR}: ${entry_base}" >&2
+      exit 1
+      ;;
+  esac
+done < <(find "${SAFETY_LIB_DIR}" -mindepth 1 -maxdepth 1 -print0)
+
 # shellcheck source=scripts/lib/safety_gates/repo_hygiene.sh
 source "${SAFETY_LIB_DIR}/repo_hygiene.sh"
 # shellcheck source=scripts/lib/safety_gates/bsp_dts_kconfig.sh
@@ -262,7 +275,9 @@ gate_14_busybox_lint() {
       done <<< "${SH_HITS}"
     fi
   done
-  [[ ${sh_lint_issues} -eq 0 ]] && pass "All ${#target_sh_files[@]} target POSIX script(s) pass ${sh_parser_label} -n, BusyBox GNU-flag & 1.19 static trap lint"
+  if [[ ${sh_lint_issues} -eq 0 ]]; then
+    pass "All ${#target_sh_files[@]} target POSIX script(s) pass ${sh_parser_label} -n, BusyBox GNU-flag & 1.19 static trap lint"
+  fi
 }
 
 gate_01_license_spdx

@@ -63,14 +63,14 @@ jobs:
       - name: Enforce Structural LOC & Clippy Suppression Ratchet + ShellCheck
         run: |
           ./scripts/check-structure.sh
-          python3 -B -m unittest scripts/lib/test_build_tools.py
+          python3 -B -m unittest discover -s scripts/lib -p 'test_*.py'
           shellcheck -S warning \
             scripts/build-armhf-bins.sh \
             scripts/patch-base-overlay.sh \
             scripts/check-structure.sh
           shellcheck -S warning -x -P . -s bash scripts/check-safety-invariants.sh
           for f in scripts/lib/safety_gates/*.sh; do
-            shellcheck -S warning -e SC2034,SC2154 -x -P . -s bash "$f"
+            shellcheck -S warning -e SC2154 -x -P . -s bash "$f"
           done
           for f in \
             bsp/mazda-gen1/init/init \

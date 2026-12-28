@@ -11,7 +11,9 @@ FORBIDDEN_PID1_RE = re.compile(
     r"(spidev0(\.[0-9]+)?|ecspi1|/dev/mtd|/sys/class/mtd|(^|[^a-z0-9_])mtd([0-9]+|block)?([^a-z0-9_]|$))",
     re.I,
 )
-STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^'\\])*'")
+STRING_LITERAL_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|' + r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'"
+)
 
 
 def audit_pid1_helper(root: str) -> tuple[int, list[str]]:
