@@ -9,6 +9,21 @@ use super::wire::decode_amp_bool_flag;
 use mzd_protocol::{PowertrainTelemetry, VehicleGear};
 use mzdd_core::bus::{EcoBusDelta, HwBusEvent, MaintBusDelta};
 
+/// All-`None` [`PowertrainTelemetry`] template usable in `const fn` delta constructors.
+pub(super) const EMPTY_POWERTRAIN_DELTA: PowertrainTelemetry = PowertrainTelemetry {
+    engine_rpm: None,
+    pcm_speed_kph_x100: None,
+    accel_pedal_raw: None,
+    coolant_temp_c: None,
+    baro_kpa: None,
+    odometer_km: None,
+    ambient_temp_c: None,
+    can_battery_mv: None,
+    fuel_level_raw: None,
+    steering_torque: None,
+    epas_assist_power: None,
+};
+
 /// Decoded Mazda Gen-1 Public CAN `0x0100` (`MSG_WHEEL_SPEED`) 4-wheel speed frame.
 ///
 /// Wire layout (9 bytes when all 4 wheels present):
@@ -170,14 +185,7 @@ impl EngineVehicleThrottleFrame {
             engine_rpm: self.rpm,
             pcm_speed_kph_x100: self.pcm_speed_kph_x100,
             accel_pedal_raw: self.accel_pedal_raw,
-            coolant_temp_c: None,
-            baro_kpa: None,
-            odometer_km: None,
-            ambient_temp_c: None,
-            can_battery_mv: None,
-            fuel_level_raw: None,
-            steering_torque: None,
-            epas_assist_power: None,
+            ..EMPTY_POWERTRAIN_DELTA
         }
     }
 }
@@ -208,17 +216,9 @@ impl PowerTrainDataFrame {
 
     pub const fn to_powertrain_delta(&self) -> PowertrainTelemetry {
         PowertrainTelemetry {
-            engine_rpm: None,
-            pcm_speed_kph_x100: None,
-            accel_pedal_raw: None,
             coolant_temp_c: self.coolant_temp_c,
             baro_kpa: self.baro_kpa,
-            odometer_km: None,
-            ambient_temp_c: None,
-            can_battery_mv: None,
-            fuel_level_raw: None,
-            steering_torque: None,
-            epas_assist_power: None,
+            ..EMPTY_POWERTRAIN_DELTA
         }
     }
 }
@@ -336,17 +336,8 @@ impl FuelLevelFrame {
 
     pub const fn to_powertrain_delta(&self) -> PowertrainTelemetry {
         PowertrainTelemetry {
-            engine_rpm: None,
-            pcm_speed_kph_x100: None,
-            accel_pedal_raw: None,
-            coolant_temp_c: None,
-            baro_kpa: None,
-            odometer_km: None,
-            ambient_temp_c: None,
-            can_battery_mv: None,
             fuel_level_raw: Some(self.fuel_level_raw),
-            steering_torque: None,
-            epas_assist_power: None,
+            ..EMPTY_POWERTRAIN_DELTA
         }
     }
 }
@@ -408,17 +399,9 @@ impl EpasControlFrame {
 
     pub const fn to_powertrain_delta(&self) -> PowertrainTelemetry {
         PowertrainTelemetry {
-            engine_rpm: None,
-            pcm_speed_kph_x100: None,
-            accel_pedal_raw: None,
-            coolant_temp_c: None,
-            baro_kpa: None,
-            odometer_km: None,
-            ambient_temp_c: None,
-            can_battery_mv: None,
-            fuel_level_raw: None,
             steering_torque: self.steering_torque,
             epas_assist_power: self.epas_assist_power,
+            ..EMPTY_POWERTRAIN_DELTA
         }
     }
 }

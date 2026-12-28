@@ -9,6 +9,7 @@ use super::constants::{
     GCC_SUBOP_REGEN_AMP_ROOF, GCC_SUBOP_RUNTIME_VOLTAGE, GCC_SUBOP_TIRE_CIRCUMFERENCE,
     GCC_SUBOP_VEHICLE_SPEC,
 };
+use super::powertrain::EMPTY_POWERTRAIN_DELTA;
 use mzd_protocol::{
     PowertrainTelemetry, VehicleClockEvent, MAX_PLAUSIBLE_BATTERY_MV, MIN_PLAUSIBLE_BATTERY_MV,
     VEHICLE_CLOCK_FLAG_HAS_GRT, VEHICLE_CLOCK_FLAG_HAS_IG_TIMER, VEHICLE_CLOCK_FLAG_HAS_POWER_MODE,
@@ -303,33 +304,16 @@ impl GccTelemetryFrame {
             Self::RuntimeVoltage {
                 supply_voltage_mv, ..
             } => PowertrainTelemetry {
-                engine_rpm: None,
-                pcm_speed_kph_x100: None,
-                accel_pedal_raw: None,
-                coolant_temp_c: None,
-                baro_kpa: None,
-                odometer_km: None,
-                ambient_temp_c: None,
                 can_battery_mv: supply_voltage_mv,
-                fuel_level_raw: None,
-                steering_torque: None,
-                epas_assist_power: None,
+                ..EMPTY_POWERTRAIN_DELTA
             },
             Self::OdometerAmbient {
                 odometer_km,
                 ambient_temp_c,
             } => PowertrainTelemetry {
-                engine_rpm: None,
-                pcm_speed_kph_x100: None,
-                accel_pedal_raw: None,
-                coolant_temp_c: None,
-                baro_kpa: None,
                 odometer_km,
                 ambient_temp_c,
-                can_battery_mv: None,
-                fuel_level_raw: None,
-                steering_torque: None,
-                epas_assist_power: None,
+                ..EMPTY_POWERTRAIN_DELTA
             },
             Self::DiagIgTimer { .. }
             | Self::DestDrive { .. }
@@ -345,19 +329,7 @@ impl GccTelemetryFrame {
             | Self::CmuConnectivityPage1 { .. }
             | Self::CmuConnectivityPage2 { .. }
             | Self::VehicleSpec { .. }
-            | Self::TireCircumference { .. } => PowertrainTelemetry {
-                engine_rpm: None,
-                pcm_speed_kph_x100: None,
-                accel_pedal_raw: None,
-                coolant_temp_c: None,
-                baro_kpa: None,
-                odometer_km: None,
-                ambient_temp_c: None,
-                can_battery_mv: None,
-                fuel_level_raw: None,
-                steering_torque: None,
-                epas_assist_power: None,
-            },
+            | Self::TireCircumference { .. } => EMPTY_POWERTRAIN_DELTA,
         }
     }
 }

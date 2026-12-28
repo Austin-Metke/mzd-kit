@@ -33,6 +33,9 @@ fn unpack_cluster_warning_slots(payload: &[u8]) -> Option<[Option<u8>; 11]> {
         }
         return Some(slots);
     }
+    if payload.len() < idx + (mask.count_ones() as usize) {
+        return None;
+    }
     for (bit, slot) in slots.iter_mut().enumerate() {
         if (mask & (1u16 << bit)) != 0 {
             *slot = Some(*payload.get(idx)?);
@@ -176,10 +179,6 @@ pub fn decode_pcm_warning_status_1_warnings(payload: &[u8]) -> Option<VehicleWar
 /// Requires all 5 decoded warning slots (bits 2, 3, 4, 6, 8) to be present and non-SNA (`!= 0xFF`)
 /// so partial frames never clear unrelated warnings.
 pub fn decode_cluster_warnings_telltales(payload: &[u8]) -> Option<VehicleWarningsEvent> {
-    let (mask, idx) = parse_continuation_pid_mask(payload)?;
-    if mask != 0x0001 && payload.len() < idx + (mask.count_ones() as usize) {
-        return None;
-    }
     let slots = unpack_cluster_warning_slots(payload)?;
     let (Some(coolant), Some(freeze), Some(low_fuel), Some(tpms), Some(awd)) =
         (slots[2], slots[3], slots[4], slots[6], slots[8])

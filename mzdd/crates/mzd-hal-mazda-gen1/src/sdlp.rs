@@ -2,7 +2,7 @@
 //! Clean-room Mazda Connect Gen-1 UART5 RS-485 **SDLP** (Serial Data Link Protocol) wire codec.
 //!
 //! Decodes the receive-only `500,000 bps` 8N1 RS-485 stream on `/dev/ttymxc4` (`&uart5`,
-//! `DO_RS485_BUF_EN` `GPIO102` driven LOW) carrying TAU Tuner Data Services (`jciTds`):
+//! `DO_RS485_BUF_EN` `GPIO102` driven LOW) carrying TAU Tuner Data Services:
 //! - `0x01`: RDS-TMC (`5 B` sub-header + `group_count: u8` + `N × 8 B` standard IEC 62106 4-block
 //!   `[Block A, Block B, Block C, Block D]` big-endian groups)
 //! - `0x02` / `0x03`: HD Radio Main / Sub Tuner (`LOT` header/body, `AAS`, `ServiceInfo`,

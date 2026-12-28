@@ -18,8 +18,36 @@ pub const UART3_GNSS_DEV: &str = "/dev/ttymxc2";
 pub const UART5_RDS_DEV: &str = "/dev/ttymxc4";
 pub const RTC0_DEV_PATH: &str = "/dev/rtc0";
 
-/// Receive-only UART5 (`/dev/ttymxc4`, 500 kbps 8N1) RS-485 `jciTds` SDLP reader with
-/// `GPIO102` (`DO_RS485_BUF_EN`) driven LOW for RX enable.
+/// Open a serial device strictly receive-only (`O_RDONLY | O_NOCTTY | O_NOFOLLOW | O_CLOEXEC`)
+/// in raw 8N1 mode at `baud` with a 100 ms idle read timeout (`VMIN = 0, VTIME = 1`).
+fn open_raw_ro_uart(path: &Path, baud: libc::speed_t) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    let fd = file.as_raw_fd();
+    unsafe {
+        let mut tio: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut tio) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        libc::cfmakeraw(&mut tio);
+        tio.c_cflag |= libc::CS8 | libc::CLOCAL | libc::CREAD;
+        tio.c_cflag &= !(libc::PARENB | libc::CSTOPB | libc::CRTSCTS);
+        if libc::cfsetispeed(&mut tio, baud) != 0 || libc::cfsetospeed(&mut tio, baud) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        tio.c_cc[libc::VMIN] = 0;
+        tio.c_cc[libc::VTIME] = 1; // 100 ms read timeout for clean idle flush & thread exit
+        if libc::tcsetattr(fd, libc::TCSAFLUSH, &tio) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(file)
+}
+
+/// Receive-only UART5 (`/dev/ttymxc4`, 500 kbps 8N1) RS-485 TAU Tuner Data Services SDLP reader
+/// with `GPIO102` (`DO_RS485_BUF_EN`) driven LOW for RX enable.
 pub struct Rs485RdsPort {
     file: File,
     decoder: SdlpDecoder,
@@ -50,32 +78,9 @@ impl Rs485RdsPort {
             );
         }
 
-        // Strictly receive-only (`O_RDONLY | O_NOCTTY | O_NOFOLLOW | O_CLOEXEC`), matching Stock
-        // `svcjcitds.so` `openDevice()` plus symlink/exec safety.
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(UART5_RDS_DEV)?;
-        let fd = file.as_raw_fd();
-        unsafe {
-            let mut tio: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(fd, &mut tio) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            libc::cfmakeraw(&mut tio);
-            tio.c_cflag |= libc::CS8 | libc::CLOCAL | libc::CREAD;
-            tio.c_cflag &= !(libc::PARENB | libc::CSTOPB | libc::CRTSCTS);
-            if libc::cfsetispeed(&mut tio, libc::B500000) != 0
-                || libc::cfsetospeed(&mut tio, libc::B500000) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            tio.c_cc[libc::VMIN] = 0;
-            tio.c_cc[libc::VTIME] = 1; // 100 ms read timeout for clean thread exit on shutdown
-            if libc::tcsetattr(fd, libc::TCSAFLUSH, &tio) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
+        // Strictly receive-only (`O_RDONLY | O_NOCTTY | O_NOFOLLOW | O_CLOEXEC`), matching stock
+        // RS-485 tuner data service open flags plus symlink/exec safety.
+        let file = open_raw_ro_uart(Path::new(UART5_RDS_DEV), libc::B500000)?;
         Ok(Self::from_file(file))
     }
 
@@ -134,30 +139,7 @@ impl GnssUartPort {
     pub fn open(path: &Path) -> io::Result<Self> {
         // Strictly receive-only (`O_RDONLY | O_NOCTTY | O_NOFOLLOW | O_CLOEXEC`) — kernel rejects
         // any write syscall with EBADF so receiver flash/NVRAM can never be mutated.
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)?;
-        let fd = file.as_raw_fd();
-        unsafe {
-            let mut tio: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(fd, &mut tio) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            libc::cfmakeraw(&mut tio);
-            tio.c_cflag |= libc::CS8 | libc::CLOCAL | libc::CREAD;
-            tio.c_cflag &= !(libc::PARENB | libc::CSTOPB | libc::CRTSCTS);
-            if libc::cfsetispeed(&mut tio, libc::B115200) != 0
-                || libc::cfsetospeed(&mut tio, libc::B115200) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            tio.c_cc[libc::VMIN] = 0;
-            tio.c_cc[libc::VTIME] = 1; // 100 ms idle timeout for clean epoch flush & shutdown
-            if libc::tcsetattr(fd, libc::TCSAFLUSH, &tio) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
+        let file = open_raw_ro_uart(path, libc::B115200)?;
         Ok(Self::from_file(file))
     }
 

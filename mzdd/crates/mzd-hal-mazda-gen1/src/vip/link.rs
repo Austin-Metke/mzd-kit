@@ -61,7 +61,7 @@ use super::warnings::{
     rx_cluster_warnings, rx_parking_assistance, rx_pcm_warning_status_1, rx_pcm_warning_status_2,
     rx_powertrain_warnings, rx_tsr_control,
 };
-use super::wire::{startup_handshake_messages, AtodCalibration, DoorUnlockRule, VipMessage};
+use super::wire::{startup_handshake_messages, AtodCalibration, VipMessage};
 use mzd_protocol::RotaryId;
 use mzdd_core::bus::HwBusEvent;
 use std::collections::VecDeque;
@@ -348,7 +348,6 @@ pub struct VipLinkState {
     pub tx_queue: VecDeque<VipMessage>,
     switches: VipSwitchTracker,
     atod_cal: AtodCalibration,
-    door_rule: Option<DoorUnlockRule>,
     last_dimmer_level: u8,
     hud_0134: Hud0134CapsTracker,
 }
@@ -365,7 +364,6 @@ impl VipLinkState {
             tx_queue: VecDeque::with_capacity(32),
             switches: VipSwitchTracker::new(),
             atod_cal: AtodCalibration::default(),
-            door_rule: None,
             last_dimmer_level: 0,
             hud_0134: Hud0134CapsTracker::default(),
         }
@@ -430,11 +428,6 @@ impl VipLinkState {
     #[must_use = "forward decoded VIP bus events into MzdCoreEngine::on_bus_events"]
     pub fn handle_rx(&mut self, msg: VipMessage, now_ms: u64) -> Vec<HwBusEvent> {
         let mut out = Vec::new();
-        if let Some(rule) = self.door_rule {
-            if rule.matches(&msg) {
-                out.push(HwBusEvent::DoorUnlockWake);
-            }
-        }
         if let Some(mv) = self.atod_cal.decode_mv(&msg) {
             out.push(HwBusEvent::BatteryMv(mv));
         }

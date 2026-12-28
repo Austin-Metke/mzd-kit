@@ -8,7 +8,7 @@
 //! - Board-agnostic deterministic state machine (`core::engine::MzdCoreEngine`)
 //! - Dual-source Reverse fusion (`core::reverse::DualSourceReverse`: GPIO43 + VIP `0x00C0[3]`)
 //! - 7" LVDS Display MCU wake, PWM brightness, and multi-touch decoding (`lvds_uart`)
-//! - UART5 RS-485 `jciTds` SDLP / RDS-TMC framing (`sdlp`, `linux_hw::Rs485RdsPort`)
+//! - UART5 RS-485 TAU Tuner Data Services SDLP / RDS-TMC framing (`sdlp`, `linux_hw::Rs485RdsPort`)
 //! - `DO_WDI` (`GPIO84`, 400 ms) watchdog keepalive + atomic `/run/mzd/healthy` settle recipe
 //!
 //! Modes:
