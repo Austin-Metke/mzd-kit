@@ -313,7 +313,7 @@ cpu_ticks_for_pid() {
 read_bt_coex() {
   for p in /sys/bus/platform/devices/wl12xx*/bt_coex_state /sys/kernel/debug/ieee80211/phy*/wlcore/bt_coex_state; do
     if [ -r "$p" ]; then
-      tr -d ' \t\r\n' < "$p" 2>/dev/null
+      head -n 1 "$p" 2>/dev/null | tr -d ' \t\r\n'
       return 0
     fi
   done

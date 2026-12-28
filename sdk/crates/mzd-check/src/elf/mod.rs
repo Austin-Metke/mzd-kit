@@ -125,6 +125,22 @@ pub fn check_elf_bytes(bytes: &[u8], max_glibc: GlibcVersion) -> ElfCheckReport 
 
 /// Audit a compiled ARMv7 ELF binary byte buffer with explicit [`ElfCheckOptions`].
 pub fn check_elf_bytes_with_options(bytes: &[u8], opts: ElfCheckOptions) -> ElfCheckReport {
+    check_elf_bytes_inner(bytes, opts.max_glibc, opts.layer1_daemon, true)
+}
+
+/// Audit ARMv7-A hard-float ABI invariants (`GLIBC <= max_glibc`, zero 64-bit `libatomic`,
+/// zero X11/XCB) without the raw-path string scan (intended for self-auditing `mzd-check`,
+/// whose `--help` embeds rule strings referencing banned device paths).
+pub fn check_elf_bytes_abi_only(bytes: &[u8], max_glibc: GlibcVersion) -> ElfCheckReport {
+    check_elf_bytes_inner(bytes, max_glibc, false, false)
+}
+
+fn check_elf_bytes_inner(
+    bytes: &[u8],
+    max_glibc: GlibcVersion,
+    layer1_daemon: bool,
+    scan_banned_paths: bool,
+) -> ElfCheckReport {
     let mut report = ElfCheckReport {
         cpu_name: None,
         cpu_arch: None,
@@ -158,7 +174,7 @@ pub fn check_elf_bytes_with_options(bytes: &[u8], opts: ElfCheckOptions) -> ElfC
             match sec.sh_type {
                 SHT_DYNAMIC => audit_dynamic_section(sec_bytes, strtab, &mut report),
                 SHT_GNU_VERNEED => {
-                    audit_verneed_section(sec_bytes, strtab, opts.max_glibc, &mut report);
+                    audit_verneed_section(sec_bytes, strtab, max_glibc, &mut report);
                 }
                 SHT_DYNSYM | SHT_SYMTAB => {
                     audit_symtab_section(sec_bytes, strtab, sec.sh_entsize, &mut report);
@@ -169,7 +185,9 @@ pub fn check_elf_bytes_with_options(bytes: &[u8], opts: ElfCheckOptions) -> ElfC
     }
 
     validate_arm_attributes(&mut report);
-    audit_banned_hardware_paths(bytes, opts.layer1_daemon, &mut report);
+    if scan_banned_paths {
+        audit_banned_hardware_paths(bytes, layer1_daemon, &mut report);
+    }
 
     report
 }
@@ -185,11 +203,7 @@ pub fn check_elf_file(path: &Path, max_glibc: GlibcVersion) -> Result<ElfCheckRe
     )
 }
 
-/// Audit an ARMv7 ELF file on disk with explicit [`ElfCheckOptions`] (rejects symlinks fail-closed).
-pub fn check_elf_file_with_options(
-    path: &Path,
-    opts: ElfCheckOptions,
-) -> Result<ElfCheckReport, String> {
+fn read_regular_elf_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(format!(
@@ -197,6 +211,24 @@ pub fn check_elf_file_with_options(
             path.display()
         ));
     }
-    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))
+}
+
+/// Audit an ARMv7 ELF file on disk with explicit [`ElfCheckOptions`] (rejects symlinks fail-closed).
+pub fn check_elf_file_with_options(
+    path: &Path,
+    opts: ElfCheckOptions,
+) -> Result<ElfCheckReport, String> {
+    let bytes = read_regular_elf_bytes(path)?;
     Ok(check_elf_bytes_with_options(&bytes, opts))
+}
+
+/// Audit ARMv7-A hard-float ABI invariants on a regular non-symlink ELF file without the
+/// raw-path string scan (for self-auditing `mzd-check`).
+pub fn check_elf_file_abi_only(
+    path: &Path,
+    max_glibc: GlibcVersion,
+) -> Result<ElfCheckReport, String> {
+    let bytes = read_regular_elf_bytes(path)?;
+    Ok(check_elf_bytes_abi_only(&bytes, max_glibc))
 }

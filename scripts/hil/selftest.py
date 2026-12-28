@@ -314,6 +314,18 @@ def run_selftest() -> int:
     _expect_error(HilError, verify_active_voltage_safe, {"voltage_v": 12.02, "protection": "OCP"})
     norm_p = normalize_power_reading(extract_last_json_object('notice\n{"reading":{"v_out":12.02,"i_out":0.002,"output_on":true}}'))
     assert norm_p["voltage_v"] == 12.02 and norm_p["current_a"] == 0.002 and norm_p["output_on"] is True
+    norm_oc = normalize_power_reading(
+        extract_last_json_object(
+            '{"outcome":"ok","power":{"vout_v":12.02,"iout_a":0.425,"pout_w":5.108,"output_on":true,"protection":"NONE"}}'
+        )
+    )
+    assert (
+        norm_oc["voltage_v"] == 12.02
+        and norm_oc["current_a"] == 0.425
+        and norm_oc["power_w"] == 5.108
+        and norm_oc["output_on"] is True
+        and norm_oc["protection"] == "NONE"
+    )
     norm_c = normalize_cam_snapshot({"snapshot": {"mean_luma": 53.69, "max_luma": 255.0, "frame_dark": False}}, Path("k.jpg"))
     assert norm_c["mean_luma"] == 53.69 and norm_c["frame_dark"] is False
 
@@ -350,6 +362,8 @@ def run_selftest() -> int:
             # P2-1: phase4_pair_coex.sh must scan only lines appended AFTER CP_L0
             assert "CP_L0=" in sc_map["phase4_pair_coex.sh"]
             assert "tail -n +$((CP_L0 + 1))" in sc_map["phase4_pair_coex.sh"]
+            # Linux 7 wlcore debugfs bt_coex_state emits multi-line help text after line 1
+            assert "head -n 1 \"$p\" 2>/dev/null | tr -d ' \\t\\r\\n'" in sc_map["phase4_pair_coex.sh"]
         for fn, body in sc_map.items():
             for cmd in build_uart_b64_stage_commands(fn, body):
                 assert len(cmd.encode("utf-8")) <= MAX_UART_LINE_BYTES, cmd

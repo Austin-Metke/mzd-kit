@@ -287,7 +287,10 @@ run_in_container_build() {
           exit 1
         fi
         ;;
-      mzdctl|mzd-check)
+      mzd-check)
+        "${mzd_check}" elf "${out_root}/${t}" --max-glibc "${MAX_GLIBC}" --abi-only
+        ;;
+      mzdctl)
         "${mzd_check}" elf "${out_root}/${t}" --max-glibc "${MAX_GLIBC}"
         ;;
     esac

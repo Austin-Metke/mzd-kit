@@ -263,6 +263,46 @@ fn elf_checker_passes_clean_armv7_hf_and_catches_every_abi_violation() {
 }
 
 #[test]
+fn elf_abi_only_skips_doc_paths_but_enforces_abi_gates() {
+    let mut doc_rodata = Vec::from(&b"/dev/"[..]);
+    doc_rodata.extend_from_slice(b"dri/card0\0");
+    let self_doc_elf = build_synthetic_arm_elf(&SyntheticElfSpec {
+        glibc_vers: &["GLIBC_2.31"],
+        rodata: &doc_rodata,
+        ..SyntheticElfSpec::default()
+    });
+    assert!(
+        !check_elf_bytes_with_options(
+            &self_doc_elf,
+            ElfCheckOptions {
+                max_glibc: GlibcVersion(2, 34, 0),
+                layer1_daemon: true,
+            }
+        )
+        .is_ok(),
+        "--layer1 must still forbid hardcoded /dev/dri/card0"
+    );
+    assert!(
+        mzd_check::check_elf_bytes_abi_only(&self_doc_elf, GlibcVersion(2, 34, 0)).is_ok(),
+        "--abi-only must allow rule doc strings when ARMv7-A/GLIBC/libatomic/X11 gates pass"
+    );
+    let bad_abi = build_synthetic_arm_elf(&SyntheticElfSpec {
+        glibc_vers: &["GLIBC_2.35"],
+        needed: &["libX11.so.6", "libatomic.so.1"],
+        rodata: &doc_rodata,
+        ..SyntheticElfSpec::default()
+    });
+    let rep = mzd_check::check_elf_bytes_abi_only(&bad_abi, GlibcVersion(2, 34, 0));
+    assert!(
+        rep.violations.iter().any(|v| v.contains("GLIBC_2.35"))
+            && rep.violations.iter().any(|v| v.contains("libX11"))
+            && rep.violations.iter().any(|v| v.contains("libatomic")),
+        "--abi-only must still reject GLIBC>2.34, X11, and libatomic: {:?}",
+        rep.violations
+    );
+}
+
+#[test]
 fn glsl_checker_enforces_es100_and_gc2000_limits() {
     let good_frag = r#"
         #version 100

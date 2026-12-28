@@ -320,9 +320,9 @@ def normalize_power_reading(raw: Dict[str, Any]) -> Dict[str, Any]:
                 return float(v)
         return None
 
-    v = _pick_float(("voltage_v", "v_out", "output_v", "volts"))
-    a = _pick_float(("current_a", "i_out", "output_a", "amps"))
-    w = _pick_float(("power_w", "p_out", "output_w", "watts"))
+    v = _pick_float(("voltage_v", "v_out", "vout_v", "output_v", "volts"))
+    a = _pick_float(("current_a", "i_out", "iout_a", "output_a", "amps"))
+    w = _pick_float(("power_w", "p_out", "pout_w", "output_w", "watts"))
     if w is None and v is not None and a is not None:
         w = round(v * a, 4)
     out_on = src.get("output_on")

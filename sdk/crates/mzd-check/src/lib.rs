@@ -9,8 +9,9 @@ pub mod glsl;
 pub mod runtime;
 
 pub use elf::{
-    ElfCheckOptions, ElfCheckReport, GlibcVersion, check_elf_bytes, check_elf_bytes_with_options,
-    check_elf_file, check_elf_file_with_options,
+    ElfCheckOptions, ElfCheckReport, GlibcVersion, check_elf_bytes, check_elf_bytes_abi_only,
+    check_elf_bytes_with_options, check_elf_file, check_elf_file_abi_only,
+    check_elf_file_with_options,
 };
 pub use glsl::{
     GC2000_MAX_FRAG_SAMPLERS, GC2000_MAX_FRAG_UNIFORM_VECS, GC2000_MAX_VARYINGS,

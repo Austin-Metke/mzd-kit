@@ -5,7 +5,7 @@ mod package;
 
 use mzd_check::elf::ELF_CHECK_RULES;
 use mzd_check::{
-    DEFAULT_MAX_SHM_NS, ElfCheckOptions, GlibcVersion, LiveCheckOptions,
+    DEFAULT_MAX_SHM_NS, ElfCheckOptions, GlibcVersion, LiveCheckOptions, check_elf_file_abi_only,
     check_elf_file_with_options, check_glsl_file, run_live_checks,
 };
 use mzd_pack::manifest::parse_guest_manifest;
@@ -19,7 +19,7 @@ fn print_usage() {
 mzd-check {} — ABI, GLSL ES 1.00 & Live PROTOCOL_V1 Conformance Checker
 
 USAGE:
-  mzd-check elf      <BINARY> [--max-glibc 2.34] [--layer1]
+  mzd-check elf      <BINARY> [--max-glibc 2.34] [--layer1 | --abi-only]
   mzd-check glsl     <FILE...>
   mzd-check manifest <mzd-guest.toml>
   mzd-check package  <mzd-guest.toml> [--binary <PATH>] [--lock <mzd-kit.lock>] [--max-glibc 2.34]
@@ -42,11 +42,12 @@ fn print_elf_usage() {
 mzd-check elf — Static ARMv7-A hard-float ELF & ABI conformance check
 
 USAGE:
-  mzd-check elf <BINARY> [--max-glibc 2.34] [--layer1]
+  mzd-check elf <BINARY> [--max-glibc 2.34] [--layer1 | --abi-only]
 
 OPTIONS:
   --max-glibc <VER>   Maximum allowed GLIBC_* symbol version (default: 2.34)
   --layer1            Layer-1 daemon profile (allows VIP spidev1.0; still forbids spidev0.0, MTD, X11, card0)
+  --abi-only          ABI-only audit (ARMv7-A hf, GLIBC ceiling, 0 libatomic, 0 X11; skips raw-path string scan for self-auditing mzd-check)
   -h, --help          Show this help text
 
 ENFORCED RULES:"
@@ -139,6 +140,7 @@ fn cmd_elf(args: &[String]) -> i32 {
     let mut bin: Option<PathBuf> = None;
     let mut max_glibc = GlibcVersion(2, 34, 0);
     let mut layer1_daemon = false;
+    let mut abi_only = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -159,6 +161,9 @@ fn cmd_elf(args: &[String]) -> i32 {
             "--layer1" => {
                 layer1_daemon = true;
             }
+            "--abi-only" => {
+                abi_only = true;
+            }
             p if !p.starts_with('-') => bin = Some(PathBuf::from(p)),
             other => {
                 eprintln!("error: unknown argument `{other}`");
@@ -167,17 +172,26 @@ fn cmd_elf(args: &[String]) -> i32 {
         }
         i += 1;
     }
+    if layer1_daemon && abi_only {
+        eprintln!("error: --layer1 and --abi-only cannot be combined");
+        return 2;
+    }
     let Some(bin) = bin else {
         eprintln!("error: missing ELF binary path");
         return 2;
     };
-    match check_elf_file_with_options(
-        &bin,
-        ElfCheckOptions {
-            max_glibc,
-            layer1_daemon,
-        },
-    ) {
+    let result = if abi_only {
+        check_elf_file_abi_only(&bin, max_glibc)
+    } else {
+        check_elf_file_with_options(
+            &bin,
+            ElfCheckOptions {
+                max_glibc,
+                layer1_daemon,
+            },
+        )
+    };
+    match result {
         Ok(rep) => {
             if rep.is_ok() {
                 println!(
