@@ -6,8 +6,8 @@ use crate::path_a::{
     bring_wlan0_down_ioctl, dump_flight_recorder_to_tmp, quiesce_p3_persist_ro_for_powerdown,
     read_pid_file_safe, resume_p3_persist_rw_after_cancelled_powerdown,
     signal_drive_diag_for_quiesce, spawn_wifi_ap_recovery_after_cancelled_acc_off,
-    stop_hostapd_for_acc_off, wait_drive_diag_flushed, DRIVE_DIAG_FLUSHED_PATH,
-    DRIVE_DIAG_PID_PATH, FLIGHT_RECORDER_TMP_PATH,
+    stage_p4_shutdown_tail, stop_hostapd_for_acc_off, wait_drive_diag_flushed,
+    DRIVE_DIAG_FLUSHED_PATH, DRIVE_DIAG_PID_PATH, FLIGHT_RECORDER_TMP_PATH,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +28,13 @@ pub(crate) trait PowerTeardownOps {
     fn dump_flight_recorder(&mut self, flight: &mzdd_core::flight::FlightRecorder) -> bool;
     fn signal_drive_diag_quiesce(&mut self) -> Option<libc::pid_t>;
     fn drive_diag_flushed(&mut self, pid: libc::pid_t) -> bool;
+    fn stage_p4_shutdown_tail(
+        &mut self,
+        _flight: &mzdd_core::flight::FlightRecorder,
+        _now_ms: u64,
+    ) -> bool {
+        false
+    }
     fn quiesce_p3_persist_ro(&mut self) -> bool;
     fn resume_p3_persist_rw(&mut self) -> bool;
 }
@@ -73,6 +80,14 @@ impl PowerTeardownOps for RealPowerTeardownOps {
         wait_drive_diag_flushed(Some(pid), Path::new(DRIVE_DIAG_FLUSHED_PATH), 0)
     }
 
+    fn stage_p4_shutdown_tail(
+        &mut self,
+        flight: &mzdd_core::flight::FlightRecorder,
+        now_ms: u64,
+    ) -> bool {
+        stage_p4_shutdown_tail(flight, now_ms)
+    }
+
     fn quiesce_p3_persist_ro(&mut self) -> bool {
         quiesce_p3_persist_ro_for_powerdown()
     }
@@ -93,6 +108,7 @@ pub(crate) struct PowerTeardownController<O: PowerTeardownOps = RealPowerTeardow
     stopped_hostapd_pid: Option<libc::pid_t>,
     pending_diag_pid: Option<libc::pid_t>,
     next_diag_probe_ms: Option<u64>,
+    shutdown_tail_staged: bool,
     p3_quiesced_ro: bool,
     ap_recover_gen: Arc<AtomicU64>,
 }
@@ -112,6 +128,7 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
             stopped_hostapd_pid: None,
             pending_diag_pid: None,
             next_diag_probe_ms: None,
+            shutdown_tail_staged: false,
             p3_quiesced_ro: false,
             ap_recover_gen: Arc::new(AtomicU64::new(0)),
         }
@@ -181,6 +198,7 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
             self.quiesced = false;
             self.pending_diag_pid = None;
             self.next_diag_probe_ms = None;
+            self.shutdown_tail_staged = false;
             let prev_pid = self.stopped_hostapd_pid.take();
             let need_ap = self.ap_torn_down;
             self.ap_torn_down = false;
@@ -257,14 +275,30 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
         now_ms: u64,
     ) -> bool {
         let _ = self.enter_quiesce(flight, now_ms);
-        let Some(pid) = self.pending_diag_pid else {
-            return true;
+        let flushed = match self.pending_diag_pid {
+            None => true,
+            Some(pid) => {
+                if self.ops.drive_diag_flushed(pid) {
+                    self.pending_diag_pid = None;
+                    true
+                } else {
+                    false
+                }
+            }
         };
-        if !self.ops.drive_diag_flushed(pid) {
-            return false;
+        // Stage bounded (<= 256 KiB) post-ACC-OFF diagnostic tail onto internal `mmcblk0p4`
+        // strictly BEFORE `quiesce_p3_for_powerdown()` remounts `/mnt/p3-persist` RO (because
+        // the center-console USB hub cuts 5 V within ~0.2-0.4 s of ACC-OFF).
+        if !self.shutdown_tail_staged {
+            self.shutdown_tail_staged = true;
+            let staged = self.ops.stage_p4_shutdown_tail(flight, now_ms);
+            flight.record(
+                now_ms,
+                "power",
+                &format!("acc_off_p4_diag_tail staged={staged}"),
+            );
         }
-        self.pending_diag_pid = None;
-        true
+        flushed
     }
 
     /// Step 2 of final pre-powerdown durability barrier (strictly after `flush_persistence()` and
@@ -273,5 +307,83 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
         if !live_usb && !self.p3_quiesced_ro && self.ops.quiesce_p3_persist_ro() {
             self.p3_quiesced_ro = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct TailOrderMockOps {
+        events: Vec<&'static str>,
+    }
+
+    impl PowerTeardownOps for TailOrderMockOps {
+        fn stop_hostapd(&mut self) -> Option<libc::pid_t> {
+            None
+        }
+        fn bring_wlan0_down(&mut self) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn recover_wifi_ap_async(
+            &mut self,
+            _: Option<libc::pid_t>,
+            _: Arc<AtomicU64>,
+            _: u64,
+        ) -> bool {
+            false
+        }
+        fn has_drive_diag_pid(&mut self) -> bool {
+            false
+        }
+        fn dump_flight_recorder(&mut self, _: &mzdd_core::flight::FlightRecorder) -> bool {
+            true
+        }
+        fn signal_drive_diag_quiesce(&mut self) -> Option<libc::pid_t> {
+            None
+        }
+        fn drive_diag_flushed(&mut self, _: libc::pid_t) -> bool {
+            true
+        }
+        fn stage_p4_shutdown_tail(
+            &mut self,
+            _: &mzdd_core::flight::FlightRecorder,
+            _: u64,
+        ) -> bool {
+            self.events.push("stage_p4_tail");
+            true
+        }
+        fn quiesce_p3_persist_ro(&mut self) -> bool {
+            self.events.push("p3_ro");
+            true
+        }
+        fn resume_p3_persist_rw(&mut self) -> bool {
+            self.events.push("p3_rw");
+            true
+        }
+    }
+
+    #[test]
+    fn shutdown_tail_stages_strictly_before_p3_ro_and_resets_on_acc_recovery() {
+        let mut ctrl = PowerTeardownController::with_ops(TailOrderMockOps::default());
+        let mut flight = mzdd_core::flight::FlightRecorder::default();
+
+        // Cancelled crank-sag (`enter_quiesce` only) must NOT write to p4.
+        assert!(ctrl.enter_quiesce(&mut flight, 100));
+        assert!(ctrl.ops.events.is_empty());
+
+        // Real powerdown stages p4 shutdown tail strictly BEFORE `p3_ro`, and is idempotent.
+        assert!(ctrl.finish_powerdown_diag(&mut flight, 300));
+        assert!(ctrl.finish_powerdown_diag(&mut flight, 310));
+        ctrl.quiesce_p3_for_powerdown(false);
+        assert_eq!(ctrl.ops.events, vec!["stage_p4_tail", "p3_ro"]);
+
+        // Cancelled powerdown -> ACC-ON recovery re-arms staging for the next real shutdown.
+        ctrl.ops.events.clear();
+        ctrl.recover_on_acc_on(true, true, &mut flight, 500);
+        assert!(ctrl.finish_powerdown_diag(&mut flight, 900));
+        ctrl.quiesce_p3_for_powerdown(false);
+        assert_eq!(ctrl.ops.events, vec!["p3_rw", "stage_p4_tail", "p3_ro"]);
     }
 }

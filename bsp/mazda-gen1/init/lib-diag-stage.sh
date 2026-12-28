@@ -2,6 +2,60 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # mzd-kit — Drive-Diag Incremental Byte-Offset Tracking & Zero-Secret RAM Staging.
 
+SHUTDOWN_TAIL_DIR="${MZD_DIAG_SHUTDOWN_TAIL_DIR:-/mnt/p3-persist/diag-tail/last-shutdown}"
+SHUTDOWN_TAIL_MAX_BYTES=262144
+SHUTDOWN_TAIL_ALLOWLIST="meta.txt mzdd-flight-recorder.txt mzdd.log mzd-guest.log cprxd.log dmesg.txt"
+
+_is_allowlisted_shutdown_tail_file() {
+    case "$1" in
+        meta.txt|mzdd-flight-recorder.txt|mzdd.log|mzd-guest.log|cprxd.log|dmesg.txt) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Stage any bounded post-ACC-OFF shutdown diagnostic tail saved on internal `p4`
+# (`/mnt/p3-persist/diag-tail/last-shutdown/`) into `$STAGE_DIR/prev-shutdown/` for next-boot USB
+# export. Strictly allowlisted filenames, strictly non-symlink checks (directory, parent, & files).
+stage_prev_shutdown_tail() {
+    [ -n "$SHUTDOWN_TAIL_DIR" ] && [ -d "$SHUTDOWN_TAIL_DIR" ] && [ ! -L "$SHUTDOWN_TAIL_DIR" ] || return 0
+    _ps_parent=$(dirname "$SHUTDOWN_TAIL_DIR")
+    [ -d "$_ps_parent" ] && [ ! -L "$_ps_parent" ] || return 0
+    _ps_staged=0
+    for _ps_name in $SHUTDOWN_TAIL_ALLOWLIST; do
+        _ps_src="${SHUTDOWN_TAIL_DIR}/${_ps_name}"
+        [ -f "$_ps_src" ] && [ ! -L "$_ps_src" ] && [ -r "$_ps_src" ] || continue
+        if [ "$_ps_staged" -eq 0 ]; then
+            mkdir -p "$STAGE_DIR/prev-shutdown" 2>/dev/null || return 0
+            : > "$STAGE_DIR/.prev-shutdown-list" 2>/dev/null || return 0
+        fi
+        copy_bounded_log "$_ps_src" "$STAGE_DIR/prev-shutdown/${_ps_name}" "$SHUTDOWN_TAIL_MAX_BYTES"
+        if [ -f "$STAGE_DIR/prev-shutdown/${_ps_name}" ] && [ ! -L "$STAGE_DIR/prev-shutdown/${_ps_name}" ]; then
+            printf '%s\n' "$_ps_name" >> "$STAGE_DIR/.prev-shutdown-list" 2>/dev/null || true
+            _ps_staged=$((_ps_staged + 1))
+        fi
+    done
+    return 0
+}
+
+# Unlink ONLY the exact allowlisted regular non-symlink files exported to USB from
+# `$SHUTDOWN_TAIL_DIR` (called strictly AFTER USB flush returns 0!) and prune the empty directory.
+cleanup_prev_shutdown_tail() {
+    _cp_list="$1"
+    [ -f "$_cp_list" ] && [ ! -L "$_cp_list" ] && [ -r "$_cp_list" ] || return 0
+    [ -n "$SHUTDOWN_TAIL_DIR" ] && [ -d "$SHUTDOWN_TAIL_DIR" ] && [ ! -L "$SHUTDOWN_TAIL_DIR" ] || return 0
+    _cp_parent=$(dirname "$SHUTDOWN_TAIL_DIR")
+    [ -d "$_cp_parent" ] && [ ! -L "$_cp_parent" ] || return 0
+    while IFS= read -r _cp_name || [ -n "$_cp_name" ]; do
+        _is_allowlisted_shutdown_tail_file "$_cp_name" || continue
+        _cp_tgt="${SHUTDOWN_TAIL_DIR}/${_cp_name}"
+        if [ -f "$_cp_tgt" ] && [ ! -L "$_cp_tgt" ]; then
+            rm -f "$_cp_tgt" 2>/dev/null || true
+        fi
+    done < "$_cp_list"
+    rmdir "$SHUTDOWN_TAIL_DIR" 2>/dev/null || true
+    return 0
+}
+
 _file_size() {
     [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || { echo 0; return 1; }
     _fs_b=$(wc -c < "$1" 2>/dev/null | tr -d ' \t\r\n' || echo 0)
@@ -255,5 +309,7 @@ stage_ram_snapshot() {
         [ -f "$cr_f" ] && [ ! -L "$cr_f" ] || continue
         copy_bounded_log "$cr_f" "$STAGE_DIR/logs/$(basename "$cr_f")" "$LOG_COPY_MAX_BYTES"
     done
+    # 8. Previous boot's internal `p4` post-ACC-OFF shutdown diagnostic tail (if present)
+    stage_prev_shutdown_tail
     return 0
 }

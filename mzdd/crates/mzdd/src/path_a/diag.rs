@@ -1,14 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Symlink-safe PID-file signaling, flight-recorder tmpfs dump, and `drive-diag.sh` flush sync.
+//! Symlink-safe PID-file signaling, flight-recorder tmpfs dump, `drive-diag.sh` flush sync, and
+//! bounded (`<= 256 KiB`) internal `p4` ACC-OFF shutdown diagnostic tail staging.
 
+#[cfg(any(target_os = "linux", test))]
+use std::fmt::Write as _;
+#[cfg(any(target_os = "linux", test))]
+use std::fs::OpenOptions;
 use std::io::Read;
+#[cfg(any(target_os = "linux", test))]
+use std::io::{Seek, SeekFrom, Write};
+#[cfg(any(target_os = "linux", test))]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
+#[cfg(any(target_os = "linux", test))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const DRIVE_DIAG_PID_PATH: &str = "/run/mzd-init/drive-diag.pid";
 pub(crate) const DRIVE_DIAG_FLUSHED_PATH: &str = "/run/mzd-init/drive-diag-flushed";
 pub(crate) const FLIGHT_RECORDER_TMP_PATH: &str = "/tmp/mzdd-flight-recorder.txt";
 pub(crate) const DRIVE_DIAG_FLUSH_WAIT_MS: u64 = 800;
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const P4_DIAG_TAIL_DIR_REL: &str = "diag-tail";
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const P4_LAST_SHUTDOWN_DIR_REL: &str = "diag-tail/last-shutdown";
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const SHUTDOWN_TAIL_MAX_TOTAL_BYTES: usize = 256 * 1024;
+
+#[cfg(any(target_os = "linux", test))]
+const SHUTDOWN_TAIL_META_CAP: usize = 1_024;
+#[cfg(any(target_os = "linux", test))]
+const SHUTDOWN_TAIL_FLIGHT_CAP: usize = 64 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const SHUTDOWN_TAIL_MZDD_LOG_CAP: usize = 60 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const SHUTDOWN_TAIL_GUEST_LOG_CAP: usize = 48 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const SHUTDOWN_TAIL_CPRXD_LOG_CAP: usize = 44 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const SHUTDOWN_TAIL_DMESG_CAP: usize = 39 * 1024;
+#[cfg(target_os = "linux")]
+const LIVE_USB_ZERO_WRITE_MARKER: &str = "/run/mzd-init/live-usb-zero-write";
 
 pub(crate) fn wait_pid_gone(pid: libc::pid_t, timeout_ms: u64) {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -180,5 +213,486 @@ pub(crate) fn wait_drive_diag_flushed(
             return false;
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn tail_slice_bounded(bytes: &[u8], cap: usize) -> &[u8] {
+    if bytes.len() <= cap {
+        return bytes;
+    }
+    let slice = &bytes[bytes.len() - cap..];
+    // Prefer starting cleanly on a newline boundary if one appears near the head of the window.
+    if let Some(nl) = slice.iter().take(256).position(|&b| b == b'\n') {
+        if nl + 1 < slice.len() {
+            return &slice[nl + 1..];
+        }
+    }
+    slice
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_regular_file_tail_safe(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    if max_bytes == 0 {
+        return None;
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let len = meta.len();
+    if len == 0 {
+        return None;
+    }
+    let start = len.saturating_sub(max_bytes as u64);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return None;
+    }
+    let mut buf = Vec::with_capacity((len - start).min(max_bytes as u64) as usize);
+    file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    if buf.is_empty() {
+        return None;
+    }
+    if start > 0 {
+        let clean = tail_slice_bounded(&buf, max_bytes).to_vec();
+        return (!clean.is_empty()).then_some(clean);
+    }
+    Some(buf)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_kernel_dmesg_tail(max_bytes: usize) -> Option<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    {
+        if max_bytes == 0 {
+            return None;
+        }
+        const SYSLOG_ACTION_READ_ALL: libc::c_int = 3;
+        let mut buf = vec![0u8; max_bytes];
+        let n = unsafe {
+            libc::syscall(
+                libc::SYS_syslog,
+                SYSLOG_ACTION_READ_ALL,
+                buf.as_mut_ptr(),
+                buf.len() as libc::c_int,
+            )
+        };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate((n as usize).min(max_bytes));
+        Some(buf)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = max_bytes;
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn write_file_strict_0600(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
+    let dst = dir.join(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .mode(0o600)
+        .open(&dst)?;
+    file.write_all(data)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn commit_non_symlink_dir(dir: &Path) {
+    // On Linux (`mmcblk0p4` ext4), commit all staged files + directory metadata in a single
+    // `fsync` + `syncfs(2)` transaction (avoids 6+ separate JBD2 commits inside the 250 ms
+    // ACC-OFF barrier while guaranteeing ordered durability across atomic rename).
+    #[cfg(target_os = "linux")]
+    {
+        let _ = super::syncfs_dir(dir);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // On non-Linux hosts (`stage_p4_shutdown_tail` is Linux-only), validate non-symlink
+        // directory open without invoking macOS APFS container-wide fsync barriers in parallel tests.
+        let _ = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(dir);
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn ensure_non_symlink_dir_0700(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!(
+                    "refusing symlink or non-directory {}",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(_) => {
+            std::fs::create_dir(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+            Ok(())
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn remove_stale_non_symlink_dir(path: &Path) -> Result<(), String> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "refusing symlink or non-directory {}",
+            path.display()
+        ));
+    }
+    std::fs::remove_dir_all(path).map_err(|e| format!("clean {}: {e}", path.display()))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn swap_shutdown_tail_dir_atomic(
+    diag_dir: &Path,
+    tmp_dir: &Path,
+    final_dir: &Path,
+) -> Result<(), String> {
+    let old_dir = diag_dir.join(".last-shutdown.old");
+    remove_stale_non_symlink_dir(&old_dir)?;
+    let had_final = match std::fs::symlink_metadata(final_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!(
+                    "refusing symlink or non-directory {}",
+                    final_dir.display()
+                ));
+            }
+            true
+        }
+        Err(_) => false,
+    };
+    if had_final {
+        std::fs::rename(final_dir, &old_dir)
+            .map_err(|e| format!("rotate previous {}: {e}", final_dir.display()))?;
+    }
+    if let Err(e) = std::fs::rename(tmp_dir, final_dir) {
+        if had_final {
+            let _ = std::fs::rename(&old_dir, final_dir);
+        }
+        return Err(format!("publish {}: {e}", final_dir.display()));
+    }
+    if had_final {
+        let _ = std::fs::remove_dir_all(&old_dir);
+    }
+    commit_non_symlink_dir(diag_dir);
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn extract_shutdown_reason(flight_text: &str) -> &'static str {
+    for line in flight_text.lines().rev() {
+        if line.contains("low_voltage") {
+            return "low_voltage";
+        }
+        if line.contains("prewake_timeout") {
+            return "prewake_timeout";
+        }
+        if line.contains("guest_shutdown_ack") {
+            return "acc_off_guest_acked";
+        }
+        if line.contains("acc_off") {
+            return "acc_off";
+        }
+    }
+    "powerdown"
+}
+
+/// Atomically stage a bounded (`<= 256 KiB` total, strictly zero secrets, `O_NOFOLLOW`-guarded)
+/// post-ACC-OFF shutdown diagnostic tail into `<persist_root>/diag-tail/last-shutdown/`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn stage_shutdown_diag_tail_into(
+    persist_root: &Path,
+    log_dir: &Path,
+    flight: &mzdd_core::flight::FlightRecorder,
+    now_ms: u64,
+    dmesg_override: Option<&[u8]>,
+) -> Result<usize, String> {
+    let root_meta = std::fs::symlink_metadata(persist_root)
+        .map_err(|e| format!("stat {}: {e}", persist_root.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(format!(
+            "refusing symlink or non-directory {}",
+            persist_root.display()
+        ));
+    }
+    let diag_dir = persist_root.join(P4_DIAG_TAIL_DIR_REL);
+    ensure_non_symlink_dir_0700(&diag_dir)?;
+    let tmp_dir = diag_dir.join(".last-shutdown.tmp");
+    remove_stale_non_symlink_dir(&tmp_dir)?;
+    std::fs::create_dir(&tmp_dir).map_err(|e| format!("create {}: {e}", tmp_dir.display()))?;
+    let _ = std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700));
+
+    let res = (|| -> Result<usize, String> {
+        let mut remaining = SHUTDOWN_TAIL_MAX_TOTAL_BYTES.saturating_sub(SHUTDOWN_TAIL_META_CAP);
+        let mut payload_bytes = 0usize;
+        let mut summary = String::new();
+
+        let flight_text = flight.dump_text();
+        let reason = extract_shutdown_reason(&flight_text);
+        let flight_cap = SHUTDOWN_TAIL_FLIGHT_CAP.min(remaining);
+        let flight_slice = tail_slice_bounded(flight_text.as_bytes(), flight_cap);
+        if !flight_slice.is_empty() {
+            write_file_strict_0600(&tmp_dir, "mzdd-flight-recorder.txt", flight_slice)
+                .map_err(|e| format!("write mzdd-flight-recorder.txt: {e}"))?;
+            remaining = remaining.saturating_sub(flight_slice.len());
+            payload_bytes += flight_slice.len();
+            let _ = writeln!(summary, "mzdd-flight-recorder.txt={}", flight_slice.len());
+        }
+
+        let log_specs = [
+            ("mzdd.log", SHUTDOWN_TAIL_MZDD_LOG_CAP),
+            ("mzd-guest.log", SHUTDOWN_TAIL_GUEST_LOG_CAP),
+            ("cprxd.log", SHUTDOWN_TAIL_CPRXD_LOG_CAP),
+        ];
+        for (name, cap) in log_specs {
+            let allow = cap.min(remaining);
+            if let Some(bytes) = read_regular_file_tail_safe(&log_dir.join(name), allow) {
+                write_file_strict_0600(&tmp_dir, name, &bytes)
+                    .map_err(|e| format!("write {name}: {e}"))?;
+                remaining = remaining.saturating_sub(bytes.len());
+                payload_bytes += bytes.len();
+                let _ = writeln!(summary, "{name}={}", bytes.len());
+            }
+        }
+
+        let dmesg_allow = SHUTDOWN_TAIL_DMESG_CAP.min(remaining);
+        let dmesg_buf = match dmesg_override {
+            Some(raw) => Some(tail_slice_bounded(raw, dmesg_allow).to_vec()),
+            None => read_kernel_dmesg_tail(dmesg_allow),
+        };
+        if let Some(bytes) = dmesg_buf.filter(|b| !b.is_empty()) {
+            write_file_strict_0600(&tmp_dir, "dmesg.txt", &bytes)
+                .map_err(|e| format!("write dmesg.txt: {e}"))?;
+            payload_bytes += bytes.len();
+            let _ = writeln!(summary, "dmesg.txt={}", bytes.len());
+        }
+
+        let epoch_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut meta_txt = format!(
+            "schema=1\nepoch_s={epoch_s}\nmono_ms={now_ms}\nreason={reason}\npayload_bytes={payload_bytes}\n{summary}"
+        );
+        if meta_txt.len() > SHUTDOWN_TAIL_META_CAP {
+            meta_txt.truncate(SHUTDOWN_TAIL_META_CAP);
+        }
+        write_file_strict_0600(&tmp_dir, "meta.txt", meta_txt.as_bytes())
+            .map_err(|e| format!("write meta.txt: {e}"))?;
+        let total_bytes = payload_bytes + meta_txt.len();
+        commit_non_symlink_dir(&tmp_dir);
+
+        let final_dir = diag_dir.join("last-shutdown");
+        swap_shutdown_tail_dir_atomic(&diag_dir, &tmp_dir, &final_dir)?;
+        Ok(total_bytes)
+    })();
+
+    if res.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+    res
+}
+
+/// Production ACC-OFF shutdown tail stager targeting `/mnt/p3-persist/diag-tail/last-shutdown/`.
+/// Skips silently with ZERO writes in RAM-only Live-USB Try mode or when `/mnt/p3-persist` is not
+/// mounted RW ext4.
+pub(crate) fn stage_p4_shutdown_tail(
+    flight: &mzdd_core::flight::FlightRecorder,
+    now_ms: u64,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if Path::new(LIVE_USB_ZERO_WRITE_MARKER).exists()
+            || std::fs::read_to_string("/proc/cmdline")
+                .is_ok_and(|raw| super::cmdline_has_live_usb(&raw))
+        {
+            return false;
+        }
+        if !super::is_p3_persist_mounted_rw() {
+            return false;
+        }
+        match stage_shutdown_diag_tail_into(
+            Path::new(super::PATH_A_PERSIST_MNT),
+            Path::new("/tmp"),
+            flight,
+            now_ms,
+            None,
+        ) {
+            Ok(bytes) => {
+                eprintln!(
+                    "mzdd: ACC-OFF staged p4 shutdown diagnostic tail ({bytes} B) in {}/{}",
+                    super::PATH_A_PERSIST_MNT,
+                    P4_LAST_SHUTDOWN_DIR_REL
+                );
+                true
+            }
+            Err(e) => {
+                eprintln!("mzdd: WARNING: ACC-OFF p4 shutdown diagnostic tail skipped: {e}");
+                false
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (flight, now_ms);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mzdd-p4-tail-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn shutdown_tail_enforces_256kib_cap_preserves_log_tails_and_swaps_atomically() {
+        let base = mk_temp_dir("cap");
+        let persist = base.join("p3-persist");
+        let logs = base.join("tmp-logs");
+        std::fs::create_dir_all(&persist).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+
+        // Oversized inputs (~300 KiB combined, each exceeding its individual cap) must hard-cap
+        // total staged output <= 256 KiB and keep the trailing (most recent) shutdown lines!
+        let mut big_mzdd = "EARLY_MZDD_LINE\n".repeat(4_500);
+        big_mzdd.push_str("FINAL_MZDD_ACC_OFF_TAIL\n");
+        let mut big_guest = "EARLY_GUEST_LINE\n".repeat(3_500);
+        big_guest.push_str("FINAL_GUEST_ACK_TAIL\n");
+        let mut big_cprxd = "EARLY_CPRXD_LINE\n".repeat(3_500);
+        big_cprxd.push_str("FINAL_CPRXD_DISCONNECT_TAIL\n");
+        let mut big_dmesg = "EARLY_DMESG_LINE\n".repeat(3_500);
+        big_dmesg.push_str("FINAL_DMESG_USB_DISCONNECT_TAIL\n");
+        std::fs::write(logs.join("mzdd.log"), &big_mzdd).unwrap();
+        std::fs::write(logs.join("mzd-guest.log"), &big_guest).unwrap();
+        std::fs::write(logs.join("cprxd.log"), &big_cprxd).unwrap();
+        std::fs::write(logs.join("wifi-psk"), "TOP_SECRET_PSK").unwrap();
+
+        let mut flight = mzdd_core::flight::FlightRecorder::default();
+        flight.record(9_500, "power", "acc_off_hostapd_stop pid=Some(412)");
+        flight.record(9_800, "guest", "guest_shutdown_ack");
+
+        let total = stage_shutdown_diag_tail_into(
+            &persist,
+            &logs,
+            &flight,
+            9_900,
+            Some(big_dmesg.as_bytes()),
+        )
+        .expect("stage shutdown tail");
+        assert!(total <= SHUTDOWN_TAIL_MAX_TOTAL_BYTES, "total={total}");
+
+        let out = persist.join(P4_LAST_SHUTDOWN_DIR_REL);
+        let mut disk_total = 0usize;
+        for name in [
+            "meta.txt",
+            "mzdd-flight-recorder.txt",
+            "mzdd.log",
+            "mzd-guest.log",
+            "cprxd.log",
+            "dmesg.txt",
+        ] {
+            let p = out.join(name);
+            let meta = std::fs::symlink_metadata(&p).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            disk_total += meta.len() as usize;
+        }
+        assert_eq!(disk_total, total);
+        assert!(!out.join("wifi-psk").exists());
+        assert!(std::fs::read_to_string(out.join("meta.txt"))
+            .unwrap()
+            .contains("reason=acc_off_guest_acked"));
+        assert!(std::fs::read_to_string(out.join("mzdd.log"))
+            .unwrap()
+            .ends_with("FINAL_MZDD_ACC_OFF_TAIL\n"));
+        assert!(std::fs::read_to_string(out.join("mzd-guest.log"))
+            .unwrap()
+            .ends_with("FINAL_GUEST_ACK_TAIL\n"));
+        assert!(std::fs::read_to_string(out.join("cprxd.log"))
+            .unwrap()
+            .ends_with("FINAL_CPRXD_DISCONNECT_TAIL\n"));
+        assert!(std::fs::read_to_string(out.join("dmesg.txt"))
+            .unwrap()
+            .ends_with("FINAL_DMESG_USB_DISCONNECT_TAIL\n"));
+
+        // Second shutdown atomically replaces previous dir with zero leftover tmp/old dirs.
+        let total2 =
+            stage_shutdown_diag_tail_into(&persist, &logs, &flight, 12_345, Some(b"boot2_dmesg\n"))
+                .expect("second stage");
+        assert!(total2 <= SHUTDOWN_TAIL_MAX_TOTAL_BYTES);
+        assert_eq!(
+            std::fs::read_to_string(out.join("dmesg.txt")).unwrap(),
+            "boot2_dmesg\n"
+        );
+        assert!(!persist.join("diag-tail/.last-shutdown.tmp").exists());
+        assert!(!persist.join("diag-tail/.last-shutdown.old").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shutdown_tail_rejects_symlinks_fail_closed_on_dest_and_log_sources() {
+        let base = mk_temp_dir("sym");
+        let real_persist = base.join("real-persist");
+        let sym_persist = base.join("sym-persist");
+        let logs = base.join("logs");
+        let secret = base.join("secret.txt");
+        std::fs::create_dir_all(&real_persist).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(&secret, b"SUPER_SECRET_KEY").unwrap();
+        std::os::unix::fs::symlink(&real_persist, &sym_persist).unwrap();
+
+        let flight = mzdd_core::flight::FlightRecorder::default();
+        assert!(stage_shutdown_diag_tail_into(&sym_persist, &logs, &flight, 100, None).is_err());
+
+        // Symlinked source `/tmp/mzdd.log` pointing to secret must NEVER be copied!
+        std::os::unix::fs::symlink(&secret, logs.join("mzdd.log")).unwrap();
+        std::fs::write(logs.join("cprxd.log"), b"clean_cprxd_line\n").unwrap();
+        stage_shutdown_diag_tail_into(&real_persist, &logs, &flight, 200, None).unwrap();
+        let out = real_persist.join(P4_LAST_SHUTDOWN_DIR_REL);
+        assert!(!out.join("mzdd.log").exists());
+        assert_eq!(
+            std::fs::read_to_string(out.join("cprxd.log")).unwrap(),
+            "clean_cprxd_line\n"
+        );
+
+        // Symlinked `last-shutdown` destination must fail closed without touching target.
+        let decoy = base.join("decoy");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::remove_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&decoy, &out).unwrap();
+        assert!(stage_shutdown_diag_tail_into(&real_persist, &logs, &flight, 300, None).is_err());
+        assert!(std::fs::read_dir(&decoy).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

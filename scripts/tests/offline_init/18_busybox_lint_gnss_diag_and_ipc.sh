@@ -321,30 +321,171 @@ else
 fi
 rm -rf "$Q3_SOCK_DIR"
 
-echo "[21z] Testing /init AF_UNIX max_dgram_qlen=512 pre-mzdd tuning & fail-soft behavior..."
+echo "[21z] Testing /init AF_UNIX max_dgram_qlen=512 & tcp_slow_start_after_idle=0 pre-mzdd tuning..."
 IPC_TUNE_LN="$(grep -n '^tune_unix_ipc_sysctls$' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)"
 IPC_MZDD_LN="$(grep -n '^if should_launch_mzdd /etc/mzd/mzdd-disabled; then' "${INIT_DIR}/init" | tail -n 1 | cut -d: -f1)"
 if [ -n "$IPC_TUNE_LN" ] && [ -n "$IPC_MZDD_LN" ] && [ "$IPC_TUNE_LN" -lt "$IPC_MZDD_LN" ] \
-    && grep -Fq 'write_sysctl "${_ipc_proc}/sys/net/unix/max_dgram_qlen" 512' "${INIT_ALL[@]}"; then
-    pass "hal.sock IPC sysctl (21z-1): /init raises /proc/sys/net/unix/max_dgram_qlen to 512 strictly before mzdd launch (line ${IPC_TUNE_LN} < ${IPC_MZDD_LN})"
+    && grep -Fq 'write_sysctl "${_ipc_proc}/sys/net/unix/max_dgram_qlen" 512' "${INIT_ALL[@]}" \
+    && grep -Fq 'write_sysctl "${_ipc_proc}/sys/net/ipv4/tcp_slow_start_after_idle" 0' "${INIT_ALL[@]}"; then
+    pass "hal.sock IPC & TCP sysctls (21z-1): /init sets max_dgram_qlen=512 and tcp_slow_start_after_idle=0 strictly before mzdd launch (line ${IPC_TUNE_LN} < ${IPC_MZDD_LN})"
 else
-    fail "hal.sock IPC sysctl (21z-1): /init missing max_dgram_qlen=512 or wrong ordering (tune=${IPC_TUNE_LN:-none}, mzdd=${IPC_MZDD_LN:-none})"
+    fail "hal.sock IPC & TCP sysctls (21z-1): /init missing sysctl tuning or wrong ordering (tune=${IPC_TUNE_LN:-none}, mzdd=${IPC_MZDD_LN:-none})"
 fi
 
 IPC_MOCK_ROOT="${TMP_ROOT}/ipc-sysctl-mock"
-mkdir -p "${IPC_MOCK_ROOT}/rw/sys/net/unix" "${IPC_MOCK_ROOT}/ro/sys/net/unix"
+mkdir -p "${IPC_MOCK_ROOT}/rw/sys/net/unix" "${IPC_MOCK_ROOT}/rw/sys/net/ipv4" \
+    "${IPC_MOCK_ROOT}/ro/sys/net/unix" "${IPC_MOCK_ROOT}/ro/sys/net/ipv4"
 printf '10\n' > "${IPC_MOCK_ROOT}/rw/sys/net/unix/max_dgram_qlen"
+printf '1\n' > "${IPC_MOCK_ROOT}/rw/sys/net/ipv4/tcp_slow_start_after_idle"
 printf '10\n' > "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen"
-chmod 444 "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen"
+printf '1\n' > "${IPC_MOCK_ROOT}/ro/sys/net/ipv4/tcp_slow_start_after_idle"
+chmod 444 "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen" "${IPC_MOCK_ROOT}/ro/sys/net/ipv4/tcp_slow_start_after_idle"
 IPC_FUNCS="${IPC_MOCK_ROOT}/funcs.sh"
 sed -n '/^write_sysctl() {/,/^}/p; /^tune_unix_ipc_sysctls() {/,/^}/p' "${INIT_DIR}/init" > "$IPC_FUNCS"
 if sh -c ". '$IPC_FUNCS'; tune_unix_ipc_sysctls '${IPC_MOCK_ROOT}/rw' && tune_unix_ipc_sysctls '${IPC_MOCK_ROOT}/ro' && tune_unix_ipc_sysctls '${IPC_MOCK_ROOT}/absent'" 2>"${IPC_MOCK_ROOT}/err.log" \
     && [ "$(cat "${IPC_MOCK_ROOT}/rw/sys/net/unix/max_dgram_qlen")" = "512" ] \
+    && [ "$(cat "${IPC_MOCK_ROOT}/rw/sys/net/ipv4/tcp_slow_start_after_idle")" = "0" ] \
     && [ "$(cat "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen")" = "10" ] \
+    && [ "$(cat "${IPC_MOCK_ROOT}/ro/sys/net/ipv4/tcp_slow_start_after_idle")" = "1" ] \
     && [ ! -s "${IPC_MOCK_ROOT}/err.log" ]; then
-    pass "hal.sock IPC sysctl (21z-2): tune_unix_ipc_sysctls writes 512 on writable procfs and fails soft with zero stderr on RO/absent procfs"
+    pass "hal.sock IPC & TCP sysctls (21z-2): tune_unix_ipc_sysctls writes max_dgram_qlen=512 and tcp_slow_start_after_idle=0 on writable procfs and fails soft with zero stderr on RO/absent procfs"
 else
-    fail "hal.sock IPC sysctl (21z-2): tune_unix_ipc_sysctls execution mismatch (rw=$(cat "${IPC_MOCK_ROOT}/rw/sys/net/unix/max_dgram_qlen" 2>/dev/null), err=$(cat "${IPC_MOCK_ROOT}/err.log" 2>/dev/null))"
+    fail "hal.sock IPC & TCP sysctls (21z-2): tune_unix_ipc_sysctls execution mismatch (qlen=$(cat "${IPC_MOCK_ROOT}/rw/sys/net/unix/max_dgram_qlen" 2>/dev/null), tcp=$(cat "${IPC_MOCK_ROOT}/rw/sys/net/ipv4/tcp_slow_start_after_idle" 2>/dev/null), err=$(cat "${IPC_MOCK_ROOT}/err.log" 2>/dev/null))"
 fi
-chmod 644 "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen" 2>/dev/null || true
+chmod 644 "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen" "${IPC_MOCK_ROOT}/ro/sys/net/ipv4/tcp_slow_start_after_idle" 2>/dev/null || true
+
+# ==============================================================================
+# TEST 21aa (Wave 1 M1): Next-boot USB export & post-sync cleanup of internal p4
+#           ACC-OFF shutdown diagnostic tail (`diag-tail/last-shutdown/` ->
+#           `boot-<NNN>/prev-shutdown/` & `latest/prev-shutdown/`)
+# ==============================================================================
+echo "[21aa] Testing drive-diag.sh p4 shutdown-tail export, symlink/secret guards, and post-sync unlink..."
+TAIL_ROOT="${TMP_ROOT}/p4-shutdown-tail"
+TAIL_USB="${TAIL_ROOT}/usb"
+TAIL_P4="${TAIL_ROOT}/p4/diag-tail/last-shutdown"
+TAIL_LOGS="${TAIL_ROOT}/logs"
+TAIL_RUN="${TAIL_ROOT}/run"
+TAIL_STAGE="${TAIL_ROOT}/stage"
+mkdir -p "$TAIL_USB" "$TAIL_P4" "$TAIL_LOGS" "$TAIL_RUN"
+: > "$TAIL_USB/MZD_DRIVE_DIAG"
+
+# Populate 5 allowlisted regular files + 1 symlinked allowlisted file + 1 secret unallowlisted file
+printf 'schema=1\nreason=acc_off_guest_acked\n' > "$TAIL_P4/meta.txt"
+printf '0009500ms power acc_off_hostapd_stop\n' > "$TAIL_P4/mzdd-flight-recorder.txt"
+printf 'mzdd shutdown line\n' > "$TAIL_P4/mzdd.log"
+printf 'guest shutdown ack\n' > "$TAIL_P4/mzd-guest.log"
+printf 'cprxd disconnect\n' > "$TAIL_P4/cprxd.log"
+printf 'SUPER_SECRET_HOSTAPD_PSK\n' > "${TAIL_ROOT}/outside-secret.txt"
+ln -s "${TAIL_ROOT}/outside-secret.txt" "$TAIL_P4/dmesg.txt"
+printf 'SECRET_WIFI_PSK\n' > "$TAIL_P4/wifi-psk"
+
+MZD_DIAG_SHUTDOWN_TAIL_DIR="$TAIL_P4" \
+    MZD_DIAG_LOG_SRC_DIR="$TAIL_LOGS" \
+    MZD_DIAG_RUN_DIR="$TAIL_RUN" \
+    MZD_DIAG_STAGE_DIR="$TAIL_STAGE" \
+    MZD_DIAG_ADV_LOG="${TAIL_ROOT}/adv.log" \
+    MZD_DIAG_HEAVY_CAM="${TAIL_ROOT}/cam.txt" \
+    MZD_DIAG_HEAVY_HW="${TAIL_ROOT}/hw.txt" \
+    MZD_DIAG_TELEM_LOG="${TAIL_ROOT}/telem.jsonl" \
+    MZD_DIAG_REVERSE_FILE="${TAIL_RUN}/reverse-active" \
+    MZD_DIAG_GPIO43_FILE="${TAIL_RUN}/gpio43" \
+    MZD_CMUBOOT_LOCK_DIR="${TAIL_RUN}/cmuboot.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$TAIL_USB" --once > "${TAIL_ROOT}/run1.log" 2>&1
+
+TAIL_B1="$TAIL_USB/mzd-drive-logs/boot-001/prev-shutdown"
+TAIL_LT="$TAIL_USB/mzd-drive-logs/latest/prev-shutdown"
+if grep -Fq 'reason=acc_off_guest_acked' "$TAIL_B1/meta.txt" \
+    && grep -Fq 'acc_off_hostapd_stop' "$TAIL_B1/mzdd-flight-recorder.txt" \
+    && grep -Fq 'mzdd shutdown line' "$TAIL_B1/mzdd.log" \
+    && grep -Fq 'guest shutdown ack' "$TAIL_B1/mzd-guest.log" \
+    && grep -Fq 'cprxd disconnect' "$TAIL_B1/cprxd.log" \
+    && grep -Fq 'reason=acc_off_guest_acked' "$TAIL_LT/meta.txt" \
+    && [ ! -e "$TAIL_B1/dmesg.txt" ] && [ ! -e "$TAIL_B1/wifi-psk" ] \
+    && [ ! -e "$TAIL_P4/meta.txt" ] && [ ! -e "$TAIL_P4/mzdd.log" ] && [ ! -e "$TAIL_P4/cprxd.log" ] \
+    && [ -L "$TAIL_P4/dmesg.txt" ] && [ -f "$TAIL_P4/wifi-psk" ]; then
+    pass "p4 shutdown tail export (21aa-1): exports allowlisted regular files to boot-001/prev-shutdown & latest/prev-shutdown, blocks symlinks & secrets, and unlinks exported files after USB sync"
+else
+    fail "p4 shutdown tail export (21aa-1): export/cleanup mismatch"
+fi
+
+# Clean directory with all 6 regular allowlisted files -> exports all 6 AND prunes empty dir
+TAIL_P4_CLEAN="${TAIL_ROOT}/p4-clean/diag-tail/last-shutdown"
+mkdir -p "$TAIL_P4_CLEAN"
+for _tf in meta.txt mzdd-flight-recorder.txt mzdd.log mzd-guest.log cprxd.log dmesg.txt; do
+    printf 'clean-%s\n' "$_tf" > "${TAIL_P4_CLEAN}/${_tf}"
+done
+MZD_DIAG_SHUTDOWN_TAIL_DIR="$TAIL_P4_CLEAN" \
+    MZD_DIAG_LOG_SRC_DIR="$TAIL_LOGS" \
+    MZD_DIAG_RUN_DIR="${TAIL_RUN}-2" \
+    MZD_DIAG_STAGE_DIR="${TAIL_STAGE}-2" \
+    MZD_DIAG_ADV_LOG="${TAIL_ROOT}/adv.log" \
+    MZD_DIAG_HEAVY_CAM="${TAIL_ROOT}/cam.txt" \
+    MZD_DIAG_HEAVY_HW="${TAIL_ROOT}/hw.txt" \
+    MZD_DIAG_TELEM_LOG="${TAIL_ROOT}/telem.jsonl" \
+    MZD_DIAG_REVERSE_FILE="${TAIL_RUN}/reverse-active" \
+    MZD_DIAG_GPIO43_FILE="${TAIL_RUN}/gpio43" \
+    MZD_CMUBOOT_LOCK_DIR="${TAIL_RUN}-2.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$TAIL_USB" --once > "${TAIL_ROOT}/run2.log" 2>&1
+
+if grep -Fxq 'clean-dmesg.txt' "$TAIL_USB/mzd-drive-logs/boot-002/prev-shutdown/dmesg.txt" \
+    && [ ! -d "$TAIL_P4_CLEAN" ]; then
+    pass "p4 shutdown tail export (21aa-2): clean 6-file export removes empty last-shutdown directory after USB sync"
+else
+    fail "p4 shutdown tail export (21aa-2): failed to export clean dmesg.txt or prune empty dir"
+fi
+
+# Failed USB flush (symlinked USB prev-shutdown target) MUST NOT unlink p4 tail!
+TAIL_USB_FAIL="${TAIL_ROOT}/usb-fail"
+TAIL_P4_KEEP="${TAIL_ROOT}/p4-keep/diag-tail/last-shutdown"
+mkdir -p "$TAIL_USB_FAIL/mzd-drive-logs/boot-001" "$TAIL_P4_KEEP"
+: > "$TAIL_USB_FAIL/MZD_DRIVE_DIAG"
+ln -s "${TAIL_ROOT}/outside-dir" "$TAIL_USB_FAIL/mzd-drive-logs/boot-002"
+# Pre-create boot-002 prev-shutdown symlink by reusing an existing session id
+printf 'boot-001\n' > "${TAIL_ROOT}/keep.session"
+ln -s "${TAIL_ROOT}/outside-dir" "$TAIL_USB_FAIL/mzd-drive-logs/boot-001/prev-shutdown"
+printf 'keep-me-until-usb-succeeds\n' > "$TAIL_P4_KEEP/meta.txt"
+MZD_DIAG_SHUTDOWN_TAIL_DIR="$TAIL_P4_KEEP" \
+    MZD_DIAG_SESSION_FILE="${TAIL_ROOT}/keep.session" \
+    MZD_DIAG_LOG_SRC_DIR="$TAIL_LOGS" \
+    MZD_DIAG_RUN_DIR="${TAIL_RUN}-3" \
+    MZD_DIAG_STAGE_DIR="${TAIL_STAGE}-3" \
+    MZD_DIAG_ADV_LOG="${TAIL_ROOT}/adv.log" \
+    MZD_DIAG_HEAVY_CAM="${TAIL_ROOT}/cam.txt" \
+    MZD_DIAG_HEAVY_HW="${TAIL_ROOT}/hw.txt" \
+    MZD_DIAG_TELEM_LOG="${TAIL_ROOT}/telem.jsonl" \
+    MZD_DIAG_REVERSE_FILE="${TAIL_RUN}/reverse-active" \
+    MZD_DIAG_GPIO43_FILE="${TAIL_RUN}/gpio43" \
+    MZD_CMUBOOT_LOCK_DIR="${TAIL_RUN}-3.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$TAIL_USB_FAIL" --once > "${TAIL_ROOT}/run3.log" 2>&1 || true
+
+# Symlinked p4 last-shutdown dir must also fail closed without touching target.
+TAIL_P4_SYM="${TAIL_ROOT}/p4-sym/diag-tail/last-shutdown"
+mkdir -p "${TAIL_ROOT}/p4-sym/diag-tail"
+ln -s "$TAIL_P4_KEEP" "$TAIL_P4_SYM"
+TAIL_USB_SYM="${TAIL_ROOT}/usb-sym"
+mkdir -p "$TAIL_USB_SYM"
+: > "$TAIL_USB_SYM/MZD_DRIVE_DIAG"
+MZD_DIAG_SHUTDOWN_TAIL_DIR="$TAIL_P4_SYM" \
+    MZD_DIAG_LOG_SRC_DIR="$TAIL_LOGS" \
+    MZD_DIAG_RUN_DIR="${TAIL_RUN}-4" \
+    MZD_DIAG_STAGE_DIR="${TAIL_STAGE}-4" \
+    MZD_DIAG_ADV_LOG="${TAIL_ROOT}/adv.log" \
+    MZD_DIAG_HEAVY_CAM="${TAIL_ROOT}/cam.txt" \
+    MZD_DIAG_HEAVY_HW="${TAIL_ROOT}/hw.txt" \
+    MZD_DIAG_TELEM_LOG="${TAIL_ROOT}/telem.jsonl" \
+    MZD_DIAG_REVERSE_FILE="${TAIL_RUN}/reverse-active" \
+    MZD_DIAG_GPIO43_FILE="${TAIL_RUN}/gpio43" \
+    MZD_CMUBOOT_LOCK_DIR="${TAIL_RUN}-4.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$TAIL_USB_SYM" --once > "${TAIL_ROOT}/run4.log" 2>&1
+
+if grep -Fxq 'keep-me-until-usb-succeeds' "$TAIL_P4_KEEP/meta.txt" \
+    && [ ! -e "$TAIL_USB_SYM/mzd-drive-logs/boot-001/prev-shutdown" ]; then
+    pass "p4 shutdown tail export (21aa-3): failed USB flush preserves p4 tail and symlinked p4 tail dir fails closed"
+else
+    fail "p4 shutdown tail export (21aa-3): failed-flush preservation or symlinked-dir rejection failed"
+fi
 

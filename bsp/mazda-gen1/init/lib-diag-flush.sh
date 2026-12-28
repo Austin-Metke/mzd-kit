@@ -284,6 +284,27 @@ flush_snapshot_to_dir() {
             done
         fi
     fi
+
+    # 5. Previous boot's internal `p4` ACC-OFF shutdown diagnostic tail (`prev-shutdown/`).
+    #    Fail the flush (returning 1) if any staged prev-shutdown file cannot be written so the
+    #    caller NEVER unlinks `/mnt/p3-persist/diag-tail/last-shutdown/` before USB durability!
+    if [ -d "$STAGE_DIR/prev-shutdown" ] && [ ! -L "$STAGE_DIR/prev-shutdown" ]; then
+        if [ -L "$boot_dst/prev-shutdown" ] || [ -L "$latest_dst/prev-shutdown" ]; then
+            return 1
+        fi
+        mkdir -p "$boot_dst/prev-shutdown" "$latest_dst/prev-shutdown" 2>/dev/null || return 1
+        for psf in "$STAGE_DIR"/prev-shutdown/*; do
+            [ -f "$psf" ] && [ ! -L "$psf" ] || continue
+            _ps_bn=$(basename "$psf")
+            _is_allowlisted_shutdown_tail_file "$_ps_bn" || continue
+            _sync_snapshot_file_pair "$psf" "prev-shutdown/${_ps_bn}" "$boot_dst" "$latest_dst"
+            _ps_want_sz=$(_file_size "$psf")
+            if [ ! -f "$boot_dst/prev-shutdown/${_ps_bn}" ] || [ -L "$boot_dst/prev-shutdown/${_ps_bn}" ] \
+                || [ "$(_file_size "$boot_dst/prev-shutdown/${_ps_bn}")" -ne "$_ps_want_sz" ]; then
+                return 1
+            fi
+        done
+    fi
     return 0
 }
 
@@ -313,6 +334,7 @@ flush_snapshot() {
         fi
         if [ "$fl_rc" -eq 0 ]; then
             load_boot_session_id || true
+            cleanup_prev_shutdown_tail "$STAGE_DIR/.prev-shutdown-list"
         fi
         cleanup_stage_dir
         return "$fl_rc"
@@ -328,6 +350,7 @@ flush_snapshot() {
         fl_rc=1
     else
         load_boot_session_id || true
+        cleanup_prev_shutdown_tail "$STAGE_DIR/.prev-shutdown-list"
     fi
     cleanup_stage_dir
     return "$fl_rc"
