@@ -4,13 +4,18 @@
 //! Note: JSON formatting exists strictly inside `mzdctl` for developer/agent ergonomics —
 //! `/run/mzd/*` wire sockets remain 100% pure binary C-ABI + TLV.
 
+pub use crate::fmt_layer1::{
+    bt_pairing_end_reason_name, display_power_mode_name, format_bt_bonded_json,
+    format_bt_bonded_text, format_bt_pairing_ended_json, format_bt_pairing_ended_text,
+    format_status_json, format_status_text,
+};
 use mzd_protocol::{
     AckStatus, AudioEqParam, AudioStream, CarKey, DrmYieldReason, GnssFixQuality,
     GuestStorageBacking, HalAck, HalEvent, HalFrame, HalHello, IgnitionState, InputKind,
     InputPhase, InterlockBlock, MzdFlags, MzdInputEvent, PowerPhase, RadioBand, ReverseSource,
-    RotaryId, ShutdownReason, StateSnapshot, TimeSource, VehicleGear, VehicleRegion,
-    VehicleSettingValue, VideoStandard, VolumeEventOrigin, INPUT_FLAG_REPEAT,
-    INPUT_FLAG_REVERSE_ACTIVE, INPUT_FLAG_SIM, INPUT_FLAG_STEALTH_DARK, INPUT_FLAG_WAKE_CONSUMED,
+    RotaryId, ShutdownReason, TimeSource, VehicleGear, VehicleRegion, VehicleSettingValue,
+    VideoStandard, VolumeEventOrigin, INPUT_FLAG_REPEAT, INPUT_FLAG_REVERSE_ACTIVE, INPUT_FLAG_SIM,
+    INPUT_FLAG_STEALTH_DARK, INPUT_FLAG_WAKE_CONSUMED,
 };
 use std::fmt::Write as _;
 
@@ -268,144 +273,12 @@ pub fn active_flag_names(flags: u32) -> Vec<&'static str> {
         (MzdFlags::POWER_HOLD_ACTIVE, "power_hold_active"),
         (MzdFlags::BATTERY_FRESH, "battery_fresh"),
         (MzdFlags::LIVE_USB, "live_usb"),
+        (MzdFlags::HAS_DISPLAY_POWER_MODE, "has_display_power_mode"),
     ];
     TABLE
         .iter()
         .filter_map(|&(bit, name)| ((flags & bit) != 0).then_some(name))
         .collect()
-}
-
-pub fn format_status_text(s: &StateSnapshot) -> String {
-    let mut out = String::with_capacity(384);
-    let batt = match s.battery_mv_opt() {
-        Some(mv) => format!("{}.{:03} V ({mv} mV)", mv / 1000, mv % 1000),
-        None => "unknown".to_string(),
-    };
-    let flags = active_flag_names(s.flags);
-    let flags_str = if flags.is_empty() {
-        "none".to_string()
-    } else {
-        flags.join(", ")
-    };
-
-    let _ = writeln!(
-        out,
-        "state.shm    MZDS v{} ({} B)  seq={}  mono_ms={}  phase={}",
-        s.version,
-        s.size_bytes,
-        s.seq,
-        s.mono_ms,
-        boot_phase_name(s.boot_phase)
-    );
-    let _ = writeln!(
-        out,
-        "vehicle      gear={}  speed={:.1} km/h  steer={:+.1} deg  reverse={}  park_brake={}",
-        gear_name(s.gear),
-        s.speed_kph(),
-        s.steering_deg(),
-        s.is_reverse(),
-        s.has_flag(MzdFlags::PARKING_BRAKE)
-    );
-    let pphase = PowerPhase::try_from(s.power_phase)
-        .map(power_phase_name)
-        .unwrap_or("unknown");
-    let _ = writeln!(
-        out,
-        "power        acc={}  ignition={}  phase={}  hold={}  battery={}  fresh={}  quiescing={}",
-        s.is_acc_on(),
-        ignition_name(s.ignition),
-        pphase,
-        s.is_power_hold_active(),
-        batt,
-        s.is_battery_fresh(),
-        s.has_flag(MzdFlags::QUIESCING)
-    );
-    let _ = writeln!(
-        out,
-        "display      backlight={}%  scrim={}  night={}  screen_off={}  drm_failover={}",
-        s.backlight_pct,
-        s.scrim_alpha,
-        s.is_night_mode(),
-        s.has_flag(MzdFlags::SCREEN_OFF),
-        s.is_drm_failover()
-    );
-    let _ = writeln!(
-        out,
-        "audio        volume={}/{}  stream={}  muted={}  ducked={}  bose={}",
-        s.volume,
-        s.max_volume,
-        stream_name(s.active_stream),
-        s.has_flag(MzdFlags::MUTED),
-        s.has_flag(MzdFlags::DUCKED),
-        s.has_flag(MzdFlags::BOSE_AMP)
-    );
-    let _ = writeln!(
-        out,
-        "camera       signal={}  locked={}",
-        camera_sig_name(s.camera_sig_state),
-        s.has_flag(MzdFlags::CAMERA_LOCKED)
-    );
-    let _ = writeln!(out, "flags        0x{:08X} [{}]", s.flags, flags_str);
-    out
-}
-
-pub fn format_status_json(s: &StateSnapshot) -> String {
-    let mut out = String::with_capacity(512);
-    let batt = match s.battery_mv_opt() {
-        Some(mv) => mv.to_string(),
-        None => "null".to_string(),
-    };
-    let flags = active_flag_names(s.flags);
-    let _ = write!(
-        out,
-        "{{\"version\":{},\"size_bytes\":{},\"seq\":{},\"mono_ms\":{},\"boot_phase\":{},\"flags_raw\":{},\"flags\":[",
-        s.version,
-        s.size_bytes,
-        s.seq,
-        s.mono_ms,
-        json_escape(boot_phase_name(s.boot_phase)),
-        s.flags
-    );
-    for (idx, name) in flags.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str(&json_escape(name));
-    }
-    let pphase = PowerPhase::try_from(s.power_phase)
-        .map(power_phase_name)
-        .unwrap_or("unknown");
-    let _ = write!(
-        out,
-        "],\"reverse\":{},\"acc_on\":{},\"night_mode\":{},\"screen_off\":{},\"muted\":{},\"ducked\":{},\"bose_amp\":{},\"drm_failover\":{},\"hal_ready\":{},\"quiescing\":{},\"parking_brake\":{},\"camera_locked\":{},\"power_hold_active\":{},\"battery_fresh\":{},\"power_phase\":{},\"battery_mv\":{},\"speed_kph_x10\":{},\"steering_deg_x10\":{},\"backlight_pct\":{},\"scrim_alpha\":{},\"volume\":{},\"max_volume\":{},\"active_stream\":{},\"gear\":{},\"ignition\":{},\"camera_signal\":{}}}",
-        s.is_reverse(),
-        s.is_acc_on(),
-        s.is_night_mode(),
-        s.has_flag(MzdFlags::SCREEN_OFF),
-        s.has_flag(MzdFlags::MUTED),
-        s.has_flag(MzdFlags::DUCKED),
-        s.has_flag(MzdFlags::BOSE_AMP),
-        s.is_drm_failover(),
-        s.is_hal_ready(),
-        s.has_flag(MzdFlags::QUIESCING),
-        s.has_flag(MzdFlags::PARKING_BRAKE),
-        s.has_flag(MzdFlags::CAMERA_LOCKED),
-        s.is_power_hold_active(),
-        s.is_battery_fresh(),
-        json_escape(pphase),
-        batt,
-        s.speed_kph_x10,
-        s.steering_deg_x10,
-        s.backlight_pct,
-        s.scrim_alpha,
-        s.volume,
-        s.max_volume,
-        json_escape(stream_name(s.active_stream)),
-        json_escape(gear_name(s.gear)),
-        json_escape(ignition_name(s.ignition)),
-        json_escape(camera_sig_name(s.camera_sig_state)),
-    );
-    out
 }
 
 pub fn format_ack_text(id: u32, ack: &HalAck) -> String {
@@ -651,8 +524,9 @@ fn format_hal_event_text(ev: &HalEvent) -> String {
             power_hold_active,
             battery_fresh,
             power_phase,
+            display_power_mode,
         } => format!(
-            "[hal]   power acc={} ign={} batt_mv={} fresh={} hold={} phase={} prewake={} stealth={} quiescing={}",
+            "[hal]   power acc={} ign={} batt_mv={} fresh={} hold={} phase={} display_mode={} prewake={} stealth={} quiescing={}",
             acc_on,
             ignition_name(*ignition as u8),
             battery_mv
@@ -661,6 +535,7 @@ fn format_hal_event_text(ev: &HalEvent) -> String {
             battery_fresh,
             power_hold_active,
             power_phase_name(*power_phase),
+            display_power_mode_name(*display_power_mode),
             prewake_active,
             stealth_dark,
             quiescing
@@ -1076,6 +951,13 @@ fn format_hal_event_text(ev: &HalEvent) -> String {
             w.tpms_state_raw,
             w.epb_disp_raw,
         ),
+        HalEvent::BtDeviceBonded {
+            mac,
+            name,
+            connected,
+            repaired,
+        } => format_bt_bonded_text(mac, name, *connected, *repaired),
+        HalEvent::BtPairingEnded { reason } => format_bt_pairing_ended_text(*reason),
     }
 }
 
@@ -1182,14 +1064,16 @@ fn format_hal_event_json(ev: &HalEvent) -> String {
             power_hold_active,
             battery_fresh,
             power_phase,
+            display_power_mode,
         } => {
             let batt = battery_mv
                 .map(|m| m.to_string())
                 .unwrap_or_else(|| "null".to_string());
             format!(
-                "{{\"source\":\"hal\",\"type\":\"power\",\"acc_on\":{acc_on},\"ignition\":{},\"battery_mv\":{batt},\"battery_fresh\":{battery_fresh},\"power_hold_active\":{power_hold_active},\"power_phase\":{},\"prewake_active\":{prewake_active},\"stealth_dark\":{stealth_dark},\"quiescing\":{quiescing}}}",
+                "{{\"source\":\"hal\",\"type\":\"power\",\"acc_on\":{acc_on},\"ignition\":{},\"battery_mv\":{batt},\"battery_fresh\":{battery_fresh},\"power_hold_active\":{power_hold_active},\"power_phase\":{},\"display_power_mode\":{},\"prewake_active\":{prewake_active},\"stealth_dark\":{stealth_dark},\"quiescing\":{quiescing}}}",
                 json_escape(ignition_name(*ignition as u8)),
-                json_escape(power_phase_name(*power_phase))
+                json_escape(power_phase_name(*power_phase)),
+                json_escape(display_power_mode_name(*display_power_mode))
             )
         }
         HalEvent::DoorUnlockWake => {
@@ -1606,5 +1490,12 @@ fn format_hal_event_json(ev: &HalEvent) -> String {
             w.tpms_state_raw,
             w.epb_disp_raw,
         ),
+        HalEvent::BtDeviceBonded {
+            mac,
+            name,
+            connected,
+            repaired,
+        } => format_bt_bonded_json(mac, name, *connected, *repaired),
+        HalEvent::BtPairingEnded { reason } => format_bt_pairing_ended_json(*reason),
     }
 }

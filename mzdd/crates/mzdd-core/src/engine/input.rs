@@ -2,7 +2,7 @@
 //! Layer-1 input interception (SWC volume/mute, early-boot BACK, wake-on-input, BootPrompt keys).
 
 use super::state::MzdCoreEngine;
-use super::types::{classify_commander_input, DrmFailoverMode, EngineStepOutput, FirstCommanderRx};
+use super::types::{DrmFailoverMode, EngineStepOutput};
 use mzd_protocol::{
     AudioStream, CarKey, HalEvent, InputKind, InputPhase, MzdInputEvent, RotaryId,
     VolumeEventOrigin, INPUT_FLAG_REVERSE_ACTIVE, INPUT_FLAG_STEALTH_DARK,
@@ -10,29 +10,6 @@ use mzd_protocol::{
 };
 
 impl MzdCoreEngine {
-    fn record_first_commander_rx(
-        &mut self,
-        ev: &MzdInputEvent,
-        now_ms: u64,
-        out: &mut EngineStepOutput,
-    ) {
-        if self.guest.first_commander_rx.is_some() {
-            return;
-        }
-        if let Some(kind) = classify_commander_input(ev) {
-            let rec = FirstCommanderRx {
-                mono_ms: now_ms,
-                kind,
-                input_client_connected: self.guest.input_client_count > 0,
-                stealth_dark: self.power.is_stealth_dark(),
-                screen_off: self.backlight.is_screen_off(),
-            };
-            self.guest.first_commander_rx = Some(rec);
-            out.first_commander_rx = Some(rec);
-            self.flight.record(now_ms, "input", &rec.format_summary());
-        }
-    }
-
     fn handle_swc_volume_key(&mut self, key: CarKey, now_ms: u64, out: &mut EngineStepOutput) {
         if key == CarKey::SwcMute {
             self.audio.touch_sticky_latch(now_ms);
@@ -81,7 +58,7 @@ impl MzdCoreEngine {
         let pressed = ev.phase == InputPhase::Down as u8;
         if self
             .early_boot_back
-            .on_key(key, pressed, now_ms, rev, self.telem.speed_kph_x10)
+            .on_key(key, pressed, now_ms, rev, self.telem.speed_kph_x10())
         {
             self.flight.record(
                 now_ms,
@@ -110,7 +87,7 @@ impl MzdCoreEngine {
             out.hal_events
                 .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
         }
-        if self.drm.mode == DrmFailoverMode::BootPrompt {
+        if self.drm.mode() == DrmFailoverMode::BootPrompt {
             let token = match (key, pressed) {
                 (CarKey::CommanderUp, true) => Some(b'u'),
                 (CarKey::CommanderDown, true) => Some(b'd'),
@@ -168,7 +145,7 @@ impl MzdCoreEngine {
             out.hal_events
                 .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
         }
-        if self.drm.mode == DrmFailoverMode::BootPrompt {
+        if self.drm.mode() == DrmFailoverMode::BootPrompt {
             if ev.code == RotaryId::Commander as u8 && ev.x != 0 {
                 let tok = if ev.x > 0 { b'+' } else { b'-' };
                 let steps = usize::from(ev.x.unsigned_abs().min(16));
@@ -187,7 +164,14 @@ impl MzdCoreEngine {
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) {
-        self.record_first_commander_rx(&ev, now_ms, out);
+        self.guest.record_first_commander_rx(
+            &ev,
+            now_ms,
+            self.power.is_stealth_dark(),
+            self.backlight.is_screen_off(),
+            &mut self.flight,
+            out,
+        );
 
         let rev = self.dual_rev.is_effective_reverse();
         if rev {
@@ -209,7 +193,7 @@ impl MzdCoreEngine {
                     out.hal_events
                         .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
                 }
-                self.drm.mode == DrmFailoverMode::BootPrompt
+                self.drm.mode() == DrmFailoverMode::BootPrompt
             }
             Err(_) => false,
         };

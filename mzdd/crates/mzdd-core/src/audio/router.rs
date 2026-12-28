@@ -14,6 +14,16 @@ enum TauActiveMode {
     Call,
 }
 
+impl TauActiveMode {
+    const fn source_id(self) -> u8 {
+        match self {
+            Self::Media | Self::Nav => AUDIO_SRC_CMUMEDIA,
+            Self::Voice => AUDIO_SRC_RINGTONE_PROMPT,
+            Self::Call => AUDIO_SRC_BTHF,
+        }
+    }
+}
+
 /// External amp per-stream source & interrupt transition state machine.
 #[derive(Debug, Default, Clone)]
 pub struct TauAudioStreamRouter {
@@ -65,78 +75,17 @@ impl TauAudioStreamRouter {
         let from = self.current;
         self.current = target;
         let mut out = Vec::with_capacity(2);
-        match (from, target) {
-            (TauActiveMode::Media, TauActiveMode::Nav) => {
-                out.push(HwBusCommand::TauNaviInterrupt(true));
-            }
-            (TauActiveMode::Nav, TauActiveMode::Media) => {
-                out.push(HwBusCommand::TauNaviInterrupt(false));
-            }
-            (TauActiveMode::Media, TauActiveMode::Voice) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_RINGTONE_PROMPT,
-                    old_src: AUDIO_SRC_CMUMEDIA,
-                });
-            }
-            (TauActiveMode::Voice, TauActiveMode::Media) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_CMUMEDIA,
-                    old_src: AUDIO_SRC_RINGTONE_PROMPT,
-                });
-            }
-            (TauActiveMode::Media, TauActiveMode::Call) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_BTHF,
-                    old_src: AUDIO_SRC_CMUMEDIA,
-                });
-            }
-            (TauActiveMode::Call, TauActiveMode::Media) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_CMUMEDIA,
-                    old_src: AUDIO_SRC_BTHF,
-                });
-            }
-            (TauActiveMode::Nav, TauActiveMode::Voice) => {
-                out.push(HwBusCommand::TauNaviInterrupt(false));
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_RINGTONE_PROMPT,
-                    old_src: AUDIO_SRC_CMUMEDIA,
-                });
-            }
-            (TauActiveMode::Nav, TauActiveMode::Call) => {
-                out.push(HwBusCommand::TauNaviInterrupt(false));
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_BTHF,
-                    old_src: AUDIO_SRC_CMUMEDIA,
-                });
-            }
-            (TauActiveMode::Voice, TauActiveMode::Nav) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_CMUMEDIA,
-                    old_src: AUDIO_SRC_RINGTONE_PROMPT,
-                });
-                out.push(HwBusCommand::TauNaviInterrupt(true));
-            }
-            (TauActiveMode::Call, TauActiveMode::Nav) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_CMUMEDIA,
-                    old_src: AUDIO_SRC_BTHF,
-                });
-                out.push(HwBusCommand::TauNaviInterrupt(true));
-            }
-            (TauActiveMode::Voice, TauActiveMode::Call) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_BTHF,
-                    old_src: AUDIO_SRC_RINGTONE_PROMPT,
-                });
-            }
-            (TauActiveMode::Call, TauActiveMode::Voice) => {
-                out.push(HwBusCommand::TauSourceSelect {
-                    new_src: AUDIO_SRC_RINGTONE_PROMPT,
-                    old_src: AUDIO_SRC_BTHF,
-                });
-            }
-            _ => {}
+        if from == TauActiveMode::Nav {
+            out.push(HwBusCommand::TauNaviInterrupt(false));
+        }
+        if from.source_id() != target.source_id() {
+            out.push(HwBusCommand::TauSourceSelect {
+                new_src: target.source_id(),
+                old_src: from.source_id(),
+            });
+        }
+        if target == TauActiveMode::Nav {
+            out.push(HwBusCommand::TauNaviInterrupt(true));
         }
         out
     }

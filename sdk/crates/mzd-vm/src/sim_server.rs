@@ -8,27 +8,30 @@
 //!
 //! Verified in CI against real trace-driven `mzdd-core` by the `mzd-conformance` test suite.
 
+#[path = "sim_bt.rs"]
+mod sim_bt;
+
 use crate::cam_shm::{CAM_SHM_SIM_FPS_X10, CAM_SHM_SIM_H, CAM_SHM_SIM_W, CameraShmPublisher};
 use crate::render::cached_camera_shm_rgb565;
 use mzd_protocol::{
     AMP_MAX_VOLUME_BOSE, AMP_MAX_VOLUME_STANDARD, AckStatus, AudioEqParam, AudioStream,
     BATTERY_FRESH_TTL_MS, BODY_VALID_DOORS, BODY_VALID_FBCM, BODY_VALID_LIGHTS_WIPERS,
     BODY_VALID_STOP_HAZARD, BOOT_PROMPT_YIELD_TIMEOUT_MS, BRIGHTNESS_STEP_MAX, BRIGHTNESS_STEP_MIN,
-    BluetoothDevice, BodyLightingWipersEvent, CAM_SHM_FILE, CAM_SHM_SIGNAL_LOCKED,
-    CAM_SHM_SIGNAL_UNKNOWN, CameraSignalState, CapabilitySupport, DCDC_FLAG_CTL_START,
-    DRM_YIELD_TIMEOUT_MS, DYNAMICS_VALID_BRAKE_PRESSURE, DYNAMICS_VALID_LAT_ACCEL,
-    DYNAMICS_VALID_LONG_ACCEL, DYNAMICS_VALID_YAW, DrmYieldReason, EEM_VALID_CLUSTER_AVG,
-    EEM_VALID_DCDC, EEM_VALID_EQUIP_FLAGS, EEM_VALID_FUEL_EQUIP, EEM_VALID_IELOOP_BARS,
-    EEM_VALID_IELOOP_FLOW, EEM_VALID_IELOOP_TOTALS, EEM_VALID_IELOOP_WARN, EEM_VALID_REGEN_EQUIP,
-    EEM_VALID_UNITS, EnergyEconomyEvent, GUEST_CAP_BOOT_UI, GUEST_CAP_EXTENDED_TELEMETRY,
-    GUEST_CAP_REVERSE_RENDER, GUEST_QUIESCE_BUDGET_MS, GnssFixObservation, GuestStorageBacking,
-    GuestStorageInfo, HAL_SOCK_FILE, HEALTHY_FILE, HUD_OWNER_NONE, HUD_TYPE_J78_WINDSHIELD,
-    HUD_TYPE_MONO_COMBINER, HUD_TYPE_NONE, HUD_VALID_ACTIVE, HUD_VALID_EQUIPPED, HUD_VALID_OWNER,
-    HUD_VALID_TYPE, HalAck, HalCommand, HalConn, HalEvent, HalFrame, HalHello, HalServer,
-    HudGuidanceSource, HudStatusEvent, INPUT_FLAG_REVERSE_ACTIVE, INPUT_FLAG_SIM,
-    INPUT_FLAG_STEALTH_DARK, INPUT_FLAG_WAKE_CONSUMED, INPUT_SOCK_FILE, ISTOP_FLAG_HEC_AVG_RESET,
-    IgnitionState, InputKind, InputPhase, InputServer, InterlockBlock, KEYLESS_START_KEY_UNSEEN,
-    KEYLESS_VALID_STATUS, KeylessDriverEvent, MAINT_VALID_FUEL_TYPE, MAINT_VALID_MAINT_WRENCH,
+    BodyLightingWipersEvent, CAM_SHM_FILE, CAM_SHM_SIGNAL_LOCKED, CAM_SHM_SIGNAL_UNKNOWN,
+    CameraSignalState, CapabilitySupport, DCDC_FLAG_CTL_START, DRM_YIELD_TIMEOUT_MS,
+    DYNAMICS_VALID_BRAKE_PRESSURE, DYNAMICS_VALID_LAT_ACCEL, DYNAMICS_VALID_LONG_ACCEL,
+    DYNAMICS_VALID_YAW, DisplayPowerMode, DrmYieldReason, EEM_VALID_CLUSTER_AVG, EEM_VALID_DCDC,
+    EEM_VALID_EQUIP_FLAGS, EEM_VALID_FUEL_EQUIP, EEM_VALID_IELOOP_BARS, EEM_VALID_IELOOP_FLOW,
+    EEM_VALID_IELOOP_TOTALS, EEM_VALID_IELOOP_WARN, EEM_VALID_REGEN_EQUIP, EEM_VALID_UNITS,
+    EnergyEconomyEvent, GUEST_CAP_BOOT_UI, GUEST_CAP_EXTENDED_TELEMETRY, GUEST_CAP_REVERSE_RENDER,
+    GUEST_QUIESCE_BUDGET_MS, GnssFixObservation, GuestStorageBacking, GuestStorageInfo,
+    HAL_SOCK_FILE, HEALTHY_FILE, HUD_OWNER_NONE, HUD_TYPE_J78_WINDSHIELD, HUD_TYPE_MONO_COMBINER,
+    HUD_TYPE_NONE, HUD_VALID_ACTIVE, HUD_VALID_EQUIPPED, HUD_VALID_OWNER, HUD_VALID_TYPE, HalAck,
+    HalCommand, HalConn, HalEvent, HalFrame, HalHello, HalServer, HudGuidanceSource,
+    HudStatusEvent, INPUT_FLAG_REVERSE_ACTIVE, INPUT_FLAG_SIM, INPUT_FLAG_STEALTH_DARK,
+    INPUT_FLAG_WAKE_CONSUMED, INPUT_SOCK_FILE, ISTOP_FLAG_HEC_AVG_RESET, IgnitionState, InputKind,
+    InputPhase, InputServer, InterlockBlock, KEYLESS_START_KEY_UNSEEN, KEYLESS_VALID_STATUS,
+    KeylessDriverEvent, MAINT_VALID_FUEL_TYPE, MAINT_VALID_MAINT_WRENCH,
     MAINT_VALID_OIL_DTR_ACTIVE, MAINT_VALID_OIL_DTR_PCT, MAINT_VALID_OIL_DTR_RESET_ECHO,
     MAINT_VALID_OIL_DTR_WARN, MAINT_VALID_OLS_VARIANT, MAX_PLAUSIBLE_BATTERY_MV,
     MIN_SAFE_BATTERY_MV, MaintenanceActionKind, MaintenanceEvent, MzdFlags, MzdInputEvent,
@@ -45,8 +48,9 @@ use mzd_protocol::{
     VehicleClockEvent, VehicleDynamicsEvent, VehicleGear, VehicleRegion, VehicleSettingDescriptor,
     VehicleSettingKey, VehicleSettingValue, VehicleWarningsEvent, VideoStandard, VolumeEventOrigin,
     VolumeUiEvent, WARN_SRC_0102, WARN_SRC_0106, WARN_SRC_0143, WARN_SRC_0157, WARN_SRC_0158,
-    brightness_step_to_percent, endpoint_path,
+    brightness_step_to_percent, endpoint_path, hud_brightness_pct_to_step_checked,
 };
+use sim_bt::SimBtState;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -169,7 +173,7 @@ struct ClientSlot {
     id: u64,
     conn: HalConn,
     peer_pid: Option<libc::pid_t>,
-    extended_telemetry_opt_in: bool,
+    guest_caps: u32,
 }
 
 struct StepEvents {
@@ -267,12 +271,7 @@ struct ApiMockState {
     tuner_stereo: bool,
 
     // Bluetooth & coex
-    bt_adapter_name: String,
-    bt_discoverable: bool,
-    bt_pairable: bool,
-    bt_remaining_s: u16,
-    bt_pairing_deadline_ms: Option<u64>,
-    bt_devices: Vec<BluetoothDevice>,
+    bt: SimBtState,
     requested_wifi_priority: bool,
     effective_wifi_priority: bool,
 
@@ -683,12 +682,7 @@ impl ApiMockState {
             tuner_radio_text: None,
             tuner_signal: 85,
             tuner_stereo: true,
-            bt_adapter_name: "Mazda mzd-vm".to_string(),
-            bt_discoverable: false,
-            bt_pairable: false,
-            bt_remaining_s: 0,
-            bt_pairing_deadline_ms: None,
-            bt_devices: Vec::new(),
+            bt: SimBtState::new("Mazda mzd-vm"),
             requested_wifi_priority: false,
             effective_wifi_priority: false,
             boot_phase: 1,
@@ -959,7 +953,7 @@ impl ApiMockState {
         if self.guest_ready {
             flags |= MzdFlags::GUEST_READY;
         }
-        if self.bt_discoverable || self.bt_pairable {
+        if self.bt.is_pairing_active() {
             flags |= MzdFlags::BT_PAIRING_ACTIVE;
         }
         if self.power_hold_active {
@@ -968,6 +962,7 @@ impl ApiMockState {
         if self.is_battery_fresh(now_ms) {
             flags |= MzdFlags::BATTERY_FRESH;
         }
+        flags |= MzdFlags::HAS_DISPLAY_POWER_MODE;
 
         let latched = self.latched_stream(now_ms);
         StateSnapshot {
@@ -990,7 +985,23 @@ impl ApiMockState {
             camera_sig_state: self.cam_signal as u8,
             boot_phase: self.boot_phase,
             power_phase: self.power_phase as u8,
+            display_power_mode: self.display_power_mode() as u8,
             ..StateSnapshot::default()
+        }
+    }
+
+    fn display_power_mode(&self) -> DisplayPowerMode {
+        if self.stealth_dark {
+            DisplayPowerMode::StealthDark
+        } else if self.quiescing
+            || matches!(
+                self.power_phase,
+                PowerPhase::PowerHold | PowerPhase::Quiescing | PowerPhase::PoweringDown
+            )
+        {
+            DisplayPowerMode::Quiescing
+        } else {
+            DisplayPowerMode::Awake
         }
     }
 
@@ -1079,6 +1090,7 @@ impl ApiMockState {
             power_hold_active: self.power_hold_active,
             battery_fresh: self.is_battery_fresh(now_ms),
             power_phase: self.power_phase,
+            display_power_mode: self.display_power_mode(),
         }
     }
 
@@ -1157,15 +1169,7 @@ impl ApiMockState {
     }
 
     fn bluetooth_event(&self) -> HalEvent {
-        HalEvent::Bluetooth {
-            adapter_name: self.bt_adapter_name.clone(),
-            discoverable: self.bt_discoverable,
-            remaining_s: self.bt_remaining_s,
-            pairable: self.bt_pairable,
-            bt_ready: true,
-            devices: self.bt_devices.clone(),
-            fault: None,
-        }
+        self.bt.to_hal_event()
     }
 
     fn lifecycle_event(&self) -> HalEvent {
@@ -1432,7 +1436,7 @@ impl ApiMockState {
     }
 
     fn sync_radio_coex(&mut self) {
-        let pairing = self.bt_discoverable || self.bt_pairable;
+        let pairing = self.bt.is_pairing_active();
         self.effective_wifi_priority = if pairing {
             false
         } else {
@@ -1458,21 +1462,8 @@ impl ApiMockState {
 
     fn tick(&mut self, now_ms: u64) -> StepEvents {
         let mut out = StepEvents::new();
-        if let Some(dl) = self.bt_pairing_deadline_ms {
-            if now_ms >= dl {
-                self.bt_pairing_deadline_ms = None;
-                self.bt_discoverable = false;
-                self.bt_pairable = false;
-                self.bt_remaining_s = 0;
-                self.sync_radio_coex();
-                out.broadcast.push(self.bluetooth_event());
-            } else {
-                let rem = (dl.saturating_sub(now_ms) / 1_000) as u16;
-                if rem != self.bt_remaining_s {
-                    self.bt_remaining_s = rem;
-                    out.broadcast.push(self.bluetooth_event());
-                }
-            }
+        if self.bt.tick(now_ms, &mut out.broadcast) {
+            self.sync_radio_coex();
         }
         self.evaluate_drm_failover(now_ms, &mut out);
         out
@@ -1876,14 +1867,8 @@ impl ApiMockState {
                         AckStatus::BlockedByInterlock,
                         "hud brightness requires ignition on",
                     )
-                } else if percent > 100 {
-                    err_ack(
-                        AckStatus::InvalidValue,
-                        "hud brightness out of range 0..=100",
-                    )
-                } else {
-                    let wire = ((u16::from(percent) * 40 + 50) / 100) as i32;
-                    let val = VehicleSettingValue::Int(wire - 20);
+                } else if let Some(step) = hud_brightness_pct_to_step_checked(percent) {
+                    let val = VehicleSettingValue::Int(step);
                     self.vehicle_settings
                         .insert(VehicleSettingKey::HudBrightness, val);
                     out.broadcast.push(HalEvent::VehicleSetting {
@@ -1892,6 +1877,11 @@ impl ApiMockState {
                         value: val,
                     });
                     ok_ack("hud brightness updated", true)
+                } else {
+                    err_ack(
+                        AckStatus::InvalidValue,
+                        "hud brightness out of range 0..=100",
+                    )
                 }
             }
             HalCommand::ClearHud { source } => {
@@ -2060,59 +2050,34 @@ impl ApiMockState {
                 }
             },
             HalCommand::BtStartPairing => {
-                self.bt_discoverable = true;
-                self.bt_pairable = true;
-                self.bt_remaining_s = 120;
-                self.bt_pairing_deadline_ms = Some(now_ms.saturating_add(120_000));
+                self.bt.start_pairing(now_ms, &mut out.broadcast);
                 self.sync_radio_coex();
-                out.broadcast.push(self.bluetooth_event());
                 ok_ack("bluetooth pairing started", false)
             }
             HalCommand::BtCancelPairing => {
-                self.bt_discoverable = false;
-                self.bt_pairable = false;
-                self.bt_remaining_s = 0;
-                self.bt_pairing_deadline_ms = None;
+                self.bt.cancel_pairing(&mut out.broadcast);
                 self.sync_radio_coex();
-                out.broadcast.push(self.bluetooth_event());
                 ok_ack("bluetooth pairing cancelled", false)
             }
-            HalCommand::BtRespondSsp { .. } => {
-                out.broadcast.push(HalEvent::BtSspCleared);
-                out.broadcast.push(self.bluetooth_event());
+            HalCommand::BtRespondSsp { address, accepted } => {
+                self.bt.respond_ssp(&address, accepted, &mut out.broadcast);
                 ok_ack("ssp response handled", false)
             }
             HalCommand::BtConnect { address } => {
-                for d in &mut self.bt_devices {
-                    d.connected = d.address == address;
-                    d.connecting = false;
-                }
-                out.broadcast.push(self.bluetooth_event());
+                self.bt.connect(&address, &mut out.broadcast);
                 ok_ack("bt connect requested", false)
             }
             HalCommand::BtDisconnect { address } => {
-                for d in &mut self.bt_devices {
-                    if d.address == address {
-                        d.connected = false;
-                        d.connecting = false;
-                    }
-                }
-                out.broadcast.push(self.bluetooth_event());
+                self.bt.disconnect(&address, &mut out.broadcast);
                 ok_ack("bt disconnect requested", false)
             }
             HalCommand::BtForget { address } => {
-                self.bt_devices.retain(|d| d.address != address);
-                out.broadcast.push(self.bluetooth_event());
+                self.bt.forget(&address, &mut out.broadcast);
                 ok_ack("bt device forgotten", true)
             }
             HalCommand::BtClearAll => {
-                self.bt_devices.clear();
-                self.bt_discoverable = false;
-                self.bt_pairable = false;
-                self.bt_remaining_s = 0;
-                self.bt_pairing_deadline_ms = None;
+                self.bt.clear_all(&mut out.broadcast);
                 self.sync_radio_coex();
-                out.broadcast.push(self.bluetooth_event());
                 ok_ack("all bt pairings cleared", true)
             }
             HalCommand::SetRadioCoex { wifi_priority } => {
@@ -2775,20 +2740,12 @@ impl ApiMockState {
                 passkey,
                 clear,
             } => {
-                if clear {
-                    out.broadcast.push(HalEvent::BtSspCleared);
-                } else {
-                    out.broadcast.push(HalEvent::BtSspRequest {
-                        address,
-                        name,
-                        passkey,
-                    });
-                }
+                self.bt
+                    .sim_inject_ssp(address, name, passkey, clear, &mut out.broadcast);
                 ok_ack("sim injected", false)
             }
             SimInject::BtDevices(devices) => {
-                self.bt_devices = devices;
-                out.broadcast.push(self.bluetooth_event());
+                self.bt.sim_set_devices(devices, &mut out.broadcast);
                 ok_ack("sim injected", false)
             }
         }
@@ -2861,11 +2818,11 @@ fn dispatch_step(
             }
         }
         for ev in step.broadcast {
-            let needs_ext = ev.requires_extended_telemetry();
+            let req_cap = ev.required_guest_cap();
             let frame = HalFrame::Event(ev);
             let mut idx = 0;
             while idx < clients.len() {
-                if needs_ext && !clients[idx].extended_telemetry_opt_in {
+                if req_cap != 0 && (clients[idx].guest_caps & req_cap) != req_cap {
                     idx += 1;
                     continue;
                 }
@@ -2885,10 +2842,10 @@ fn dispatch_step(
                 }
                 shm.publish(&st.snapshot(now_ms));
                 for ev in dstep.broadcast {
-                    let needs_ext = ev.requires_extended_telemetry();
+                    let req_cap = ev.required_guest_cap();
                     let frame = HalFrame::Event(ev);
                     clients.retain(|c| {
-                        (needs_ext && !c.extended_telemetry_opt_in)
+                        (req_cap != 0 && (c.guest_caps & req_cap) != req_cap)
                             || c.conn.send_frame(&frame).is_ok()
                     });
                 }
@@ -3027,7 +2984,7 @@ fn run_sim_loop(
                             id: cid,
                             conn,
                             peer_pid,
-                            extended_telemetry_opt_in: false,
+                            guest_caps: 0,
                         });
                     }
                 }
@@ -3085,10 +3042,8 @@ fn run_sim_loop(
 
             for (cid, peer_pid, id, want_ack, cmd) in ready_cmds {
                 let now_cmd = monotonic_ms();
-                let guest_ready_ext = match cmd {
-                    HalCommand::GuestReady { caps } => {
-                        Some((caps & GUEST_CAP_EXTENDED_TELEMETRY) != 0)
-                    }
+                let guest_ready_caps = match cmd {
+                    HalCommand::GuestReady { caps } => Some(caps),
                     _ => None,
                 };
                 let (ack, mut step) = st.handle_command(cmd, cid, peer_pid, now_cmd);
@@ -3103,10 +3058,10 @@ fn run_sim_loop(
 
                 let mut send_failed = false;
                 if let Some(slot) = clients.iter_mut().find(|c| c.id == cid) {
-                    if let Some(ext) = guest_ready_ext
+                    if let Some(caps) = guest_ready_caps
                         && ack.status == AckStatus::Ok
                     {
-                        slot.extended_telemetry_opt_in = ext;
+                        slot.guest_caps = caps;
                     }
                     for ev in step.unicast.drain(..) {
                         if slot.conn.send_event(ev).is_err() {
@@ -3191,7 +3146,7 @@ fn err_ack(status: AckStatus, detail: &str) -> HalAck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mzd_protocol::CAM_SHM_SIGNAL_WARMING;
+    use mzd_protocol::{BluetoothDevice, CAM_SHM_SIGNAL_WARMING};
     use std::sync::atomic::AtomicU64;
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);

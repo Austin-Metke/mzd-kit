@@ -122,7 +122,7 @@ fn warning_gate_shutdown_reset_and_acc_off_stray_ctrl_frame_expiry() {
 }
 
 #[test]
-fn warning_gate_0167_start_crank_and_trim_filters() {
+fn warning_gate_0167_start_crank_preserves_settling() {
     let mut g = WarningAllowableState::new(true);
     g.on_ignition_ctrl_raw(4, 1_000);
     g.on_ignition_timer_5sec(4, 1_200);
@@ -146,13 +146,25 @@ fn warning_gate_0167_start_crank_and_trim_filters() {
     );
     assert!(g.poll_timers(2_000 + WARNING_IGNITION_SETTLE_MS));
     assert_eq!(g.engine_run_gate(), SettleGate::Allowed);
+}
+
+#[test]
+fn warning_gate_trim_setters_validate_and_gate_correctly() {
+    let mut g = WarningAllowableState::new(true);
+    g.on_ignition_ctrl_raw(5, 1_000);
+    assert!(g.poll_timers(1_000 + WARNING_IGNITION_SETTLE_MS));
 
     // Gasoline non-HEV FWD without i-ELOOP & without MRCC/washer sensor: exact trim gating.
-    g.fuel_type_primary = Some(1);
-    g.regen_type = Some(1);
-    g.drive_type = Some(2);
-    g.pcs_mrcc_type = Some(0);
-    g.washer_lvl_equipped = Some(false);
+    assert!(g.set_fuel_type_primary(1));
+    assert!(!g.set_fuel_type_primary(0xff)); // SNA rejected fail-closed
+    assert!(!g.set_fuel_type_primary(0)); // unset rejected fail-closed
+    assert!(g.set_regen_type(1));
+    assert!(!g.set_regen_type(0xff));
+    assert!(g.set_drive_type(2));
+    assert!(!g.set_drive_type(0xff));
+    assert!(g.set_pcs_mrcc_type(0));
+    assert!(!g.set_pcs_mrcc_type(0xff));
+    assert!(g.set_washer_lvl_equipped(false));
     let bits = g.allowed_vehicle_warning_bits();
     assert_eq!(
         bits & (WARN_TPMS | WARN_DPF | WARN_REGEN_BRK_FAIL | WARN_AWD_4X4),
@@ -164,11 +176,18 @@ fn warning_gate_0167_start_crank_and_trim_filters() {
     assert!(!g.allows_washer_fluid_warn());
     assert_eq!(g.allowed_smartbrake_fault_bits(), 0);
     assert_eq!(g.allowed_ccm_fault_bits(), 0);
+}
+
+#[test]
+fn warning_gate_hev_and_mrcc_trim_enables_cluster_tpms_and_adas() {
+    let mut g = WarningAllowableState::new(true);
+    g.on_ignition_ctrl_raw(5, 1_000);
+    assert!(g.poll_timers(1_000 + WARNING_IGNITION_SETTLE_MS));
 
     // HEV + MRCC/DRSS trim enables cluster WARN_TPMS and ADAS bits while disabling non-HEV bits.
-    g.fuel_type_primary = Some(5);
-    g.pcs_mrcc_type = Some(8);
-    g.washer_lvl_equipped = Some(true);
+    assert!(g.set_fuel_type_primary(5));
+    assert!(g.set_pcs_mrcc_type(8));
+    assert!(g.set_washer_lvl_equipped(true));
     let hev_bits = g.allowed_vehicle_warning_bits();
     assert_ne!(hev_bits & WARN_TPMS, 0);
     assert_eq!(hev_bits & (WARN_MIL | WARN_OIL_LEVEL), 0);

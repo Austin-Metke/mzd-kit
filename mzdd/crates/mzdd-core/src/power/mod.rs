@@ -16,8 +16,8 @@ pub use interlocks::{
     StockBackupStatus, EARLY_BOOT_BACK_HOLD_MS, EARLY_BOOT_BACK_WINDOW_MS,
 };
 pub use mzd_protocol::{
-    PowerPhase, CRITICAL_BATTERY_MV, LOW_BATTERY_CUTOFF_MV, LOW_BATTERY_HYSTERESIS_MV,
-    MIN_PLAUSIBLE_BATTERY_MV, MIN_SAFE_BATTERY_MV,
+    DisplayPowerMode, PowerPhase, CRITICAL_BATTERY_MV, LOW_BATTERY_CUTOFF_MV,
+    LOW_BATTERY_HYSTERESIS_MV, MIN_PLAUSIBLE_BATTERY_MV, MIN_SAFE_BATTERY_MV,
 };
 pub use supervisor::PowerSupervisor;
 
@@ -126,6 +126,29 @@ impl PowerLifecycle {
             Self::PowerHold { .. } => PowerPhase::PowerHold,
             Self::Quiescing { .. } => PowerPhase::Quiescing,
             Self::PoweringDown { .. } => PowerPhase::PoweringDown,
+        }
+    }
+
+    /// Normalized Layer-1 display power mode (`Awake | StealthDark | Quiescing`).
+    ///
+    /// Absorbs `< 3 s` starter-crank `AccOffDebounce { stealth_dark: false }` dips as `Awake`
+    /// while mapping `PreWake` (and stealth-paused `AccOffDebounce { stealth_dark: true }`) to
+    /// `StealthDark`, and `PowerHold | Quiescing | PoweringDown` to `Quiescing`.
+    #[inline]
+    pub const fn display_power_mode(self) -> DisplayPowerMode {
+        match self {
+            Self::Running
+            | Self::AccOffDebounce {
+                stealth_dark: false,
+                ..
+            } => DisplayPowerMode::Awake,
+            Self::PreWake { .. }
+            | Self::AccOffDebounce {
+                stealth_dark: true, ..
+            } => DisplayPowerMode::StealthDark,
+            Self::PowerHold { .. } | Self::Quiescing { .. } | Self::PoweringDown { .. } => {
+                DisplayPowerMode::Quiescing
+            }
         }
     }
 

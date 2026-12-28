@@ -1489,3 +1489,130 @@ fn hal_sock_wedged_peer_overflow_and_broken_pipe_evict_cleanly() {
     drop(srv);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn bt_pairing_events_capability_gating_shields_legacy_clients_and_delivers_to_opt_in() {
+    use mzd_protocol::{BluetoothDevice, BtPairingEndReason, GUEST_CAP_BT_PAIRING_EVENTS};
+
+    let base = unique_tmp_dir("bt-cap-gate");
+    let run_dir = base.join("run");
+    fs::create_dir_all(&run_dir).unwrap();
+    let eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let mut srv = MzdRuntimeServer::bind(&run_dir, base.join("guest"), eng).expect("bind server");
+    let _ = srv
+        .engine
+        .on_bt_backend_update(crate::engine::BtBackendUpdate::Ready(true), 100);
+
+    let mut legacy = HalClient::connect(&run_dir.join(HAL_SOCK_FILE)).unwrap();
+    let mut opt_in = HalClient::connect(&run_dir.join(HAL_SOCK_FILE)).unwrap();
+    let _ = srv.poll_sockets();
+    while matches!(legacy.try_recv(), Ok(Some(_))) {}
+    while matches!(opt_in.try_recv(), Ok(Some(_))) {}
+
+    // Legacy client opts into extended telemetry ONLY (no GUEST_CAP_BT_PAIRING_EVENTS).
+    legacy
+        .send_cmd(
+            1,
+            true,
+            HalCommand::GuestReady {
+                caps: GUEST_CAP_EXTENDED_TELEMETRY,
+            },
+        )
+        .unwrap();
+    // Opt-in client enables GUEST_CAP_BT_PAIRING_EVENTS (`1 << 3`).
+    opt_in
+        .send_cmd(
+            2,
+            true,
+            HalCommand::GuestReady {
+                caps: GUEST_CAP_EXTENDED_TELEMETRY | GUEST_CAP_BT_PAIRING_EVENTS,
+            },
+        )
+        .unwrap();
+    let _ = srv.poll_sockets();
+    while matches!(legacy.try_recv(), Ok(Some(_))) {}
+    while matches!(opt_in.try_recv(), Ok(Some(_))) {}
+
+    // Start pairing, confirm, bond a phone, and close -> emit BtDeviceBonded + BtPairingEnded.
+    let mut agg = EngineStepOutput::default();
+    let (_, s1) = srv.engine.handle_command(HalCommand::BtStartPairing, 1_000);
+    merge_step(&mut agg, s1);
+    merge_step(
+        &mut agg,
+        srv.engine.on_bt_backend_update(
+            crate::engine::BtBackendUpdate::AdapterState {
+                discoverable: true,
+                pairable: true,
+            },
+            1_050,
+        ),
+    );
+    merge_step(
+        &mut agg,
+        srv.engine.on_bt_backend_update(
+            crate::engine::BtBackendUpdate::Devices(vec![BluetoothDevice {
+                address: "02:00:00:00:00:88".to_string(),
+                name: "Cap Test Phone".to_string(),
+                connected: true,
+                connecting: false,
+            }]),
+            1_200,
+        ),
+    );
+    merge_step(
+        &mut agg,
+        srv.engine.on_bt_backend_update(
+            crate::engine::BtBackendUpdate::AdapterState {
+                discoverable: false,
+                pairable: false,
+            },
+            1_250,
+        ),
+    );
+    srv.dispatch_outputs(&mut agg);
+
+    let mut legacy_frames = Vec::new();
+    while let Ok(Some(f)) = legacy.try_recv() {
+        legacy_frames.push(f);
+    }
+    let mut opt_in_frames = Vec::new();
+    while let Ok(Some(f)) = opt_in.try_recv() {
+        opt_in_frames.push(f);
+    }
+    assert!(
+        legacy_frames
+            .iter()
+            .any(|f| matches!(f, HalFrame::Event(HalEvent::Bluetooth { .. }))),
+        "legacy client still receives HalEvent::Bluetooth"
+    );
+    assert!(
+        !legacy_frames.iter().any(|f| matches!(
+            f,
+            HalFrame::Event(HalEvent::BtDeviceBonded { .. } | HalEvent::BtPairingEnded { .. })
+        )),
+        "legacy client without GUEST_CAP_BT_PAIRING_EVENTS must NEVER see 0x0023/0x0024"
+    );
+    assert!(
+        opt_in_frames.iter().any(|f| matches!(
+            f,
+            HalFrame::Event(HalEvent::BtDeviceBonded {
+                mac,
+                repaired: false,
+                ..
+            }) if mac == "02:00:00:00:00:88"
+        )),
+        "opt-in client must receive EvtBtDeviceBonded"
+    );
+    assert!(
+        opt_in_frames.iter().any(|f| matches!(
+            f,
+            HalFrame::Event(HalEvent::BtPairingEnded {
+                reason: BtPairingEndReason::Bonded
+            })
+        )),
+        "opt-in client must receive EvtBtPairingEnded(Bonded)"
+    );
+
+    drop(srv);
+    let _ = fs::remove_dir_all(&base);
+}

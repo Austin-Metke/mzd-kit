@@ -152,9 +152,9 @@ fn assert_warning_koeo_5s_unlock(eng: &mut MzdCoreEngine) {
     // Still inside 1,000 ms Set debounce at 5,200 + 999 = 6,199 ms!
     let _ = eng.tick(6_199);
     assert_eq!(eng.vehicle_warnings().active_warning_bits(), 0);
-    assert_eq!(eng.body_safety.safety_adas.adas_fault_flags, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 0);
-    assert_eq!(eng.body_safety.body_lighting_wipers.washer_fluid_level, 0);
+    assert_eq!(eng.safety_adas().adas_fault_flags, 0);
+    assert_eq!(eng.safety_adas().tpms_display, 0);
+    assert_eq!(eng.body_lighting_wipers().washer_fluid_level, 0);
     let out_koeo_5s = eng.tick(6_200);
     let vw_koeo = eng.vehicle_warnings();
     assert_eq!(
@@ -286,7 +286,7 @@ fn assert_warning_trim_gasoline_and_chassis_gates(eng: &mut MzdCoreEngine) {
         0
     );
     assert_eq!(eng.vehicle_warnings().tpms_state_raw, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 2);
+    assert_eq!(eng.safety_adas().tpms_display, 2);
     assert!(eng
         .vehicle_warnings()
         .has_warning(WARN_MIL | WARN_OIL_LEVEL));
@@ -310,7 +310,7 @@ fn assert_warning_trim_gasoline_and_chassis_gates(eng: &mut MzdCoreEngine) {
         0
     );
     assert_eq!(
-        eng.body_safety.safety_adas.adas_fault_flags
+        eng.safety_adas().adas_fault_flags
             & (ADAS_FAULT_ACC_FAIL
                 | ADAS_FAULT_PCS_FAIL
                 | ADAS_FAULT_DRSS_FAIL
@@ -318,12 +318,11 @@ fn assert_warning_trim_gasoline_and_chassis_gates(eng: &mut MzdCoreEngine) {
         0
     );
     assert_ne!(
-        eng.body_safety.safety_adas.adas_fault_flags
-            & (ADAS_FAULT_SCBS_UNAVAIL | ADAS_FAULT_CAM_OVERTEMP),
+        eng.safety_adas().adas_fault_flags & (ADAS_FAULT_SCBS_UNAVAIL | ADAS_FAULT_CAM_OVERTEMP),
         0
     );
-    assert_eq!(eng.body_safety.body_lighting_wipers.washer_fluid_level, 0);
-    assert_eq!(eng.body_safety.body_lighting_wipers.brake_fluid_level, 1);
+    assert_eq!(eng.body_lighting_wipers().washer_fluid_level, 0);
+    assert_eq!(eng.body_lighting_wipers().brake_fluid_level, 1);
 
     //    (c) PCS-only trim (`pcs_mrcc_type = 4`): unlocks PCS + RADAR_BLOCKED after 1 s Set debounce,
     //        keeps ACC + DRSS suppressed.
@@ -339,7 +338,7 @@ fn assert_warning_trim_gasoline_and_chassis_gates(eng: &mut MzdCoreEngine) {
     );
     let _ = eng.tick(29_150);
     assert_eq!(
-        eng.body_safety.safety_adas.adas_fault_flags
+        eng.safety_adas().adas_fault_flags
             & (ADAS_FAULT_ACC_FAIL
                 | ADAS_FAULT_PCS_FAIL
                 | ADAS_FAULT_DRSS_FAIL
@@ -373,14 +372,14 @@ fn assert_warning_trim_restore_and_hev_gates(eng: &mut MzdCoreEngine) {
         .vehicle_warnings()
         .has_warning(WARN_DPF | WARN_GLOWPLUG | WARN_AWD_4X4 | WARN_REGEN_BRK_FAIL));
     assert_eq!(
-        eng.body_safety.safety_adas.adas_fault_flags
+        eng.safety_adas().adas_fault_flags
             & (ADAS_FAULT_ACC_FAIL
                 | ADAS_FAULT_PCS_FAIL
                 | ADAS_FAULT_DRSS_FAIL
                 | ADAS_FAULT_RADAR_BLOCKED),
         ADAS_FAULT_ACC_FAIL | ADAS_FAULT_PCS_FAIL | ADAS_FAULT_DRSS_FAIL | ADAS_FAULT_RADAR_BLOCKED
     );
-    assert_eq!(eng.body_safety.body_lighting_wipers.washer_fluid_level, 1);
+    assert_eq!(eng.body_lighting_wipers().washer_fluid_level, 1);
 
     //    (e) HEV (`fuel_type = 5`) immediately suppresses non-HEV 0x0157 powertrain warnings,
     //        oil level, Body.oil_pressure_warn, and 0x0120 tpms_display, while unlocking
@@ -401,8 +400,8 @@ fn assert_warning_trim_restore_and_hev_gates(eng: &mut MzdCoreEngine) {
                 | WARN_OIL_LEVEL),
         0
     );
-    assert_eq!(eng.body_safety.body_lighting_wipers.oil_pressure_warn, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 0);
+    assert_eq!(eng.body_lighting_wipers().oil_pressure_warn, 0);
+    assert_eq!(eng.safety_adas().tpms_display, 0);
     let _ = eng.tick(31_250);
     assert!(eng.vehicle_warnings().has_warning(WARN_TPMS));
     assert_eq!(eng.vehicle_warnings().tpms_state_raw, 4);
@@ -422,16 +421,16 @@ fn assert_warning_stall_keyoff_and_acc_clear(eng: &mut MzdCoreEngine) {
     let _ = eng.on_bus_events(&[HwBusEvent::IgnitionCtrlRaw(4)], 33_000);
     assert_eq!(eng.vehicle_warnings().active_warning_bits() & WARN_MIL, 0);
     assert!(eng.vehicle_warnings().has_warning(WARN_LOW_FUEL));
-    assert_eq!(eng.body_safety.body_lighting_wipers.oil_pressure_warn, 0);
+    assert_eq!(eng.body_lighting_wipers().oil_pressure_warn, 0);
 
     let _ = eng.on_bus_events(&[HwBusEvent::IgnitionCtrlRaw(2)], 33_100);
     assert_eq!(eng.vehicle_warnings().active_warning_bits(), 0);
-    assert_eq!(eng.body_safety.safety_adas.adas_fault_flags, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 0);
-    assert_eq!(eng.body_safety.body_lighting_wipers.washer_fluid_level, 0);
-    assert_eq!(eng.body_safety.body_lighting_wipers.brake_fluid_level, 0);
+    assert_eq!(eng.safety_adas().adas_fault_flags, 0);
+    assert_eq!(eng.safety_adas().tpms_display, 0);
+    assert_eq!(eng.body_lighting_wipers().washer_fluid_level, 0);
+    assert_eq!(eng.body_lighting_wipers().brake_fluid_level, 0);
     assert_eq!(
-        eng.body_safety.body_lighting_wipers.exterior_lamp_mask & EXT_LAMP_HEADLIGHT_FAULT,
+        eng.body_lighting_wipers().exterior_lamp_mask & EXT_LAMP_HEADLIGHT_FAULT,
         0
     );
     // Stale 0x0167=5 while Acc(2) must be ignored!
@@ -606,13 +605,10 @@ fn assert_warning_sim_inject_bypass_and_reclaim(eng: &mut MzdCoreEngine) {
     let _ = eng.on_bus_events(&[HwBusEvent::IgnitionCtrlRaw(0)], 69_030);
     let _ = eng.tick(75_000);
     assert!(eng.vehicle_warnings().has_warning(WARN_BATTERY_CHARGING));
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 1);
-    assert_ne!(
-        eng.body_safety.safety_adas.adas_fault_flags & ADAS_FAULT_ACC_FAIL,
-        0
-    );
-    assert_eq!(eng.body_safety.body_lighting_wipers.washer_fluid_level, 1);
-    assert_eq!(eng.body_safety.body_lighting_wipers.oil_pressure_warn, 1);
+    assert_eq!(eng.safety_adas().tpms_display, 1);
+    assert_ne!(eng.safety_adas().adas_fault_flags & ADAS_FAULT_ACC_FAIL, 0);
+    assert_eq!(eng.body_lighting_wipers().washer_fluid_level, 1);
+    assert_eq!(eng.body_lighting_wipers().oil_pressure_warn, 1);
     // Live HwBusEvent for WARN_SRC_0157 reclaims hardware gating cleanly.
     let _ = eng.on_bus_events(
         &[HwBusEvent::VehicleWarningsUpdate(VehicleWarningsEvent {
@@ -667,22 +663,22 @@ fn assert_gpio106_acc_sag_recovery_paths(eng: &mut MzdCoreEngine) {
     // Pre-1 s Set debounce: all 3 0x0120 TPMS fields + MIL must be suppressed!
     let _ = eng.tick(1_999);
     assert_eq!(eng.vehicle_warnings().active_warning_bits(), 0);
-    assert!(!eng.body_safety.safety_adas.is_tpms_warning());
-    assert_eq!(eng.body_safety.safety_adas.tpms_lamp, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_buzzer, 0);
+    assert!(!eng.safety_adas().is_tpms_warning());
+    assert_eq!(eng.safety_adas().tpms_lamp, 0);
+    assert_eq!(eng.safety_adas().tpms_display, 0);
+    assert_eq!(eng.safety_adas().tpms_buzzer, 0);
 
     let _ = eng.tick(2_000);
     assert!(eng.vehicle_warnings().has_warning(WARN_MIL));
-    assert!(eng.body_safety.safety_adas.is_tpms_warning());
-    assert_eq!(eng.body_safety.safety_adas.tpms_lamp, 1);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 2);
-    assert_eq!(eng.body_safety.safety_adas.tpms_buzzer, 1);
+    assert!(eng.safety_adas().is_tpms_warning());
+    assert_eq!(eng.safety_adas().tpms_lamp, 1);
+    assert_eq!(eng.safety_adas().tpms_display, 2);
+    assert_eq!(eng.safety_adas().tpms_buzzer, 1);
 
     // Path A: GPIO106 sag (300 ms) -> recovery with ZERO 0x0118 -> 5 s sustained fallback unlocks!
     let _ = eng.on_gpio106_acc(false, 3_000);
     assert_eq!(eng.vehicle_warnings().active_warning_bits(), 0);
-    assert!(!eng.body_safety.safety_adas.is_tpms_warning());
+    assert!(!eng.safety_adas().is_tpms_warning());
     // Stale 0x0167 while ACC is off must be ignored.
     let _ = eng.on_bus_events(&[HwBusEvent::IgnitionTimer5SecRaw(5)], 3_150);
     assert_eq!(eng.vehicle_warnings().active_warning_bits(), 0);
@@ -691,16 +687,16 @@ fn assert_gpio106_acc_sag_recovery_paths(eng: &mut MzdCoreEngine) {
     // Still settling through 3_300 + 4_999 = 8_299 ms.
     let _ = eng.tick(8_299);
     assert_eq!(eng.vehicle_warnings().active_warning_bits(), 0);
-    assert!(!eng.body_safety.safety_adas.is_tpms_warning());
+    assert!(!eng.safety_adas().is_tpms_warning());
     // Exact 5,000 ms (8_300 ms) unlocks allowable -> 1,000 ms Set debounce fires at 9_300 ms!
     let _ = eng.tick(8_300);
     assert_eq!(eng.vehicle_warnings().active_warning_bits(), 0);
     let _ = eng.tick(9_300);
     assert!(eng.vehicle_warnings().has_warning(WARN_MIL));
-    assert!(eng.body_safety.safety_adas.is_tpms_warning());
-    assert_eq!(eng.body_safety.safety_adas.tpms_lamp, 1);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 2);
-    assert_eq!(eng.body_safety.safety_adas.tpms_buzzer, 1);
+    assert!(eng.safety_adas().is_tpms_warning());
+    assert_eq!(eng.safety_adas().tpms_lamp, 1);
+    assert_eq!(eng.safety_adas().tpms_display, 2);
+    assert_eq!(eng.safety_adas().tpms_buzzer, 1);
 
     // Path B: Second GPIO106 sag -> recovery with ZERO 0x0118 -> `0x0167 [01 05]` accepted immediately!
     let _ = eng.on_gpio106_acc(false, 10_000);
@@ -709,7 +705,7 @@ fn assert_gpio106_acc_sag_recovery_paths(eng: &mut MzdCoreEngine) {
     let _ = eng.on_bus_events(&[HwBusEvent::IgnitionTimer5SecRaw(5)], 10_400);
     let _ = eng.tick(11_400);
     assert!(eng.vehicle_warnings().has_warning(WARN_MIL));
-    assert!(eng.body_safety.safety_adas.is_tpms_warning());
+    assert!(eng.safety_adas().is_tpms_warning());
 }
 
 fn assert_0120_tpms_hev_glitch_and_sim_inject(eng: &mut MzdCoreEngine) {
@@ -723,10 +719,10 @@ fn assert_0120_tpms_hev_glitch_and_sim_inject(eng: &mut MzdCoreEngine) {
         })],
         12_000,
     );
-    assert!(!eng.body_safety.safety_adas.is_tpms_warning());
-    assert_eq!(eng.body_safety.safety_adas.tpms_lamp, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_display, 0);
-    assert_eq!(eng.body_safety.safety_adas.tpms_buzzer, 0);
+    assert!(!eng.safety_adas().is_tpms_warning());
+    assert_eq!(eng.safety_adas().tpms_lamp, 0);
+    assert_eq!(eng.safety_adas().tpms_display, 0);
+    assert_eq!(eng.safety_adas().tpms_buzzer, 0);
 
     // Switch back to Gasoline (`fuel_type = 1`) and verify transient 500 ms glitch is absorbed.
     let _ = eng.on_bus_events(
@@ -757,7 +753,7 @@ fn assert_0120_tpms_hev_glitch_and_sim_inject(eng: &mut MzdCoreEngine) {
         13_500,
     );
     let _ = eng.tick(15_000);
-    assert!(!eng.body_safety.safety_adas.is_tpms_warning());
+    assert!(!eng.safety_adas().is_tpms_warning());
 
     // SimInject::SafetyAndAdas sets all 3 0x0120 TPMS fields instantaneously even with ACC off!
     let _ = eng.on_gpio106_acc(false, 16_000);
@@ -807,11 +803,11 @@ fn assert_stealth_prewake_ig_expiry_and_race() {
     );
     let _ = pw.tick(20_000);
     assert_eq!(pw.vehicle_warnings().active_warning_bits(), 0);
-    assert!(!pw.body_safety.safety_adas.is_tpms_warning());
+    assert!(!pw.safety_adas().is_tpms_warning());
     let _ = pw.on_gpio106_acc(true, 21_000);
     let _ = pw.tick(30_000);
     assert_eq!(pw.vehicle_warnings().active_warning_bits(), 0);
-    assert!(!pw.body_safety.safety_adas.is_tpms_warning());
+    assert!(!pw.safety_adas().is_tpms_warning());
 
     //    (b) Genuine pre-wake race where `0x0118=5` arrives `< ACC_OFF_DEBOUNCE_MS` (100 ms)
     //        before `GPIO106` rises stays suppressed while ACC is off, then unlocks cleanly!
@@ -824,7 +820,7 @@ fn assert_stealth_prewake_ig_expiry_and_race() {
     assert_eq!(pw.vehicle_warnings().active_warning_bits(), 0);
     let _ = pw.tick(39_100); // +1 s Set debounce emits both MIL & 0x0120 TPMS!
     assert!(pw.vehicle_warnings().has_warning(WARN_MIL));
-    assert!(pw.body_safety.safety_adas.is_tpms_warning());
+    assert!(pw.safety_adas().is_tpms_warning());
 }
 
 fn assert_sustained_acc_off_hold_and_shutdown_expire_ig() {
@@ -906,17 +902,8 @@ fn assert_0101_fluid_raw_2_fail_closed() {
         1_000,
     );
     let _ = fluid_eng.tick(3_000);
-    assert_eq!(
-        fluid_eng
-            .body_safety
-            .body_lighting_wipers
-            .washer_fluid_level,
-        0
-    );
-    assert_eq!(
-        fluid_eng.body_safety.body_lighting_wipers.brake_fluid_level,
-        0
-    );
+    assert_eq!(fluid_eng.body_lighting_wipers().washer_fluid_level, 0);
+    assert_eq!(fluid_eng.body_lighting_wipers().brake_fluid_level, 0);
     let _ = fluid_eng.on_bus_events(
         &[HwBusEvent::BodyLightingWipersUpdate(
             BodyLightingWipersEvent {
@@ -929,17 +916,8 @@ fn assert_0101_fluid_raw_2_fail_closed() {
         3_100,
     );
     let _ = fluid_eng.tick(4_100);
-    assert_eq!(
-        fluid_eng
-            .body_safety
-            .body_lighting_wipers
-            .washer_fluid_level,
-        1
-    );
-    assert_eq!(
-        fluid_eng.body_safety.body_lighting_wipers.brake_fluid_level,
-        1
-    );
+    assert_eq!(fluid_eng.body_lighting_wipers().washer_fluid_level, 1);
+    assert_eq!(fluid_eng.body_lighting_wipers().brake_fluid_level, 1);
     let _ = fluid_eng.on_bus_events(
         &[HwBusEvent::BodyLightingWipersUpdate(
             BodyLightingWipersEvent {
@@ -952,29 +930,11 @@ fn assert_0101_fluid_raw_2_fail_closed() {
         4_200,
     );
     let _ = fluid_eng.tick(5_100); // 900 ms < 1,000 ms Reset debounce: still latched
-    assert_eq!(
-        fluid_eng
-            .body_safety
-            .body_lighting_wipers
-            .washer_fluid_level,
-        1
-    );
-    assert_eq!(
-        fluid_eng.body_safety.body_lighting_wipers.brake_fluid_level,
-        1
-    );
+    assert_eq!(fluid_eng.body_lighting_wipers().washer_fluid_level, 1);
+    assert_eq!(fluid_eng.body_lighting_wipers().brake_fluid_level, 1);
     let _ = fluid_eng.tick(5_200); // 1,000 ms Reset debounce expires -> both clear!
-    assert_eq!(
-        fluid_eng
-            .body_safety
-            .body_lighting_wipers
-            .washer_fluid_level,
-        0
-    );
-    assert_eq!(
-        fluid_eng.body_safety.body_lighting_wipers.brake_fluid_level,
-        0
-    );
+    assert_eq!(fluid_eng.body_lighting_wipers().washer_fluid_level, 0);
+    assert_eq!(fluid_eng.body_lighting_wipers().brake_fluid_level, 0);
 }
 
 #[test]
@@ -1042,4 +1002,68 @@ fn pending_crank_safe_shutdown_preserves_run_ignition_and_camera_warmup_until_ca
         }
     )));
     assert!(fire.bus_tx.contains(&HwBusCommand::CameraPower(false)));
+}
+
+#[test]
+fn display_power_mode_normalizes_crank_ride_through_stealth_and_quiesce_in_shm_and_evt_power() {
+    // 1. Running -> Awake; < 3 s starter-crank AccOffDebounce -> STILL Awake (zero UI blink);
+    //    >= 3 s real ACC-OFF -> Quiescing!
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let snap_run = eng.snapshot(100);
+    assert_ne!(snap_run.flags & MzdFlags::HAS_DISPLAY_POWER_MODE, 0);
+    assert_eq!(snap_run.display_power_mode(), DisplayPowerMode::Awake);
+
+    let crank_drop = eng.on_gpio106_acc(false, 1_000);
+    assert_eq!(
+        eng.power.power_phase(),
+        crate::power::PowerPhase::AccOffDebounce
+    );
+    let snap_crank = eng.snapshot(1_500);
+    assert_eq!(snap_crank.display_power_mode(), DisplayPowerMode::Awake);
+    assert!(crank_drop.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Power {
+            acc_on: false,
+            display_power_mode: DisplayPowerMode::Awake,
+            ..
+        }
+    )));
+
+    let quiesce_tick = eng.tick(1_000 + crate::power::ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(
+        eng.snapshot(4_500).display_power_mode(),
+        DisplayPowerMode::Quiescing
+    );
+    assert!(quiesce_tick.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Power {
+            display_power_mode: DisplayPowerMode::Quiescing,
+            ..
+        }
+    )));
+
+    // 2. Door-open Pre-Wake stealth boot -> StealthDark in BOTH snapshot() and initial EvtPower.
+    let prewake = MzdCoreEngine::new(
+        EngineConfig {
+            power: crate::power::PowerConfig {
+                prewake_enabled: true,
+                prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                init_acc_on: false,
+            },
+            ..Default::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    assert_eq!(
+        prewake.snapshot(0).display_power_mode(),
+        DisplayPowerMode::StealthDark
+    );
+    assert!(prewake.initial_events(0).iter().any(|e| matches!(
+        e,
+        HalEvent::Power {
+            stealth_dark: true,
+            display_power_mode: DisplayPowerMode::StealthDark,
+            ..
+        }
+    )));
 }

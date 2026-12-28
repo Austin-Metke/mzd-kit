@@ -1054,7 +1054,7 @@ fn enter_boot_menu_enforces_availability_interlocks_and_drm_handover() {
 
     // Exit Reverse -> parked with connected Guest: syncs storage + emits YieldDrmMaster(Recovery).
     let _ = eng.on_gpio43_edge(false, 450);
-    eng.guest.connected_count = 1;
+    eng.guest.set_connected_count(1);
     let (ack_ready, _) =
         eng.handle_command_from_peer(HalCommand::GuestReady { caps: 0 }, Some(4242), 1, 460);
     assert_eq!(ack_ready.status, AckStatus::Ok);
@@ -1108,7 +1108,7 @@ fn door_open_prewake_gpio106_wake_reverse_override_swc_and_cam_gating() {
     // Guest finishes warming in the dark and sends CmdGuestReady:
     // modeset becomes ready, lvds_wake_requested bumps so mzd-lvds sends SleepDark (mode 6),
     // while PWM stays 0 and 6 V camera power stays OFF.
-    eng.guest.connected_count = 1;
+    eng.guest.set_connected_count(1);
     let (ack, ready_out) =
         eng.handle_command_from_peer(HalCommand::GuestReady { caps: 1 }, Some(9001), 1, 1_500);
     assert_eq!(ack.status, AckStatus::Ok);
@@ -1480,9 +1480,9 @@ fn secondary_mzdctl_backlight_scale_survives_cli_disconnect_and_resets_on_primar
 
     // Shorter deadline (e.g. 3 ms remaining on a BT pairing confirm timer) must NOT be delayed
     // to 10 ms by the active backlight scale ramp (`P2-1`).
-    eng.bt.pairing_pending_deadline_ms = Some(204);
+    eng.bt.set_confirm_deadline_for_test(Some(204));
     assert_eq!(eng.next_poll_timeout_ms(201), 3);
-    eng.bt.pairing_pending_deadline_ms = None;
+    eng.bt.set_confirm_deadline_for_test(None);
     assert_eq!(eng.next_poll_timeout_ms(201), 10);
 
     // Ramp completes smoothly to 1400 PWM despite `mzdctl` having already exited!

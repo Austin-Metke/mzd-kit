@@ -3,7 +3,8 @@
 
 use super::battery::BatteryMonitor;
 use super::{
-    PowerAction, PowerConfig, PowerLifecycle, PowerPhase, SafeShutdownLatch, CRITICAL_BATTERY_MV,
+    DisplayPowerMode, PowerAction, PowerConfig, PowerLifecycle, PowerPhase, SafeShutdownLatch,
+    CRITICAL_BATTERY_MV,
 };
 use mzd_protocol::{HalEvent, IgnitionState, ShutdownReason};
 
@@ -69,6 +70,11 @@ impl PowerSupervisor {
     #[inline]
     pub const fn power_phase(&self) -> PowerPhase {
         self.lifecycle.to_power_phase()
+    }
+
+    #[inline]
+    pub const fn display_power_mode(&self) -> DisplayPowerMode {
+        self.lifecycle.display_power_mode()
     }
 
     #[inline]
@@ -156,11 +162,6 @@ impl PowerSupervisor {
             | PowerLifecycle::Quiescing { .. }
             | PowerLifecycle::PoweringDown { .. } => None,
         }
-    }
-
-    #[inline]
-    pub const fn hw_power_hold(&self) -> bool {
-        self.hw_power_hold
     }
 
     pub fn on_battery_mv(&mut self, mv: u16, now_ms: u64) -> Option<u16> {
@@ -355,6 +356,7 @@ impl PowerSupervisor {
             power_hold_active: self.hw_power_hold,
             battery_fresh: self.battery.is_fresh(now_ms),
             power_phase: self.lifecycle.to_power_phase(),
+            display_power_mode: self.lifecycle.display_power_mode(),
         }
     }
 }

@@ -800,19 +800,19 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
     let (ack_ph, ph_step) = b.send_cmd(HalCommand::PowerHold { hold: false }, 1_100);
     assert_eq!(ack_ph.status, AckStatus::InhibitedByReverse);
     assert!(ph_step.bus_tx.is_empty());
-    assert!(b.server.engine.power.hw_power_hold());
+    assert!(b.server.engine.power.is_power_hold_active());
 
     let (ack_pd, pd_step) = b.send_cmd(HalCommand::PowerdownReady, 1_110);
     assert_eq!(ack_pd.status, AckStatus::InhibitedByReverse);
     assert!(pd_step.bus_tx.is_empty());
-    assert!(b.server.engine.power.hw_power_hold());
+    assert!(b.server.engine.power.is_power_hold_active());
 
     // 3. ACC-OFF + SafeShutdown during Reverse are INHIBITED while Reverse is active!
     b.send_bus(&[HwBusEvent::AccChanged(false)], 1_200);
     b.send_bus(&[HwBusEvent::SafeShutdown], 1_250);
     let _ = b.drain_hal_events();
     b.tick(20_000);
-    assert!(b.server.engine.power.hw_power_hold());
+    assert!(b.server.engine.power.is_power_hold_active());
     assert!(!b.server.engine.power.is_quiescing());
     assert!(b.server.engine.power.has_deferred_shutdown());
     assert!(
@@ -845,7 +845,7 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
     b.gpio43(true, 24_000);
     b.tick(29_000);
     assert!(!b.server.engine.power.is_quiescing());
-    assert!(b.server.engine.power.hw_power_hold());
+    assert!(b.server.engine.power.is_power_hold_active());
     let _ = b.drain_hal_events();
     // Exit Reverse at t=30_000 (ACC still OFF, > 3 s since t=22_000) -> immediately shuts down on tick!
     b.gpio43(false, 30_000);
@@ -858,7 +858,7 @@ fn reverse_inhibits_powerdown_power_hold_release_safe_shutdown_and_backlight_bla
     assert!(!b.server.engine.power.is_quiescing());
     assert!(b.server.engine.power.has_deferred_shutdown());
     b.tick(35_000);
-    assert!(b.server.engine.power.hw_power_hold());
+    assert!(b.server.engine.power.is_power_hold_active());
     let _ = b.drain_hal_events();
 
     // SafeShutdown during Reverse upgrades/keeps deferred LowVoltage shutdown and fires on exit!

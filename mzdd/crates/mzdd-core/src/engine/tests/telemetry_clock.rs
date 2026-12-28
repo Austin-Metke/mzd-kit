@@ -483,7 +483,7 @@ fn scbs_010c_chatter_suppressed_while_stock_vwm_corroborated_cam_overtemp_emits(
     // Before 1,000 ms Set debounce: still suppressed!
     let _ = eng.tick(11_999);
     assert_eq!(
-        eng.body_safety.safety_adas.adas_fault_flags & ADAS_FAULT_CAM_OVERTEMP,
+        eng.safety_adas().adas_fault_flags & ADAS_FAULT_CAM_OVERTEMP,
         0
     );
     let out_ldw = eng.tick(12_000);
@@ -510,7 +510,7 @@ fn scbs_010c_chatter_suppressed_while_stock_vwm_corroborated_cam_overtemp_emits(
     );
     let _ = eng.tick(13_099);
     assert_ne!(
-        eng.body_safety.safety_adas.adas_fault_flags & ADAS_FAULT_CAM_OVERTEMP,
+        eng.safety_adas().adas_fault_flags & ADAS_FAULT_CAM_OVERTEMP,
         0
     );
     let out_clr = eng.tick(13_100);

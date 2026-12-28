@@ -484,7 +484,7 @@ const EV_VIP_POWERTRAIN_RX: VerificationEvidence = VerificationEvidence {
 
 const EV_CAM_TEST_PATTERN: VerificationEvidence = VerificationEvidence {
     file: "mzdd/crates/mzdd-core/src/engine/commands.rs",
-    symbol: "HalCommand::CameraTestPattern",
+    symbol: "fn handle_camera_test_pattern",
 };
 
 /// Return the canonical [`CapabilityEntry`] for any [`CapabilityId`] (exhaustive match).
@@ -1324,6 +1324,7 @@ const _: fn(&MzdStateShm) = |s| {
         camera_sig_state: _,
         boot_phase: _,
         power_phase: _,
+        display_power_mode: _,
         _reserved: _,
     } = s;
 };
@@ -1351,6 +1352,7 @@ pub enum StateShmField {
     CameraSigState,
     BootPhase,
     PowerPhase,
+    DisplayPowerMode,
     Reserved,
 }
 
@@ -1386,6 +1388,7 @@ pub const ALL_STATE_SHM_FIELDS: &[StateShmField] = &[
     StateShmField::CameraSigState,
     StateShmField::BootPhase,
     StateShmField::PowerPhase,
+    StateShmField::DisplayPowerMode,
     StateShmField::Reserved,
 ];
 
@@ -1565,12 +1568,22 @@ pub const fn state_shm_field_meta(field: StateShmField) -> StateShmFieldMeta {
                 "`0`=running, `1`=prewake, `2`=acc_off_debounce, `3`=power_hold, `4`=quiescing, `5`=powering_down",
             capability: Some(CapabilityId::PowerAccIgnitionAndQuiesce),
         },
+        StateShmField::DisplayPowerMode => StateShmFieldMeta {
+            field,
+            name: "display_power_mode",
+            offset: offset_of!(MzdStateShm, display_power_mode),
+            size: size_of::<u8>(),
+            wire_type: "u8",
+            meaning:
+                "`0`=awake (incl. crank ride-through), `1`=stealth_dark, `2`=quiescing (authoritative iff `HAS_DISPLAY_POWER_MODE`)",
+            capability: Some(CapabilityId::PowerAccIgnitionAndQuiesce),
+        },
         StateShmField::Reserved => StateShmFieldMeta {
             field,
             name: "_reserved",
             offset: offset_of!(MzdStateShm, _reserved),
-            size: size_of::<[u8; 24]>(),
-            wire_type: "[u8; 24]",
+            size: size_of::<[u8; 23]>(),
+            wire_type: "[u8; 23]",
             meaning: "Zero-filled for additive v1 fields",
             capability: None,
         },
@@ -1603,6 +1616,7 @@ pub enum StateShmFlag {
     PowerHoldActive,
     BatteryFresh,
     LiveUsb,
+    HasDisplayPowerMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1637,6 +1651,7 @@ pub const ALL_STATE_SHM_FLAGS: &[StateShmFlag] = &[
     StateShmFlag::PowerHoldActive,
     StateShmFlag::BatteryFresh,
     StateShmFlag::LiveUsb,
+    StateShmFlag::HasDisplayPowerMode,
 ];
 
 #[allow(clippy::too_many_lines)]
@@ -1796,6 +1811,13 @@ pub const fn state_shm_flag_meta(flag: StateShmFlag) -> StateShmFlagMeta {
             note: Some("Live-USB Try mode"),
             capability: CapabilityId::LifecycleStockRevertAndUpdate,
         },
+        StateShmFlag::HasDisplayPowerMode => StateShmFlagMeta {
+            flag,
+            bit: 22,
+            name: "HAS_DISPLAY_POWER_MODE",
+            note: Some("byte 40 display_power_mode valid"),
+            capability: CapabilityId::PowerAccIgnitionAndQuiesce,
+        },
     }
 }
 
@@ -1841,6 +1863,10 @@ const _: () = {
         (1u32 << state_shm_flag_meta(StateShmFlag::BatteryFresh).bit) == MzdFlags::BATTERY_FRESH
     );
     assert!((1u32 << state_shm_flag_meta(StateShmFlag::LiveUsb).bit) == MzdFlags::LIVE_USB);
+    assert!(
+        (1u32 << state_shm_flag_meta(StateShmFlag::HasDisplayPowerMode).bit)
+            == MzdFlags::HAS_DISPLAY_POWER_MODE
+    );
 };
 
 // ── 2. Exhaustive `input.sock` Mapping ───────────────────────────────────────
@@ -1920,6 +1946,8 @@ pub const fn hal_event_opcode(ev: &HalEvent) -> HalOpcode {
         HalEvent::HudStatus(_) => HalOpcode::EvtHudStatus,
         HalEvent::Maintenance(_) => HalOpcode::EvtMaintenance,
         HalEvent::VehicleWarnings(_) => HalOpcode::EvtVehicleWarnings,
+        HalEvent::BtDeviceBonded { .. } => HalOpcode::EvtBtDeviceBonded,
+        HalEvent::BtPairingEnded { .. } => HalOpcode::EvtBtPairingEnded,
         HalEvent::VehicleClock(_) => HalOpcode::EvtVehicleClock,
     }
 }
@@ -2023,6 +2051,8 @@ pub const ALL_HAL_OPCODES: &[HalOpcode] = &[
     HalOpcode::EvtHudStatus,
     HalOpcode::EvtMaintenance,
     HalOpcode::EvtVehicleWarnings,
+    HalOpcode::EvtBtDeviceBonded,
+    HalOpcode::EvtBtPairingEnded,
     HalOpcode::EvtVehicleClock,
     HalOpcode::Ack,
     // Commands (Guest -> `mzdd`)
@@ -2080,7 +2110,7 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "EvtHello",
             is_command: false,
             payload_spec: "`40 B`",
-            wire_details: "`display[2]`, `caps_flags` (+`bit 5` `HUD`), `hud_support`, `max_volume`, `storage_backing`, `region` (`0`=unk,`1`=NA,`2`=EU,`3`=JP), `verified_eq_mask:u32`, `quota_bytes:u64`, `boot1_bytes:u64`, `verified_bcm_mask:u32` + TLVs: `BOARD_ID`, `GUEST_STORAGE_PATH`, `AUDIO_EQ_DESC`*, `VEH_SETTING_DESC`* (`8 B` hdr w/ typed `key_id:u16`)",
+            wire_details: "`display[2]`, `caps_flags` (+`bit 5` `HUD`), `hud_support`, `max_volume`, `storage_backing`, `region` (`0`=unk,`1`=NA,`2`=EU,`3`=JP), `verified_eq_mask:u32`, `quota_bytes:u64`, `boot1_bytes:u64`, `verified_bcm_mask:u32` + TLVs: `BOARD_ID`, `GUEST_STORAGE_PATH`, `AUDIO_EQ_DESC`*, `VEH_SETTING_DESC`* (`8 B` hdr w/ typed `key_id:u16`, `flags` `HAS_BOUNDS`, signed `min_val`/`max_val`)",
             site_brief: "caps (+HUD), region, verified EQ/BCM masks, quota & TLVs",
             capability: CapabilityId::ProtocolHandshakeAndAcks,
         },
@@ -2125,8 +2155,8 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "EvtPower",
             is_command: false,
             payload_spec: "`8 B`",
-            wire_details: "`ignition`, `flags` (`acc_on/prewake/stealth_dark/quiescing/power_hold_active/battery_fresh`), `battery_mv:u16` (`0`=unknown, `<= 20000`), `power_phase:u8` (`0..=5`)",
-            site_brief: "ACC, ignition, battery_mv, power_phase & freshness flags",
+            wire_details: "`ignition`, `flags` (`acc_on/prewake/stealth_dark/quiescing/power_hold_active/battery_fresh/has_display_mode`), `battery_mv:u16` (`0`=unknown, `<= 20000`), `power_phase:u8` (`0..=5`), `display_power_mode:u8` (`0`=awake, `1`=stealth_dark, `2`=quiescing)",
+            site_brief: "ACC, ignition, battery_mv, power_phase & display_power_mode",
             capability: CapabilityId::PowerAccIgnitionAndQuiesce,
         },
         HalOpcode::EvtDoorUnlockWake => HalOpcodeMeta {
@@ -2371,6 +2401,24 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_details: "Opt-in (`GUEST_CAP_EXTENDED_TELEMETRY`): `warning_bits_lo:u64` (29 pairwise-disjoint `MZD_WARN_*` telltales across `0x0157`/`0x0106`/`0x0143`/`0x0102`/`0x0158`), `valid_mask:u32` (`MZD_WARN_SRC_*`), `tpms_state_raw` (`0x0143 p[8]`), `coolant_warn_raw` (`0x0143 p[4]`: `1`/`2`=overheat, `3`=cold blue), `epb_disp_raw` (`0x0102 p[2]`)",
             site_brief: "opt-in read-only vehicle warning telltales across 5 VIP sources",
             capability: CapabilityId::TelemetryVehicleWarnings,
+        },
+        HalOpcode::EvtBtDeviceBonded => HalOpcodeMeta {
+            opcode: op,
+            wire_name: "EvtBtDeviceBonded",
+            is_command: false,
+            payload_spec: "`4 B` + TLVs",
+            wire_details: "Opt-in (`GUEST_CAP_BT_PAIRING_EVENTS`): `flags:u8` (`bit0`=connected, `bit1`=repaired) + `BT_ADDRESS`, opt `BT_NAME`; authoritative edge event for newly bonded or same-phone re-paired device",
+            site_brief: "opt-in authoritative Bluetooth bond / re-pair edge event",
+            capability: CapabilityId::BluetoothPairingAndDevices,
+        },
+        HalOpcode::EvtBtPairingEnded => HalOpcodeMeta {
+            opcode: op,
+            wire_name: "EvtBtPairingEnded",
+            is_command: false,
+            payload_spec: "`4 B`",
+            wire_details: "Opt-in (`GUEST_CAP_BT_PAIRING_EVENTS`): `reason:u8` (`0`=bonded, `1`=cancelled, `2`=timed_out, `3`=fault); authoritative edge event when a Layer-1 pairing window closes",
+            site_brief: "opt-in authoritative Bluetooth pairing-window end reason",
+            capability: CapabilityId::BluetoothPairingAndDevices,
         },
         HalOpcode::EvtVehicleClock => HalOpcodeMeta {
             opcode: op,
@@ -2676,7 +2724,7 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "CmdGuestReady",
             is_command: true,
             payload_spec: "`4 B`: `[caps:u32]`",
-            wire_details: "`MZD_GUEST_CAP_REVERSE_RENDER` (`1 << 0` zero-interference Reverse opt-out) | `MZD_GUEST_CAP_BOOT_UI` (`1 << 1` zero-interference USB prompt opt-out) | `MZD_GUEST_CAP_EXTENDED_TELEMETRY` (`1 << 2` opt-in for `0x0018`..=`0x001E`/`0x0020`/`0x0021`/`0x0022`/`0x0025`); `mzdd` writes `/run/mzd/healthy`, sets `GUEST_READY`, enters `boot_phase=2`",
+            wire_details: "`MZD_GUEST_CAP_REVERSE_RENDER` (`1 << 0` zero-interference Reverse opt-out) | `MZD_GUEST_CAP_BOOT_UI` (`1 << 1` zero-interference USB prompt opt-out) | `MZD_GUEST_CAP_EXTENDED_TELEMETRY` (`1 << 2` opt-in for `0x0018`..=`0x001E`/`0x0020`/`0x0021`/`0x0022`/`0x0025`) | `MZD_GUEST_CAP_BT_PAIRING_EVENTS` (`1 << 3` opt-in for `0x0023`/`0x0024`); `mzdd` writes `/run/mzd/healthy`, sets `GUEST_READY`, enters `boot_phase=2`",
             site_brief: "declare Guest ready (caps); mzdd writes healthy",
             capability: CapabilityId::PowerWatchdogAndReadiness,
         },

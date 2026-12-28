@@ -115,12 +115,12 @@ pub struct WarningAllowableState {
     ig_raw: Option<u8>,
     ig_on_gate: SettleGate,
     engine_run_gate: SettleGate,
-    pub(crate) fuel_type_primary: Option<u8>,
-    pub(crate) fuel_type_fallback: Option<u8>,
-    pub(crate) regen_type: Option<u8>,
-    pub(crate) drive_type: Option<u8>,
-    pub(crate) pcs_mrcc_type: Option<u8>,
-    pub(crate) washer_lvl_equipped: Option<bool>,
+    fuel_type_primary: Option<u8>,
+    fuel_type_fallback: Option<u8>,
+    regen_type: Option<u8>,
+    drive_type: Option<u8>,
+    pcs_mrcc_type: Option<u8>,
+    washer_lvl_equipped: Option<bool>,
 }
 
 impl WarningAllowableState {
@@ -171,6 +171,72 @@ impl WarningAllowableState {
     #[inline]
     pub const fn is_engine_run_allowed(&self) -> bool {
         self.engine_run_gate.is_allowed()
+    }
+
+    /// Record primary powertrain fuel type (`0x0121 p[1]`), ignoring `0` (unset) and `0xFF` (SNA).
+    /// Returns `true` when the stored value changed.
+    #[inline]
+    pub fn set_fuel_type_primary(&mut self, fuel: u8) -> bool {
+        if fuel == 0 || fuel == 0xff || self.fuel_type_primary == Some(fuel) {
+            return false;
+        }
+        self.fuel_type_primary = Some(fuel);
+        true
+    }
+
+    /// Record fallback as-built fuel capability (`0x0123 C103`), ignoring `0` (unset) and `0xFF` (SNA).
+    /// Returns `true` when the stored value changed.
+    #[inline]
+    pub fn set_fuel_type_fallback(&mut self, fuel: u8) -> bool {
+        if fuel == 0 || fuel == 0xff || self.fuel_type_fallback == Some(fuel) {
+            return false;
+        }
+        self.fuel_type_fallback = Some(fuel);
+        true
+    }
+
+    /// Record regenerative braking config (`0x0123 BF10` `REGEN_Types`), ignoring `0xFF` (SNA).
+    /// Returns `true` when the stored value changed.
+    #[inline]
+    pub fn set_regen_type(&mut self, regen: u8) -> bool {
+        if regen == 0xff || self.regen_type == Some(regen) {
+            return false;
+        }
+        self.regen_type = Some(regen);
+        true
+    }
+
+    /// Record drivetrain config (`0x0123 BF01` `Drive_Type`), ignoring `0xFF` (SNA).
+    /// Returns `true` when the stored value changed.
+    #[inline]
+    pub fn set_drive_type(&mut self, drive: u8) -> bool {
+        if drive == 0xff || self.drive_type == Some(drive) {
+            return false;
+        }
+        self.drive_type = Some(drive);
+        true
+    }
+
+    /// Record forward radar/MRCC trim (`0x0123 BF05` `PCS_MRCC_Types`), ignoring `0xFF` (SNA).
+    /// Returns `true` when the stored value changed.
+    #[inline]
+    pub fn set_pcs_mrcc_type(&mut self, pcs_mrcc: u8) -> bool {
+        if pcs_mrcc == 0xff || self.pcs_mrcc_type == Some(pcs_mrcc) {
+            return false;
+        }
+        self.pcs_mrcc_type = Some(pcs_mrcc);
+        true
+    }
+
+    /// Record washer-fluid level sensor equipment (`0x0123 BF06` `WshrLvl_Cnfg_B_Stat`).
+    /// Returns `true` when the stored value changed.
+    #[inline]
+    pub fn set_washer_lvl_equipped(&mut self, equipped: bool) -> bool {
+        if self.washer_lvl_equipped == Some(equipped) {
+            return false;
+        }
+        self.washer_lvl_equipped = Some(equipped);
+        true
     }
 
     #[inline]

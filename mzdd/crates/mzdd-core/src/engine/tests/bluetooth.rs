@@ -720,3 +720,209 @@ fn assert_try_only_empty_bundle_and_bt_unavailable_fail_closed() {
         assert!(out.bt_commands.is_empty());
     }
 }
+
+#[test]
+fn bt_pairing_edge_events_suppress_cold_boot_and_emit_bond_repair_and_end_reasons() {
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let existing = BluetoothDevice {
+        address: "02:00:00:00:00:01".to_string(),
+        name: "Existing Phone".to_string(),
+        connected: false,
+        connecting: false,
+    };
+
+    // 1. Cold-boot hydration while Bootstrapping + Idle MUST NOT emit BtDeviceBonded!
+    let boot_devs = eng.on_bt_backend_update(BtBackendUpdate::Devices(vec![existing.clone()]), 100);
+    assert!(
+        !boot_devs
+            .hal_events
+            .iter()
+            .any(|e| matches!(e, HalEvent::BtDeviceBonded { .. })),
+        "initial cold-boot hydration must not fabricate EvtBtDeviceBonded"
+    );
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Ready(true), 200);
+
+    // 2. New bond during active pairing session emits BtDeviceBonded(repaired=false), and
+    //    BlueZ auto-closing discoverable emits BtPairingEnded(Bonded) strictly once.
+    let _ = eng.handle_command(HalCommand::BtStartPairing, 1_000);
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: true,
+            pairable: true,
+        },
+        1_050,
+    );
+    let new_phone = BluetoothDevice {
+        address: "02:00:00:00:00:aa".to_string(),
+        name: "New Phone".to_string(),
+        connected: true,
+        connecting: false,
+    };
+    let bond_out = eng.on_bt_backend_update(
+        BtBackendUpdate::Devices(vec![existing.clone(), new_phone.clone()]),
+        2_000,
+    );
+    assert!(bond_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtDeviceBonded {
+            mac,
+            name,
+            connected: true,
+            repaired: false,
+        } if mac == "02:00:00:00:00:AA" && name == "New Phone"
+    )));
+    let close_out = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: false,
+            pairable: false,
+        },
+        2_050,
+    );
+    assert!(close_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtPairingEnded {
+            reason: BtPairingEndReason::Bonded
+        }
+    )));
+
+    // 3. Same-phone re-pair emits BtDeviceBonded(repaired=true) ONCE per MAC per session, and
+    //    subsequent CmdBtCancelPairing closes with BtPairingEnded(Bonded); idle cancel emits none.
+    let _ = eng.handle_command(HalCommand::BtStartPairing, 3_000);
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: true,
+            pairable: true,
+        },
+        3_050,
+    );
+    let repair1 = eng.on_bt_backend_update(
+        BtBackendUpdate::DeviceAuthorized {
+            address: "02:00:00:00:00:01".to_string(),
+            name: "Existing Phone".to_string(),
+        },
+        3_200,
+    );
+    assert!(repair1.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtDeviceBonded {
+            mac,
+            repaired: true,
+            connected: true,
+            ..
+        } if mac == "02:00:00:00:00:01"
+    )));
+    let repair2 = eng.on_bt_backend_update(
+        BtBackendUpdate::DeviceAuthorized {
+            address: "02:00:00:00:00:01".to_string(),
+            name: "Existing Phone".to_string(),
+        },
+        3_250,
+    );
+    assert!(!repair2
+        .hal_events
+        .iter()
+        .any(|e| matches!(e, HalEvent::BtDeviceBonded { .. })));
+    let (_, cancel_bonded) = eng.handle_command(HalCommand::BtCancelPairing, 3_300);
+    assert!(cancel_bonded.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtPairingEnded {
+            reason: BtPairingEndReason::Bonded
+        }
+    )));
+    let (_, cancel_idle) = eng.handle_command(HalCommand::BtCancelPairing, 3_400);
+    assert!(!cancel_idle
+        .hal_events
+        .iter()
+        .any(|e| matches!(e, HalEvent::BtPairingEnded { .. })));
+}
+
+#[test]
+fn bt_pairing_ended_distinguishes_cancelled_timed_out_fault_and_sim_ssp_bond() {
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Ready(true), 100);
+
+    // Cancelled without bond.
+    let _ = eng.handle_command(HalCommand::BtStartPairing, 1_000);
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: true,
+            pairable: true,
+        },
+        1_050,
+    );
+    let (_, cancel_out) = eng.handle_command(HalCommand::BtCancelPairing, 2_000);
+    assert!(cancel_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtPairingEnded {
+            reason: BtPairingEndReason::Cancelled
+        }
+    )));
+
+    // TimedOut on 120 s deadline without bond.
+    let _ = eng.handle_command(HalCommand::BtStartPairing, 3_000);
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: true,
+            pairable: true,
+        },
+        3_050,
+    );
+    let exp_out = eng.tick(123_050);
+    assert!(exp_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtPairingEnded {
+            reason: BtPairingEndReason::TimedOut
+        }
+    )));
+
+    // Fault on 3 s BlueZ confirm timeout.
+    let _ = eng.handle_command(HalCommand::BtStartPairing, 130_000);
+    let fault_out = eng.tick(130_000 + BT_PAIRING_CONFIRM_TIMEOUT_MS);
+    assert!(fault_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtPairingEnded {
+            reason: BtPairingEndReason::Fault
+        }
+    )));
+
+    // Simulator mode SSP accept emits BtDeviceBonded(repaired=false) and subsequent cancel -> Bonded.
+    let mut sim = MzdCoreEngine::new(
+        EngineConfig {
+            allow_sim_inject: true,
+            ..Default::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = sim.handle_command(HalCommand::BtStartPairing, 1_000);
+    let _ = sim.on_bt_backend_update(
+        BtBackendUpdate::SspRequested {
+            address: "02:00:00:00:00:cc".to_string(),
+            name: "Sim Phone".to_string(),
+            passkey: 123_456,
+        },
+        1_100,
+    );
+    let (_, ssp_out) = sim.handle_command(
+        HalCommand::BtRespondSsp {
+            address: "02:00:00:00:00:cc".to_string(),
+            accepted: true,
+        },
+        1_200,
+    );
+    assert!(ssp_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtDeviceBonded {
+            mac,
+            name,
+            connected: true,
+            repaired: false,
+        } if mac == "02:00:00:00:00:CC" && name == "Sim Phone"
+    )));
+    let (_, sim_end) = sim.handle_command(HalCommand::BtCancelPairing, 1_300);
+    assert!(sim_end.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtPairingEnded {
+            reason: BtPairingEndReason::Bonded
+        }
+    )));
+}

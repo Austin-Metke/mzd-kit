@@ -274,10 +274,7 @@ pub struct InterlockInputs {
     pub stock_backup: StockBackupStatus,
 }
 
-pub const fn evaluate_lifecycle_interlock(
-    inp: InterlockInputs,
-    require_battery: bool,
-) -> InterlockBlock {
+const fn evaluate_base_motion_interlock(inp: InterlockInputs) -> InterlockBlock {
     if inp.reverse_active {
         return InterlockBlock::Reverse;
     }
@@ -289,6 +286,17 @@ pub const fn evaluate_lifecycle_interlock(
     }
     if inp.speed_kph_x10 > 0 {
         return InterlockBlock::NotParked;
+    }
+    InterlockBlock::None
+}
+
+pub const fn evaluate_lifecycle_interlock(
+    inp: InterlockInputs,
+    require_battery: bool,
+) -> InterlockBlock {
+    let base = evaluate_base_motion_interlock(inp);
+    if !matches!(base, InterlockBlock::None) {
+        return base;
     }
     if require_battery && matches!(inp.battery_gate, BatteryFlashGate::Insufficient) {
         return InterlockBlock::LowBattery;
@@ -304,17 +312,5 @@ pub const fn evaluate_lifecycle_interlock(
 /// Requires stationary (`0 km/h`), `ACC ON`, live VIP link, and non-Reverse, without requiring
 /// `>= 11.0 V` flash voltage or an internal `/lib/stock/ffx00-stock.bin` backup.
 pub const fn evaluate_usb_try_interlock(inp: InterlockInputs) -> InterlockBlock {
-    if inp.reverse_active {
-        return InterlockBlock::Reverse;
-    }
-    if !inp.acc_on || inp.safe_shutdown.is_seen() {
-        return InterlockBlock::AccOff;
-    }
-    if !inp.vip_alive {
-        return InterlockBlock::StaleVip;
-    }
-    if inp.speed_kph_x10 > 0 {
-        return InterlockBlock::NotParked;
-    }
-    InterlockBlock::None
+    evaluate_base_motion_interlock(inp)
 }

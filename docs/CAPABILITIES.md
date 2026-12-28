@@ -20,7 +20,7 @@ Every `Verified on car` and `Verified on bench` row is backed by a real trace re
 | Simulator only | `17` | Implemented in `mzd-vm` / `mzdd-sim`; not yet confirmed on car or bench hardware |
 | **Known in stock, not yet decoded** | `1` | Known in Stock Mazda Connect firmware, not yet decoded or wired in `mzd-kit` |
 | Not possible on Gen-1 | `2` | Physically limited or permanently blocked by Gen-1 zero-brick safety invariants |
-| **Total cataloged capabilities** | **`48`** | Covers 100% of `PROTOCOL_V1` (77 HAL opcodes, 20 `state.shm` fields, 22 status flags) plus documented Gen-1 gaps |
+| **Total cataloged capabilities** | **`48`** | Covers 100% of `PROTOCOL_V1` (79 HAL opcodes, 21 `state.shm` fields, 23 status flags) plus documented Gen-1 gaps |
 <!-- generated:capabilities-summary:end -->
 
 > **Hardware stewardship, eMMC wear, `1970-01-01` cold-boot TLS traps, thermal/1 GiB RAM budgets, and zero-interference safety opt-outs (including disabling `mzdd` to drive hardware via `libmzd`)** are documented in [`docs/HARDWARE_GUIDANCE.md`](HARDWARE_GUIDANCE.md).
@@ -178,7 +178,7 @@ A short index of sharp edges handled by `mzdd` (or owned by your Guest OS) — s
 | FM & AM radio tuning | Verified on bench | [`mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs`](../mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs) (`fn vip_frame_codec_command_encoder_and_switch_map`) | [`scenario_tuner_na_bounds_and_seek`](../sdk/crates/mzd-conformance/tests/contract_conformance.rs) |
 | Reverse gear detection | **Verified on car** | [`mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs`](../mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs) (`fn replay_sanitized_mazda3_gen1_golden_silicon_trace`) | [`scenario_reverse_drm_opt_out_zero_interference_across_crash_and_re_enable`](../sdk/crates/mzd-conformance/tests/contract_conformance.rs) |
 | Live backup camera feed | **Verified on car** | [`bsp/daemons/mzd-cam/test_cam_dmabuf_ipc.c`](../bsp/daemons/mzd-cam/test_cam_dmabuf_ipc.c) (`test_six_buffer_vdic_60p_vsync_headroom`) | — |
-| Camera test pattern | Verified on bench | [`mzdd/crates/mzdd-core/src/engine/commands.rs`](../mzdd/crates/mzdd-core/src/engine/commands.rs) (`HalCommand::CameraTestPattern`) | — |
+| Camera test pattern | Verified on bench | [`mzdd/crates/mzdd-core/src/engine/commands.rs`](../mzdd/crates/mzdd-core/src/engine/commands.rs) (`fn handle_camera_test_pattern`) | — |
 | Vehicle speed | **Verified on car** | [`mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs`](../mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs) (`fn vip_0x0100_wheel_speed_decodes_real_car_standstill_moving_and_rejects_sna`) | — |
 | Headlights & dash dimmer | **Verified on car** | [`mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs`](../mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs) (`fn vip_0x0118_hec_illumination_never_emits_reverse_and_decodes_parking_brake_and_dimmer`) | — |
 | Gear & parking brake | **Verified on car** | [`mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs`](../mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs) (`fn vip_0x011a_trans_gear_decodes_at_lever_and_combined_pid_mask`) | — |

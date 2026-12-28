@@ -8,10 +8,7 @@ use super::persistence::sync_guest_directory;
 use super::wakeup::{epoll_add_fd, epoll_del_fd};
 use super::{merge_step, sync_healthy_sentinel, MzdRuntimeServer};
 use crate::engine::EngineStepOutput;
-use mzd_protocol::{
-    AckStatus, HalAck, HalCommand, HalConn, HalEvent, HalFrame, ProtocolError,
-    GUEST_CAP_EXTENDED_TELEMETRY,
-};
+use mzd_protocol::{AckStatus, HalAck, HalCommand, HalConn, HalEvent, HalFrame, ProtocolError};
 
 /// Maximum concurrent `/run/mzd/hal.sock` clients (bounded to protect the 1 GiB CMU).
 pub const MAX_HAL_CLIENTS: usize = 4;
@@ -23,10 +20,10 @@ pub struct ClientSlot {
     pub peer_pid: Option<libc::pid_t>,
     pub sent_guest_lifecycle: bool,
     pub sent_utility_cmd: bool,
-    /// Per-client opt-in for additive extended telemetry (`0x0018..=0x001E`, `0x0021`, `0x0025`),
-    /// enabled strictly when this peer sends `CmdGuestReady { caps }` with
-    /// `GUEST_CAP_EXTENDED_TELEMETRY` set.
-    pub extended_telemetry_opt_in: bool,
+    /// Per-client capability opt-in bitmask declared via `CmdGuestReady { caps }`.
+    /// Controls delivery of opt-in opcodes (`GUEST_CAP_EXTENDED_TELEMETRY`,
+    /// `GUEST_CAP_BT_PAIRING_EVENTS`, etc.) via [`HalEvent::required_guest_cap`].
+    pub guest_caps: u32,
     pub(super) outbound: OutboundQueue,
 }
 
@@ -38,7 +35,7 @@ impl ClientSlot {
             peer_pid,
             sent_guest_lifecycle: false,
             sent_utility_cmd: false,
-            extended_telemetry_opt_in: false,
+            guest_caps: 0,
             outbound: OutboundQueue::new(MAX_PENDING_FRAMES),
         }
     }
@@ -207,14 +204,14 @@ impl MzdRuntimeServer {
         self.evict_clients(dead, now_ms, agg);
     }
 
-    fn broadcast_frame(&mut self, frame: &HalFrame, needs_ext: bool) {
+    fn broadcast_frame(&mut self, frame: &HalFrame, required_cap: u32) {
         let Ok(raw) = frame.encode() else {
             return;
         };
         let now_ms = self.monotonic_ms();
         let mut dead = Vec::new();
         for idx in 0..self.clients.len() {
-            if needs_ext && !self.clients[idx].extended_telemetry_opt_in {
+            if required_cap != 0 && (self.clients[idx].guest_caps & required_cap) != required_cap {
                 continue;
             }
             if !self.send_encoded_to_slot(idx, raw.clone(), now_ms) {
@@ -228,19 +225,20 @@ impl MzdRuntimeServer {
     /// change (e.g. BCM/SSU/HEC/FSC2 vehicle settings or ADD HUD discovered after initial connect).
     pub fn broadcast_hello(&mut self) {
         let frame = HalFrame::Hello(Box::new(self.engine.build_hello()));
-        self.broadcast_frame(&frame, false);
+        self.broadcast_frame(&frame, 0);
     }
 
     /// Broadcast one HAL event, cleanly evicting any dead or overflowed peers (removing them from
     /// `epoll` and immediately notifying `engine.on_peer_disconnected` so DRM failover NEVER
     /// misses a crash!).
     ///
-    /// Extended telemetry events (`0x0018..=0x001E`, `0x0021`, `0x0025`) are strictly filtered
-    /// per client so peers without `GUEST_CAP_EXTENDED_TELEMETRY` never receive unknown opcodes.
+    /// Opt-in opcodes (`GUEST_CAP_EXTENDED_TELEMETRY`, `GUEST_CAP_BT_PAIRING_EVENTS`, etc.) are
+    /// strictly filtered per client via [`HalEvent::required_guest_cap`] so older peers never
+    /// receive unknown opcodes.
     pub fn broadcast_event(&mut self, ev: &HalEvent) {
-        let needs_ext = ev.requires_extended_telemetry();
+        let required_cap = ev.required_guest_cap();
         let frame = HalFrame::Event(ev.clone());
-        self.broadcast_frame(&frame, needs_ext);
+        self.broadcast_frame(&frame, required_cap);
     }
 
     pub(super) fn accept_new_clients(&mut self, now_ms: u64, agg: &mut EngineStepOutput) -> usize {
@@ -317,8 +315,8 @@ impl MzdRuntimeServer {
         let IncomingCommand { id, want_ack, cmd } = incoming;
         let is_lifecycle = is_guest_lifecycle_command(&cmd);
         let is_sync_cmd = matches!(cmd, HalCommand::SyncGuestStorage);
-        let guest_ready_ext = match cmd {
-            HalCommand::GuestReady { caps } => Some((caps & GUEST_CAP_EXTENDED_TELEMETRY) != 0),
+        let guest_ready_caps = match cmd {
+            HalCommand::GuestReady { caps } => Some(caps),
             _ => None,
         };
         let cid = self.clients[idx].id;
@@ -331,9 +329,9 @@ impl MzdRuntimeServer {
         } else if !self.clients[idx].sent_guest_lifecycle {
             self.clients[idx].sent_utility_cmd = true;
         }
-        if let Some(ext) = guest_ready_ext {
+        if let Some(caps) = guest_ready_caps {
             if ack.status == AckStatus::Ok {
-                self.clients[idx].extended_telemetry_opt_in = ext;
+                self.clients[idx].guest_caps = caps;
             }
         }
         if step.drm_failover_changed == Some(false) {

@@ -13,6 +13,11 @@
 
 use crate::dmabuf::CameraSignalState;
 use crate::input::MzdInputEvent;
+use crate::layer1_ext::{
+    decode_bt_device_bonded, decode_bt_pairing_ended, decode_veh_setting_desc,
+    encode_bt_device_bonded, encode_bt_pairing_ended, encode_veh_setting_desc, BtPairingEndReason,
+    DisplayPowerMode, POWER_FLAG_HAS_DISPLAY_MODE,
+};
 use crate::tlv::{push_tlv, push_tlv_str, tlv_as_str, TlvError, TlvIter};
 use crate::MAX_HAL_PAYLOAD_BYTES;
 use std::collections::BTreeMap;
@@ -54,6 +59,11 @@ pub const GUEST_CAP_BOOT_UI: u32 = 1 << 1;
 /// opcodes (`0x0018..=0x001E`, `0x0020`, `0x0021`, `0x0022`, `0x0025`) to clients that have not
 /// declared `GUEST_CAP_EXTENDED_TELEMETRY`, guaranteeing zero unknown opcodes on older Guests.
 pub const GUEST_CAP_EXTENDED_TELEMETRY: u32 = 1 << 2;
+
+/// Guest capability flag (`CmdGuestReady::caps`): Guest opts in to authoritative Bluetooth pairing
+/// edge events (`EvtBtDeviceBonded` `0x0023` and `EvtBtPairingEnded` `0x0024`), shielding earlier
+/// `PROTOCOL_V1` Guests from unknown opcodes while keeping `EvtBluetooth` (`0x000C`) intact.
+pub const GUEST_CAP_BT_PAIRING_EVENTS: u32 = 1 << 3;
 
 /// Bitmask flags for [`MzdHalHdr::flags`].
 pub struct HalFlags;
@@ -193,6 +203,8 @@ pub enum HalOpcode {
     EvtHudStatus = 0x0020,
     EvtMaintenance = 0x0021,
     EvtVehicleWarnings = 0x0022,
+    EvtBtDeviceBonded = 0x0023,
+    EvtBtPairingEnded = 0x0024,
     EvtVehicleClock = 0x0025,
     Ack = 0x00FF,
 
@@ -281,6 +293,8 @@ impl TryFrom<u16> for HalOpcode {
             0x0020 => Ok(Self::EvtHudStatus),
             0x0021 => Ok(Self::EvtMaintenance),
             0x0022 => Ok(Self::EvtVehicleWarnings),
+            0x0023 => Ok(Self::EvtBtDeviceBonded),
+            0x0024 => Ok(Self::EvtBtPairingEnded),
             0x0025 => Ok(Self::EvtVehicleClock),
             0x00FF => Ok(Self::Ack),
             0x0100 => Ok(Self::CmdSetVolume),
@@ -758,175 +772,6 @@ impl VehicleSettingKey {
         !(self.is_hud() || self.is_unit())
     }
 
-    /// Canonical `(min_val, max_val)` descriptor bounds for this key (`(0, 1)` for booleans).
-    pub const fn default_bounds(self) -> (i32, i32) {
-        match self {
-            Self::Custom => (i32::MIN, i32::MAX),
-            Self::WalkAwayLock
-            | Self::ThreeBlinkTurnSignal
-            | Self::RainSensingWipers
-            | Self::BsmEnabled
-            | Self::FuelTripASync
-            | Self::HighBeamControl
-            | Self::HudActive
-            | Self::HudAutoBrightness
-            | Self::DistanceUnitMiles
-            | Self::TempUnitFahrenheit
-            | Self::DrlEnabled
-            | Self::LeavingHomeLight
-            | Self::AfsEnabled => (0, 1),
-            Self::AutoHeadlightSensitivity => (1, 5),
-            Self::HudHeight => (-13, 13),
-            Self::InteriorLightTimeoutSec => (7, 60),
-            Self::AutoRelockTimeSec => (30, 90),
-            Self::DoorLockMode => (0, 5),
-            Self::HudBrightness => (-20, 20),
-            Self::HudTilt => (-3, 3),
-            Self::InteriorLightDoorOpenMin => (10, 60),
-            Self::HeadlightOffTimerSec | Self::ComingHomeLightSec => (0, 120),
-            Self::KeylessUnlockMode | Self::TurnSignalVolume => (0, 1),
-            Self::KeylessBeepVolume => (0, 3),
-            Self::HeadlightOnWarningVol
-            | Self::BsmVolume
-            | Self::LdwsAlertSound
-            | Self::LdwsVolume => (0, 2),
-            Self::HudCalibration => (-2, 2),
-        }
-    }
-
-    /// Discrete allowed integer values for non-contiguous settings, or `None` for booleans and
-    /// contiguous integer ranges (which use [`Self::default_bounds`]).
-    pub const fn discrete_values(self) -> Option<&'static [i32]> {
-        match self {
-            Self::InteriorLightTimeoutSec => Some(&[7, 15, 30, 60]),
-            Self::AutoRelockTimeSec => Some(&[30, 60, 90]),
-            Self::InteriorLightDoorOpenMin => Some(&[10, 30, 60]),
-            Self::HeadlightOffTimerSec | Self::ComingHomeLightSec => Some(&[0, 30, 60, 90, 120]),
-            _ => None,
-        }
-    }
-
-    /// Step `current` by `delta` steps (clamped at endpoints), always returning a value that
-    /// satisfies [`Self::validate_value`] for typed keys (`1..=31`).
-    ///
-    /// - For boolean keys (`is_bool()`): toggles whenever `delta != 0`.
-    /// - For discrete integer keys ([`Self::discrete_values`]): snaps to the nearest valid entry
-    ///   if `current` is off-grid, then shifts the index by `delta` clamped to `0..len`.
-    /// - For contiguous integer keys: steps by `delta` clamped to [`Self::default_bounds`]
-    ///   (honoring `door_lock_max` clamped to `0..=5` for [`Self::DoorLockMode`]).
-    /// - For [`Self::Custom`]: toggles `Bool` on `delta != 0` or saturating-adds `delta` to `Int`.
-    pub fn step_value(
-        self,
-        current: VehicleSettingValue,
-        delta: i32,
-        door_lock_max: Option<i32>,
-    ) -> VehicleSettingValue {
-        if self == Self::Custom {
-            return match current {
-                VehicleSettingValue::Bool(b) => {
-                    VehicleSettingValue::Bool(if delta != 0 { !b } else { b })
-                }
-                VehicleSettingValue::Int(v) => VehicleSettingValue::Int(v.saturating_add(delta)),
-            };
-        }
-        if self.is_bool() {
-            let cur = match current {
-                VehicleSettingValue::Bool(b) => b,
-                VehicleSettingValue::Int(v) => v != 0,
-            };
-            return VehicleSettingValue::Bool(if delta != 0 { !cur } else { cur });
-        }
-        let cur_i = match current {
-            VehicleSettingValue::Int(v) => v,
-            VehicleSettingValue::Bool(b) => i32::from(b),
-        };
-        if let Some(vals) = self.discrete_values() {
-            let mut idx = 0usize;
-            let mut best_dist = cur_i.abs_diff(vals[0]);
-            for (i, &val) in vals.iter().enumerate().skip(1) {
-                let d = cur_i.abs_diff(val);
-                if d < best_dist {
-                    best_dist = d;
-                    idx = i;
-                }
-            }
-            let next_idx = if delta >= 0 {
-                idx.saturating_add(delta as usize).min(vals.len() - 1)
-            } else {
-                idx.saturating_sub(delta.unsigned_abs() as usize)
-            };
-            return VehicleSettingValue::Int(vals[next_idx]);
-        }
-        let (min_v, mut max_v) = self.default_bounds();
-        if self == Self::DoorLockMode {
-            max_v = door_lock_max.unwrap_or(5).clamp(0, 5);
-        }
-        let clamped_cur = cur_i.clamp(min_v, max_v);
-        let next = clamped_cur.saturating_add(delta).clamp(min_v, max_v);
-        VehicleSettingValue::Int(next)
-    }
-
-    /// Validate a [`VehicleSettingValue`] against this key's canonical kind, bounds, and discrete
-    /// allowed set (including dynamic `DoorLockMode` variant ceiling `door_lock_max`).
-    pub fn validate_value(
-        self,
-        value: VehicleSettingValue,
-        door_lock_max: Option<i32>,
-    ) -> Result<(), &'static str> {
-        if self == Self::Custom {
-            return Err("custom setting key requires descriptor validation");
-        }
-        if self.is_bool() {
-            return match value {
-                VehicleSettingValue::Bool(_) => Ok(()),
-                VehicleSettingValue::Int(_) => Err("vehicle setting expects boolean value"),
-            };
-        }
-        let VehicleSettingValue::Int(v) = value else {
-            return Err("vehicle setting expects integer value");
-        };
-        let valid = match self {
-            Self::AutoHeadlightSensitivity => (1..=5).contains(&v),
-            Self::HudHeight => (-13..=13).contains(&v),
-            Self::InteriorLightTimeoutSec => matches!(v, 7 | 15 | 30 | 60),
-            Self::AutoRelockTimeSec => matches!(v, 30 | 60 | 90),
-            Self::DoorLockMode => {
-                let max = door_lock_max.unwrap_or(5).clamp(0, 5);
-                (0..=max).contains(&v)
-            }
-            Self::HudBrightness => (-20..=20).contains(&v),
-            Self::HudTilt => (-3..=3).contains(&v),
-            Self::InteriorLightDoorOpenMin => matches!(v, 10 | 30 | 60),
-            Self::HeadlightOffTimerSec | Self::ComingHomeLightSec => {
-                matches!(v, 0 | 30 | 60 | 90 | 120)
-            }
-            Self::KeylessUnlockMode | Self::TurnSignalVolume => matches!(v, 0 | 1),
-            Self::KeylessBeepVolume => (0..=3).contains(&v),
-            Self::HeadlightOnWarningVol
-            | Self::BsmVolume
-            | Self::LdwsAlertSound
-            | Self::LdwsVolume => (0..=2).contains(&v),
-            Self::HudCalibration => (-2..=2).contains(&v),
-            _ => false,
-        };
-        if valid {
-            Ok(())
-        } else {
-            Err("vehicle setting value out of allowed range")
-        }
-    }
-
-    /// Build a verified [`VehicleSettingDescriptor`] for a typed key (`1..=31`).
-    pub fn verified_descriptor(self, live_tx: bool) -> VehicleSettingDescriptor {
-        VehicleSettingDescriptor {
-            key_id: self,
-            key: self.as_str().to_owned(),
-            support: CapabilitySupport::Verified,
-            value_kind: if self.is_bool() { 0 } else { 1 },
-            live_tx,
-        }
-    }
-
     #[inline]
     pub const fn mask_bit(self) -> u32 {
         let id = self as u16;
@@ -1058,6 +903,22 @@ pub struct VehicleSettingDescriptor {
     /// `0` = boolean (`VehicleSettingValue::Bool`), `1` = signed 32-bit int (`VehicleSettingValue::Int`).
     pub value_kind: u8,
     pub live_tx: bool,
+    /// Optional authoritative trim-specific inclusive minimum (`Some` when advertised by Layer 1).
+    pub min_value: Option<i8>,
+    /// Optional authoritative trim-specific inclusive maximum (`Some` when advertised by Layer 1).
+    pub max_value: Option<i8>,
+}
+
+impl VehicleSettingDescriptor {
+    /// Effective `(min, max)` inclusive bounds, preferring Layer-1 trim-advertised bounds when
+    /// present and falling back to [`VehicleSettingKey::default_bounds`] for legacy daemons.
+    #[inline]
+    pub const fn effective_bounds(&self) -> (i32, i32) {
+        match (self.min_value, self.max_value) {
+            (Some(lo), Some(hi)) => (lo as i32, hi as i32),
+            _ => self.key_id.default_bounds(),
+        }
+    }
 }
 
 #[repr(u8)]
@@ -1169,6 +1030,19 @@ impl HalHello {
         } else {
             false
         }
+    }
+
+    /// Return authoritative `(min, max)` bounds for a verified [`VehicleSettingKey`], if present.
+    #[inline]
+    pub fn setting_bounds(&self, key: VehicleSettingKey) -> Option<(i32, i32)> {
+        self.setting_descriptor(key)
+            .map(VehicleSettingDescriptor::effective_bounds)
+    }
+
+    /// Return authoritative inclusive maximum for a verified [`VehicleSettingKey`], if present.
+    #[inline]
+    pub fn setting_max_value(&self, key: VehicleSettingKey) -> Option<i32> {
+        self.setting_bounds(key).map(|(_, max)| max)
     }
 }
 
@@ -4429,6 +4303,7 @@ pub enum HalEvent {
         power_hold_active: bool,
         battery_fresh: bool,
         power_phase: PowerPhase,
+        display_power_mode: DisplayPowerMode,
     },
     DoorUnlockWake,
     ShutdownRequested {
@@ -4475,6 +4350,15 @@ pub enum HalEvent {
         passkey: u32,
     },
     BtSspCleared,
+    BtDeviceBonded {
+        mac: String,
+        name: String,
+        connected: bool,
+        repaired: bool,
+    },
+    BtPairingEnded {
+        reason: BtPairingEndReason,
+    },
     VehicleSetting {
         key_id: VehicleSettingKey,
         key: String,
@@ -4540,6 +4424,21 @@ impl HalEvent {
                 | Self::VehicleWarnings(_)
                 | Self::VehicleClock(_)
         )
+    }
+
+    /// Required `CmdGuestReady { caps }` bitmask for delivering this event (`0` for base events).
+    #[inline]
+    pub const fn required_guest_cap(&self) -> u32 {
+        if self.requires_extended_telemetry() {
+            GUEST_CAP_EXTENDED_TELEMETRY
+        } else if matches!(
+            self,
+            Self::BtDeviceBonded { .. } | Self::BtPairingEnded { .. }
+        ) {
+            GUEST_CAP_BT_PAIRING_EVENTS
+        } else {
+            0
+        }
     }
 }
 
@@ -5796,6 +5695,8 @@ impl HalFrame {
             | HalOpcode::EvtHudStatus
             | HalOpcode::EvtMaintenance
             | HalOpcode::EvtVehicleWarnings
+            | HalOpcode::EvtBtDeviceBonded
+            | HalOpcode::EvtBtPairingEnded
             | HalOpcode::EvtVehicleClock => Ok(Self::Event(decode_event(op, payload)?)),
             _ => Ok(Self::Command {
                 id: hdr.id,
@@ -5858,26 +5759,7 @@ fn encode_hello(h: &HalHello) -> Result<Vec<u8>, ProtocolError> {
     }
 
     for vs in &h.vehicle_settings {
-        let resolved_id = if vs.key_id != VehicleSettingKey::Custom {
-            vs.key_id
-        } else {
-            VehicleSettingKey::from_key_str(&vs.key)
-        };
-        let resolved_key = if !vs.key.is_empty() {
-            vs.key.as_str()
-        } else {
-            resolved_id.as_str()
-        };
-        let id_bytes = (resolved_id as u16).to_le_bytes();
-        let mut entry = Vec::with_capacity(8 + resolved_key.len());
-        entry.push(vs.support as u8);
-        entry.push(vs.value_kind);
-        entry.push(u8::from(vs.live_tx));
-        entry.push(0);
-        entry.extend_from_slice(&id_bytes);
-        entry.extend_from_slice(&[0, 0]);
-        entry.extend_from_slice(resolved_key.as_bytes());
-        push_tlv(&mut p, tlv_tags::VEH_SETTING_DESC, &entry)?;
+        encode_veh_setting_desc(&mut p, vs)?;
     }
 
     finish_frame(HalOpcode::EvtHello, HalFlags::EVENT, 0, 0, &p)
@@ -5927,40 +5809,7 @@ fn decode_hello(payload: &[u8]) -> Result<HalHello, ProtocolError> {
                 });
             }
             tlv_tags::VEH_SETTING_DESC => {
-                if val.len() < 8 {
-                    return Err(ProtocolError::Truncated);
-                }
-                let raw_id = u16::from_le_bytes([val[4], val[5]]);
-                let raw_key = tlv_as_str(&val[8..])?;
-                let (key_id, key) = match VehicleSettingKey::try_from(raw_id) {
-                    Ok(VehicleSettingKey::Custom) => {
-                        if raw_key.is_empty() {
-                            (VehicleSettingKey::Custom, String::new())
-                        } else {
-                            (VehicleSettingKey::from_key_str(raw_key), raw_key.to_owned())
-                        }
-                    }
-                    Ok(known) => {
-                        let key = if !raw_key.is_empty() {
-                            raw_key.to_owned()
-                        } else {
-                            known.as_str().to_owned()
-                        };
-                        (known, key)
-                    }
-                    Err(_) if !raw_key.is_empty() => {
-                        (VehicleSettingKey::Custom, raw_key.to_owned())
-                    }
-                    Err(_) => return Err(ProtocolError::InvalidField("veh_setting.key_id")),
-                };
-                vehicle_settings.push(VehicleSettingDescriptor {
-                    key_id,
-                    support: CapabilitySupport::try_from(val[0])
-                        .map_err(|_| ProtocolError::InvalidField("veh_setting.support"))?,
-                    value_kind: val[1],
-                    live_tx: val[2] != 0,
-                    key,
-                });
+                vehicle_settings.push(decode_veh_setting_desc(val)?);
             }
             _ => {} // Unknown v1 additive TLV tag skipped cleanly.
         }
@@ -6121,8 +5970,9 @@ fn encode_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             power_hold_active,
             battery_fresh,
             power_phase,
+            display_power_mode,
         } => {
-            let mut flags = 0u8;
+            let mut flags = POWER_FLAG_HAS_DISPLAY_MODE;
             if *acc_on {
                 flags |= 1 << 0;
             }
@@ -6148,7 +5998,7 @@ fn encode_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
                 batt[0],
                 batt[1],
                 *power_phase as u8,
-                0,
+                *display_power_mode as u8,
                 0,
                 0,
             ];
@@ -6269,6 +6119,19 @@ fn encode_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
         }
         HalEvent::BtSspCleared => {
             finish_frame(HalOpcode::EvtBtSspCleared, HalFlags::EVENT, 0, 0, &[])
+        }
+        HalEvent::BtDeviceBonded {
+            mac,
+            name,
+            connected,
+            repaired,
+        } => {
+            let p = encode_bt_device_bonded(mac, name, *connected, *repaired)?;
+            finish_frame(HalOpcode::EvtBtDeviceBonded, HalFlags::EVENT, 0, 0, &p)
+        }
+        HalEvent::BtPairingEnded { reason } => {
+            let p = encode_bt_pairing_ended(*reason);
+            finish_frame(HalOpcode::EvtBtPairingEnded, HalFlags::EVENT, 0, 0, &p)
         }
         HalEvent::VehicleSetting { key_id, key, value } => {
             let p = encode_setting_payload(*key_id, key, *value)?;
@@ -6494,16 +6357,31 @@ fn decode_event(op: HalOpcode, payload: &[u8]) -> Result<HalEvent, ProtocolError
                 (batt_raw > 0 && batt_raw <= crate::MAX_PLAUSIBLE_BATTERY_MV).then_some(batt_raw);
             let power_phase = PowerPhase::try_from(payload[4])
                 .map_err(|_| ProtocolError::InvalidField("power.power_phase"))?;
+            let acc_on = (flags & (1 << 0)) != 0;
+            let stealth_dark = (flags & (1 << 2)) != 0;
+            let quiescing = (flags & (1 << 3)) != 0;
+            let display_power_mode = if (flags & POWER_FLAG_HAS_DISPLAY_MODE) != 0 {
+                DisplayPowerMode::try_from(payload[5])
+                    .map_err(|_| ProtocolError::InvalidField("power.display_power_mode"))?
+            } else {
+                DisplayPowerMode::derive_from_power_fields(
+                    acc_on,
+                    stealth_dark,
+                    quiescing,
+                    power_phase,
+                )
+            };
             Ok(HalEvent::Power {
                 ignition: IgnitionState::try_from(payload[0])
                     .map_err(|_| ProtocolError::InvalidField("power.ignition"))?,
-                acc_on: (flags & (1 << 0)) != 0,
+                acc_on,
                 prewake_active: (flags & (1 << 1)) != 0,
-                stealth_dark: (flags & (1 << 2)) != 0,
-                quiescing: (flags & (1 << 3)) != 0,
+                stealth_dark,
+                quiescing,
                 power_hold_active: (flags & (1 << 4)) != 0,
                 battery_fresh: (flags & (1 << 5)) != 0,
                 power_phase,
+                display_power_mode,
                 battery_mv,
             })
         }
@@ -6628,6 +6506,18 @@ fn decode_event(op: HalOpcode, payload: &[u8]) -> Result<HalEvent, ProtocolError
             })
         }
         HalOpcode::EvtBtSspCleared => Ok(HalEvent::BtSspCleared),
+        HalOpcode::EvtBtDeviceBonded => {
+            let (mac, name, connected, repaired) = decode_bt_device_bonded(payload)?;
+            Ok(HalEvent::BtDeviceBonded {
+                mac,
+                name,
+                connected,
+                repaired,
+            })
+        }
+        HalOpcode::EvtBtPairingEnded => Ok(HalEvent::BtPairingEnded {
+            reason: decode_bt_pairing_ended(payload)?,
+        }),
         HalOpcode::EvtVehicleSetting => {
             let (key_id, key, value) = decode_setting_payload(payload, true)?;
             Ok(HalEvent::VehicleSetting { key_id, key, value })
@@ -8222,6 +8112,8 @@ mod tests {
                 support: CapabilitySupport::OptInExperimental,
                 value_kind: 0,
                 live_tx: false,
+                min_value: Some(0),
+                max_value: Some(1),
             }],
             guest_storage: GuestStorageInfo {
                 path: "/var/lib/mzd/guest/app".into(),
@@ -8295,6 +8187,7 @@ mod tests {
                 power_hold_active: true,
                 battery_fresh: true,
                 power_phase: PowerPhase::Running,
+                display_power_mode: DisplayPowerMode::Awake,
             }),
             HalFrame::Event(HalEvent::Power {
                 acc_on: false,
@@ -8306,6 +8199,7 @@ mod tests {
                 power_hold_active: false,
                 battery_fresh: false,
                 power_phase: PowerPhase::Quiescing,
+                display_power_mode: DisplayPowerMode::Quiescing,
             }),
             HalFrame::Event(HalEvent::DoorUnlockWake),
             HalFrame::Event(HalEvent::ShutdownRequested {
@@ -9974,6 +9868,8 @@ mod tests {
                 support: CapabilitySupport::Verified,
                 value_kind: 0,
                 live_tx: true,
+                min_value: None,
+                max_value: None,
             },
         ];
         assert_eq!(
@@ -11195,142 +11091,5 @@ mod tests {
         let sim_wire = sim.encode().unwrap();
         assert_eq!(sim_wire.len(), MZD_HAL_HDR_SIZE + 4 + 24);
         assert_eq!(HalFrame::decode(&sim_wire).unwrap(), sim);
-    }
-
-    #[test]
-    fn vehicle_setting_unknown_future_key_id_falls_back_to_custom_in_hello_and_event() {
-        let make_hello = |settings: Vec<VehicleSettingDescriptor>| HalHello {
-            board_id: "mazda-gen1".into(),
-            display: [800, 480],
-            has_backup_camera: true,
-            has_carplay: true,
-            has_tuner: true,
-            has_hud: false,
-            hud_support: CapabilitySupport::Unsupported,
-            hud_live_tx_enabled: false,
-            bose_amp: true,
-            max_volume: 63,
-            region: VehicleRegion::NorthAmerica,
-            boot1_bytes: 0,
-            verified_eq_mask: 0,
-            verified_bcm_mask: 0,
-            audio_eq: Vec::new(),
-            vehicle_settings: settings,
-            guest_storage: GuestStorageInfo {
-                path: "/var/lib/mzd/guest/default".into(),
-                backing: GuestStorageBacking::Boot1,
-                quota_bytes: 0,
-            },
-        };
-
-        // 1. EvtHello with a future unknown raw_id (0x00FE) + non-empty TLV key string decodes
-        //    cleanly as VehicleSettingKey::Custom preserving the string key!
-        let base_hello = make_hello(vec![VehicleSettingDescriptor {
-            key_id: VehicleSettingKey::HudTilt,
-            support: CapabilitySupport::Verified,
-            value_kind: 1,
-            live_tx: true,
-            key: "future_vehicle_setting_x".into(),
-        }]);
-        let mut hello_wire = HalFrame::Hello(Box::new(base_hello)).encode().unwrap();
-        // Patch the VEH_SETTING_DESC raw_id (offset 4..6 inside TLV value) to unknown 0x00FE.
-        let key_bytes = b"future_vehicle_setting_x";
-        let key_pos = hello_wire
-            .windows(key_bytes.len())
-            .position(|w| w == key_bytes)
-            .expect("key string present in hello wire");
-        let raw_id_pos = key_pos - 4;
-        assert_eq!(
-            u16::from_le_bytes([hello_wire[raw_id_pos], hello_wire[raw_id_pos + 1]]),
-            VehicleSettingKey::HudTilt as u16
-        );
-        hello_wire[raw_id_pos..raw_id_pos + 2].copy_from_slice(&0x00FEu16.to_le_bytes());
-
-        let decoded =
-            HalFrame::decode(&hello_wire).expect("future raw_id + string key must decode");
-        match decoded {
-            HalFrame::Hello(h) => {
-                assert_eq!(h.vehicle_settings.len(), 1);
-                assert_eq!(h.vehicle_settings[0].key_id, VehicleSettingKey::Custom);
-                assert_eq!(h.vehicle_settings[0].key, "future_vehicle_setting_x");
-                assert_eq!(h.vehicle_settings[0].support, CapabilitySupport::Verified);
-            }
-            other => panic!("expected Hello, got {other:?}"),
-        }
-
-        // Unknown raw_id with EMPTY key string in EvtHello must still fail closed!
-        let mut empty_hello =
-            HalFrame::Hello(Box::new(make_hello(vec![VehicleSettingDescriptor {
-                key_id: VehicleSettingKey::Custom,
-                support: CapabilitySupport::Verified,
-                value_kind: 0,
-                live_tx: false,
-                key: String::new(),
-            }])))
-            .encode()
-            .unwrap();
-        // Last TLV is VEH_SETTING_DESC with 8-byte body (zero string bytes); raw_id is at len-4..len-2.
-        let n = empty_hello.len();
-        empty_hello[n - 4..n - 2].copy_from_slice(&0x00FEu16.to_le_bytes());
-        assert!(matches!(
-            HalFrame::decode(&empty_hello),
-            Err(ProtocolError::InvalidField("veh_setting.key_id"))
-        ));
-
-        // 2. EvtVehicleSetting (0x000F) with unknown future raw_id (0x00FD) + non-empty TLV key
-        //    decodes cleanly as VehicleSettingKey::Custom; empty/missing key fails closed!
-        let mut evt_wire = HalFrame::Event(HalEvent::VehicleSetting {
-            key_id: VehicleSettingKey::HudTilt,
-            key: "future_setting_y".into(),
-            value: VehicleSettingValue::Int(7),
-        })
-        .encode()
-        .unwrap();
-        // Payload starts at MZD_HAL_HDR_SIZE; raw_key_id is payload[2..4].
-        evt_wire[MZD_HAL_HDR_SIZE + 2..MZD_HAL_HDR_SIZE + 4]
-            .copy_from_slice(&0x00FDu16.to_le_bytes());
-        assert_eq!(
-            HalFrame::decode(&evt_wire).unwrap(),
-            HalFrame::Event(HalEvent::VehicleSetting {
-                key_id: VehicleSettingKey::Custom,
-                key: "future_setting_y".into(),
-                value: VehicleSettingValue::Int(7),
-            })
-        );
-
-        // Missing TLV key with unknown raw_id in EvtVehicleSetting fails closed.
-        let mut evt_no_key = vec![0u8; 8];
-        evt_no_key[0] = 1; // Int
-        evt_no_key[2..4].copy_from_slice(&0x00FDu16.to_le_bytes());
-        let evt_no_key_hdr = MzdHalHdr::new(
-            HalOpcode::EvtVehicleSetting as u16,
-            HalFlags::EVENT,
-            0,
-            0,
-            evt_no_key.len() as u32,
-        );
-        assert!(matches!(
-            HalFrame::decode_parts(evt_no_key_hdr, &evt_no_key),
-            Err(ProtocolError::InvalidField("setting_key_id"))
-        ));
-
-        // 3. CmdSetVehicleSetting (0x0162) stays strict against unknown numeric raw_id.
-        let mut cmd_wire = HalFrame::Command {
-            id: 9,
-            want_ack: true,
-            cmd: HalCommand::SetVehicleSetting {
-                key_id: VehicleSettingKey::HudTilt,
-                key: "future_setting_y".into(),
-                value: VehicleSettingValue::Int(7),
-            },
-        }
-        .encode()
-        .unwrap();
-        cmd_wire[MZD_HAL_HDR_SIZE + 2..MZD_HAL_HDR_SIZE + 4]
-            .copy_from_slice(&0x00FDu16.to_le_bytes());
-        assert!(matches!(
-            HalFrame::decode(&cmd_wire),
-            Err(ProtocolError::InvalidField("setting_key_id"))
-        ));
     }
 }

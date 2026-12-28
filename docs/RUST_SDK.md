@@ -244,6 +244,8 @@ impl MzdFlags {
     pub const BATTERY_FRESH: u32 = 1 << 20;
     /// Booted in Live-USB `Try` mode (`mzd_boot.live_usb=1` in `/proc/cmdline`).
     pub const LIVE_USB: u32 = 1 << 21;
+    /// `display_power_mode` (byte `40`) carries an authoritative Layer-1 [`crate::DisplayPowerMode`].
+    pub const HAS_DISPLAY_POWER_MODE: u32 = 1 << 22;
 }
 ```
 
@@ -272,7 +274,8 @@ pub struct MzdStateShm {
     pub camera_sig_state: u8,
     pub boot_phase: u8,
     pub power_phase: u8,
-    pub _reserved: [u8; 24],
+    pub display_power_mode: u8,
+    pub _reserved: [u8; 23],
 }
 // impl Default for MzdStateShm
 
@@ -292,6 +295,9 @@ impl MzdStateShm {
     pub fn is_power_hold_active(&self) -> bool;
     pub fn is_battery_fresh(&self) -> bool;
     pub fn is_live_usb(&self) -> bool;
+    /// Authoritative normalized Layer-1 [`crate::DisplayPowerMode`], automatically falling back to
+    pub fn display_power_mode(&self) -> crate::DisplayPowerMode;
+    pub fn is_display_awake(&self) -> bool;
     pub fn speed_kph(&self) -> f32;
     pub fn steering_deg(&self) -> f32;
     pub fn battery_mv_opt(&self) -> Option<u16>;
@@ -501,6 +507,8 @@ pub const GUEST_CAP_REVERSE_RENDER: u32 = 1 << 0;
 pub const GUEST_CAP_BOOT_UI: u32 = 1 << 1;
 /// Guest capability flag (`CmdGuestReady::caps`): Guest explicitly opts in to receiving additive
 pub const GUEST_CAP_EXTENDED_TELEMETRY: u32 = 1 << 2;
+/// Guest capability flag (`CmdGuestReady::caps`): Guest opts in to authoritative Bluetooth pairing
+pub const GUEST_CAP_BT_PAIRING_EVENTS: u32 = 1 << 3;
 /// Maximum transient backlight PWM ramp duration (`MZD_BACKLIGHT_SCALE_MAX_RAMP_MS` in `sdk/include/mzd.h`).
 pub const BACKLIGHT_SCALE_MAX_RAMP_MS: u16 = 3_000;
 /// Flag bits for [`HalEvent::Bluetooth`] (`MZD_BT_FLAG_*` in `sdk/include/mzd.h`).
@@ -858,6 +866,8 @@ pub enum HalOpcode {
     EvtHudStatus = 0x0020,
     EvtMaintenance = 0x0021,
     EvtVehicleWarnings = 0x0022,
+    EvtBtDeviceBonded = 0x0023,
+    EvtBtPairingEnded = 0x0024,
     EvtVehicleClock = 0x0025,
     Ack = 0x00FF,
     CmdSetVolume = 0x0100,
@@ -1055,16 +1065,6 @@ impl VehicleSettingKey {
     pub const fn is_unit(self) -> bool;
     /// True when writing this key requires the vehicle to be parked (`speed == 0`, not `D`/`L`/`R`).
     pub const fn requires_parked(self) -> bool;
-    /// Canonical `(min_val, max_val)` descriptor bounds for this key (`(0, 1)` for booleans).
-    pub const fn default_bounds(self) -> (i32, i32);
-    /// Discrete allowed integer values for non-contiguous settings, or `None` for booleans and
-    pub const fn discrete_values(self) -> Option<&'static [i32]>;
-    /// Step `current` by `delta` steps (clamped at endpoints), always returning a value that
-    pub fn step_value(self, current: VehicleSettingValue, delta: i32, door_lock_max: Option<i32>) -> VehicleSettingValue;
-    /// Validate a [`VehicleSettingValue`] against this key's canonical kind, bounds, and discrete
-    pub fn validate_value(self, value: VehicleSettingValue, door_lock_max: Option<i32>) -> Result<(), &'static str>;
-    /// Build a verified [`VehicleSettingDescriptor`] for a typed key (`1..=31`).
-    pub fn verified_descriptor(self, live_tx: bool) -> VehicleSettingDescriptor;
     pub const fn mask_bit(self) -> u32;
 }
 ```
@@ -1137,6 +1137,15 @@ pub struct VehicleSettingDescriptor {
     /// `0` = boolean (`VehicleSettingValue::Bool`), `1` = signed 32-bit int (`VehicleSettingValue::Int`).
     pub value_kind: u8,
     pub live_tx: bool,
+    /// Optional authoritative trim-specific inclusive minimum (`Some` when advertised by Layer 1).
+    pub min_value: Option<i8>,
+    /// Optional authoritative trim-specific inclusive maximum (`Some` when advertised by Layer 1).
+    pub max_value: Option<i8>,
+}
+
+impl VehicleSettingDescriptor {
+    /// Effective `(min, max)` inclusive bounds, preferring Layer-1 trim-advertised bounds when
+    pub const fn effective_bounds(&self) -> (i32, i32);
 }
 ```
 
@@ -1198,6 +1207,10 @@ impl HalHello {
     pub fn setting_descriptor(&self, key: VehicleSettingKey) -> Option<&VehicleSettingDescriptor>;
     /// Returns `true` if a typed [`VehicleSettingKey`] (`1..=31`) is verified and accepts live TX
     pub fn is_setting_live(&self, key: VehicleSettingKey) -> bool;
+    /// Return authoritative `(min, max)` bounds for a verified [`VehicleSettingKey`], if present.
+    pub fn setting_bounds(&self, key: VehicleSettingKey) -> Option<(i32, i32)>;
+    /// Return authoritative inclusive maximum for a verified [`VehicleSettingKey`], if present.
+    pub fn setting_max_value(&self, key: VehicleSettingKey) -> Option<i32>;
 }
 ```
 
@@ -2094,7 +2107,7 @@ pub enum HalEvent {
     Camera { signal: CameraSignalState, standard: VideoStandard, power_good: bool },
     Audio { active_stream: AudioStream, latched_stream: AudioStream, volume: u8, media_volume: u8, nav_volume: u8, call_volume: u8, max_volume: u8, muted: bool, ducked: bool, mic_enabled: bool, bose_amp: bool, eq: BTreeMap<AudioEqParam, i8> },
     Display { backlight_pct: u8, scrim_alpha: u8, night_mode: bool, screen_off: bool, drm_failover: bool, reverse_override: bool, last_wake: Option<String> },
-    Power { acc_on: bool, ignition: IgnitionState, battery_mv: Option<u16>, prewake_active: bool, stealth_dark: bool, quiescing: bool, power_hold_active: bool, battery_fresh: bool, power_phase: PowerPhase },
+    Power { acc_on: bool, ignition: IgnitionState, battery_mv: Option<u16>, prewake_active: bool, stealth_dark: bool, quiescing: bool, power_hold_active: bool, battery_fresh: bool, power_phase: PowerPhase, display_power_mode: DisplayPowerMode },
     DoorUnlockWake,
     ShutdownRequested { reason: ShutdownReason, deadline_ms: u32 },
     WatchdogHeartbeat { seq: u32, uptime_ms: u64 },
@@ -2103,6 +2116,8 @@ pub enum HalEvent {
     Bluetooth { adapter_name: String, discoverable: bool, remaining_s: u16, pairable: bool, bt_ready: bool, devices: Vec<BluetoothDevice>, fault: Option<String> },
     BtSspRequest { address: String, name: String, passkey: u32 },
     BtSspCleared,
+    BtDeviceBonded { mac: String, name: String, connected: bool, repaired: bool },
+    BtPairingEnded { reason: BtPairingEndReason },
     VehicleSetting { key_id: VehicleSettingKey, key: String, value: VehicleSettingValue },
     Lifecycle { storage: GuestStorageBacking, can_reboot_stock: bool, can_uninstall: bool, usb_update_ready: bool, first_boot_notice: bool, interlock_block: InterlockBlock },
     VolumeUi(VolumeUiEvent),
@@ -2128,6 +2143,8 @@ pub enum HalEvent {
 impl HalEvent {
     /// Returns `true` for additive extended telemetry events (`EvtVehicleCapabilities` `0x0018`,
     pub const fn requires_extended_telemetry(&self) -> bool;
+    /// Required `CmdGuestReady { caps }` bitmask for delivering this event (`0` for base events).
+    pub const fn required_guest_cap(&self) -> u32;
 }
 ```
 
@@ -2348,6 +2365,73 @@ pub const BUNDLE_SHA256: u16 = 0x0016;
 pub const BUNDLE_PATH: u16 = 0x0017;
 pub const BUNDLE_VERSION: u16 = 0x0018;
 pub const NMEA_SENTENCE: u16 = 0x0019;
+```
+
+
+### `mzd_protocol::layer1_ext` (`sdk/crates/mzd-protocol/src/layer1_ext.rs`)
+
+```rust
+/// Flag bit on `struct mzd_evt_power::flags` (`MZD_POWER_FLAG_HAS_DISPLAY_MODE` in `mzd.h`)
+pub const POWER_FLAG_HAS_DISPLAY_MODE: u8 = 1 << 6;
+/// Flag bit on `struct mzd_tlv_veh_setting_desc_hdr::flags`
+pub const VEH_SETTING_DESC_FLAG_HAS_BOUNDS: u8 = 1 << 0;
+/// Flag bits on `struct mzd_evt_bt_device_bonded::flags` (`MZD_BT_BOND_FLAG_*` in `mzd.h`).
+pub const BT_BOND_FLAG_CONNECTED: u8 = 1 << 0;
+pub const BT_BOND_FLAG_REPAIRED: u8 = 1 << 1;
+/// Minimum signed Mazda ADD HUD manual brightness step (`-20`, `0%`, wire byte `0`).
+pub const HUD_BRIGHTNESS_STEP_MIN: i32 = -20;
+/// Maximum signed Mazda ADD HUD manual brightness step (`+20`, `100%`, wire byte `40`).
+pub const HUD_BRIGHTNESS_STEP_MAX: i32 = 20;
+/// Maximum unsigned Mazda ADD HUD manual brightness wire byte (`40`, corresponding to `+20`).
+pub const HUD_BRIGHTNESS_WIRE_MAX: u8 = 40;
+```
+
+#### `DisplayPowerMode` (enum)
+
+```rust
+/// Normalized Layer-1 display power mode (`MZD_DISPLAY_POWER_*` in `sdk/include/mzd.h`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DisplayPowerMode {
+    Awake = 0,
+    StealthDark = 1,
+    Quiescing = 2,
+}
+// impl TryFrom<u8> for DisplayPowerMode
+
+impl DisplayPowerMode {
+    pub const fn is_awake(self) -> bool;
+    /// Derive a normalized [`DisplayPowerMode`] from legacy `EvtPower` / `MzdStateShm` fields when
+    pub const fn derive_from_power_fields(_acc_on: bool, stealth_dark: bool, quiescing: bool, phase: PowerPhase) -> Self;
+}
+```
+
+#### `BtPairingEndReason` (enum)
+
+```rust
+/// Authoritative reason a Layer-1 Bluetooth pairing window ended (`MZD_BT_PAIR_END_*` in `mzd.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BtPairingEndReason {
+    Bonded = 0,
+    Cancelled = 1,
+    TimedOut = 2,
+    Fault = 3,
+}
+// impl TryFrom<u8> for BtPairingEndReason
+```
+
+#### Free Functions
+
+```rust
+/// Convert `0..=100%` ADD HUD brightness onto Mazda's canonical signed `-20..=+20` step range
+pub const fn hud_brightness_pct_to_step(percent: u8) -> i32;
+/// Checked conversion of `0..=100%` ADD HUD brightness onto Mazda's signed `-20..=+20` step range
+pub const fn hud_brightness_pct_to_step_checked(percent: u8) -> Option<i32>;
+/// Convert Mazda's signed `-20..=+20` ADD HUD manual brightness step onto `0..=100%`
+pub const fn hud_brightness_step_to_pct(step: i32) -> u8;
+/// Encode a canonical signed `-20..=+20` ADD HUD brightness step to wire byte `0..=40` (`step + 20`).
+pub const fn hud_brightness_step_to_wire(step: i32) -> Option<u8>;
+/// Decode an ADD HUD brightness wire byte `0..=40` (`0x0161`) to canonical signed `-20..=+20`.
+pub const fn hud_brightness_wire_to_step(wire: u8) -> Option<i32>;
 ```
 
 
@@ -3008,6 +3092,7 @@ pub enum StateShmField {
     CameraSigState,
     BootPhase,
     PowerPhase,
+    DisplayPowerMode,
     Reserved,
 }
 ```
@@ -3056,6 +3141,7 @@ pub enum StateShmFlag {
     PowerHoldActive,
     BatteryFresh,
     LiveUsb,
+    HasDisplayPowerMode,
 }
 ```
 

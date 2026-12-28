@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Core [`MzdCoreEngine`] struct definition, constructor, and lightweight read-only accessors.
+//! Core [`MzdCoreEngine`] struct composing owning domain controllers and read-only accessors.
 
-pub(super) use super::substate::{
-    AudioAuxState, BluetoothState, BodySafetyState, BtAvailability, CameraRuntimeState,
-    DrmRuntimeState, GuestSessionState, HudEngineState, RadioCoexState, VehicleTelemetryState,
-    WarningDebounceBank, WarningState,
+use super::audio_sync::AudioSyncState;
+use super::bluetooth::{BluetoothController, RadioCoexController};
+use super::camera::CameraController;
+use super::drm::DrmFailoverController;
+use super::guest_session::GuestSessionController;
+use super::hud::HudController;
+use super::telemetry::TelemetryController;
+use super::types::{
+    BtBackendUpdate, DrmFailoverMode, EngineConfig, EngineStepOutput, FirstCommanderRx,
 };
-use super::types::{DrmFailoverMode, EngineConfig, FirstCommanderRx};
+use super::warnings::WarningController;
 use crate::audio::AudioController;
 use crate::backlight::BacklightController;
 use crate::eco::EcoMaintenanceState;
@@ -18,9 +23,9 @@ use crate::reverse::{DualSourceReverse, VipReverseDebouncer};
 use crate::time::TimeSourceRegistry;
 use crate::tuner::{OemControls, TunerController};
 use mzd_protocol::{
-    CameraSignalState, CapabilitySupport, GuestStorageBacking, HalEvent, HudStatusEvent,
-    ParkingSensorsEvent, UsbBundleInfo, VehicleCapabilitiesEvent, VehicleClockEvent,
-    VehicleDynamicsEvent, VehicleWarningsEvent,
+    BodyLightingWipersEvent, CameraSignalState, CapabilitySupport, GuestStorageBacking, HalEvent,
+    HudStatusEvent, ParkingSensorsEvent, SafetyAdasEvent, UsbBundleInfo, VehicleCapabilitiesEvent,
+    VehicleClockEvent, VehicleDynamicsEvent, VehicleWarningsEvent,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -42,16 +47,15 @@ pub struct MzdCoreEngine {
     pub time_sources: TimeSourceRegistry,
     pub eco: EcoMaintenanceState,
 
-    pub(super) telem: VehicleTelemetryState,
-    pub(super) body_safety: BodySafetyState,
-    pub(super) warnings: WarningState,
-    pub(super) hud: HudEngineState,
-    pub(super) cam: CameraRuntimeState,
-    pub(super) bt: BluetoothState,
-    pub(super) coex: RadioCoexState,
-    pub(super) guest: GuestSessionState,
-    pub(super) drm: DrmRuntimeState,
-    pub(super) audio_aux: AudioAuxState,
+    pub(super) telem: TelemetryController,
+    pub(super) warnings: WarningController,
+    pub(super) hud: HudController,
+    pub(super) cam: CameraController,
+    pub(super) bt: BluetoothController,
+    pub(super) coex: RadioCoexController,
+    pub(super) guest: GuestSessionController,
+    pub(super) drm: DrmFailoverController,
+    pub(super) audio_sync: AudioSyncState,
 }
 
 impl MzdCoreEngine {
@@ -93,8 +97,10 @@ impl MzdCoreEngine {
         let power = PowerSupervisor::new(cfg.power);
         let tuner = TunerController::with_region(cfg.region);
         let early_boot_back = EarlyBootBackTrigger::new(cfg.boot.boot_menu_already_ran);
-        let bt = BluetoothState::new(&cfg.bt_adapter_name, cfg.allow_sim_inject);
-        let warnings = WarningState::new(power.acc_on(), ieloop_equipped);
+        let bt = BluetoothController::new(&cfg.bt_adapter_name, cfg.allow_sim_inject);
+        let warnings = WarningController::new(power.acc_on(), ieloop_equipped);
+        let hud = HudController::new(hud_equipped, cfg.hw, cfg.region, cfg.oem_policy);
+        let telem = TelemetryController::new(ieloop_equipped, cfg.allow_sim_inject);
 
         Self {
             cfg,
@@ -111,16 +117,15 @@ impl MzdCoreEngine {
             flight,
             time_sources: TimeSourceRegistry::default(),
             eco,
-            telem: VehicleTelemetryState::new(ieloop_equipped),
-            body_safety: BodySafetyState::default(),
+            telem,
             warnings,
-            hud: HudEngineState::new(hud_equipped),
-            cam: CameraRuntimeState::new(camera_ever_detected),
+            hud,
+            cam: CameraController::new(camera_ever_detected),
             bt,
-            coex: RadioCoexState::default(),
-            guest: GuestSessionState::new(init_rev),
-            drm: DrmRuntimeState::default(),
-            audio_aux: AudioAuxState::default(),
+            coex: RadioCoexController::default(),
+            guest: GuestSessionController::new(init_rev),
+            drm: DrmFailoverController::default(),
+            audio_sync: AudioSyncState::default(),
         }
     }
 
@@ -178,58 +183,121 @@ impl MzdCoreEngine {
     /// Latest `0x0123 0xC000` (`GlobalRealTime`) observation `(deciseconds, observed_mono_ms)`.
     /// Strictly passive telemetry ("signals, not decisions" — never mutates `CLOCK_REALTIME`).
     pub const fn last_global_real_time_ds(&self) -> Option<(u32, u64)> {
-        self.telem.last_global_real_time_ds
+        self.telem.last_global_real_time_ds()
     }
 
     /// Latched `EvtVehicleClock` (`0x0025`) snapshot, if any valid `0xC000`/`0xBF00` field has arrived.
     pub const fn vehicle_clock(&self) -> VehicleClockEvent {
-        self.telem.vehicle_clock
+        self.telem.vehicle_clock()
     }
 
     /// Latched `EvtVehicleCapabilities` (`0x0018`) snapshot accumulated from `0x0123`/`0x0134`/`0x0101`.
     pub const fn vehicle_capabilities(&self) -> VehicleCapabilitiesEvent {
-        self.telem.vehicle_capabilities
+        self.telem.vehicle_capabilities()
     }
 
     /// Latched `EvtParkingSensors` (`0x001C`) snapshot accumulated from `0x0114`/`0x0102`.
     pub const fn parking_sensors(&self) -> ParkingSensorsEvent {
-        self.telem.parking_sensors
+        self.telem.parking_sensors()
     }
 
     /// Latched `EvtVehicleDynamics` (`0x001D`) snapshot accumulated from `0x0116`/`0x0169`.
     pub const fn vehicle_dynamics(&self) -> VehicleDynamicsEvent {
-        self.telem.vehicle_dynamics
+        self.telem.vehicle_dynamics()
     }
 
     /// Latched `EvtHudStatus` (`0x0020`) snapshot accumulated from `0x0124`/`0x0134`/`0x014F` and
     /// Layer 1 HUD guidance ownership state.
     pub const fn hud_status(&self) -> HudStatusEvent {
-        self.hud.status
+        self.hud.status()
     }
 
     /// Latched `EvtVehicleWarnings` (`0x0022`) snapshot accumulated from
     /// `0x0157`/`0x0106`/`0x0143`/`0x0102`/`0x0158`.
     pub const fn vehicle_warnings(&self) -> VehicleWarningsEvent {
-        self.warnings.vehicle_warnings
+        self.warnings.vehicle_warnings()
+    }
+
+    /// Latched `EvtBodyLightingWipers` (`0x001A`) snapshot accumulated from `0x0122`/`0x0101`/`0x0102`.
+    pub const fn body_lighting_wipers(&self) -> BodyLightingWipersEvent {
+        self.warnings.body_lighting_wipers()
+    }
+
+    /// Latched `EvtSafetyAndAdas` (`0x001B`) snapshot accumulated from `0x010C`/`0x0106`/`0x0102`/`0x0120`.
+    pub const fn safety_adas(&self) -> SafetyAdasEvent {
+        self.warnings.safety_adas()
     }
 
     /// True once a real OEM backup camera (`CameraSignalState::Locked`) has ever been observed
     /// on this vehicle (either hydrated from `hw-prefs.cfg` or latched in this boot).
     pub const fn camera_ever_detected(&self) -> bool {
-        self.cam.ever_detected
+        self.cam.ever_detected()
     }
 
-    #[inline]
-    pub(super) fn is_camera_detected(&self) -> bool {
-        self.cam.ever_detected || self.cam.signal == CameraSignalState::Locked
+    /// Ingest live camera lock-state transitions observed from `/run/mzd/camera.shm` (`mzd-cam`).
+    pub fn on_camera_signal_state(
+        &mut self,
+        signal: CameraSignalState,
+        now_ms: u64,
+    ) -> EngineStepOutput {
+        let mut out = EngineStepOutput::default();
+        if self
+            .cam
+            .on_signal_state(signal, now_ms, &mut self.flight, &mut out)
+        {
+            self.sync_camera_power(now_ms, &mut out);
+        }
+        out
+    }
+
+    /// Apply an authoritative update from the host BlueZ 5 D-Bus worker and emit `HalEvent::Bluetooth`
+    /// / `HalEvent::BtSspRequest` / `HalEvent::BtSspCleared` / `HalEvent::BtDeviceBonded` /
+    /// `HalEvent::BtPairingEnded` whenever observable state changes.
+    pub fn on_bt_backend_update(
+        &mut self,
+        update: BtBackendUpdate,
+        now_ms: u64,
+    ) -> EngineStepOutput {
+        let mut out = EngineStepOutput::default();
+        self.bt
+            .on_backend_update(update, now_ms, &mut self.coex, &mut self.flight, &mut out);
+        out
+    }
+
+    /// Recommended reactor `epoll`/`poll` sleep timeout (ms): `<= 10 ms` (100 Hz) while ramping,
+    /// `<= 20 ms` while a cooperative `EvtYieldDrmMaster` / post-ACC TAU wake / deadline is armed
+    /// (clamped to the shorter of ramp cadence and earliest deadline), `100 ms` when idle.
+    pub fn next_poll_timeout_ms(&self, now_ms: u64) -> i32 {
+        let base: i32 = if self.backlight.has_active_ramp() {
+            10
+        } else {
+            100
+        };
+        let audio_allowed = self.is_tau_audio_allowed();
+        let [drm_rev, drm_prompt, drm_menu] = self.drm.yield_deadlines();
+        let mut earliest: Option<u64> = None;
+        for cand in [
+            drm_rev,
+            drm_prompt,
+            drm_menu,
+            self.bt.confirm_deadline_ms(),
+            self.early_boot_back.hold_deadline_ms(),
+            self.audio.tau_gate.next_deadline_ms(audio_allowed),
+            self.telem.dynamics_flush_deadline_ms(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            earliest = Some(earliest.map_or(cand, |cur| cur.min(cand)));
+        }
+        if let Some(dl) = earliest {
+            return (dl.saturating_sub(now_ms).clamp(1, 20) as i32).min(base);
+        }
+        base
     }
 
     pub fn set_hal_ready(&mut self, ready: bool) {
-        self.guest.hal_ready = ready;
-        if ready && self.guest.boot_phase == 0 {
-            self.guest.boot_phase = 1;
-            self.flight.record(0, "boot", "hal_ready boot_phase=1");
-        }
+        self.guest.set_hal_ready(ready, &mut self.flight);
     }
 
     pub fn set_stock_backup_verified(&mut self, verified: bool) {
@@ -237,49 +305,48 @@ impl MzdCoreEngine {
     }
 
     pub fn drm_failover_mode(&self) -> DrmFailoverMode {
-        self.drm.mode
+        self.drm.mode()
     }
 
     pub fn is_drm_failover_active(&self) -> bool {
-        self.drm.mode != DrmFailoverMode::Off || self.drm.boot_menu_drm_active
+        self.drm.is_active()
     }
 
     /// True while Layer 1 is waiting for a connected Guest to yield DRM master (or expire the
     /// `150 ms` `Recovery` eviction deadline) before launching `/bin/mzd-boot menu`.
     pub fn is_boot_menu_yield_pending(&self) -> bool {
-        self.drm.boot_menu_yield_deadline_ms.is_some()
+        self.drm.is_boot_menu_yield_pending()
     }
 
     pub fn is_guest_ready(&self) -> bool {
-        self.guest.guest_ready
+        self.guest.is_ready()
     }
 
     /// True while a Guest has opted out of `mzdd` automatic Reverse DRM takeover
     /// (`CAP_REVERSE_RENDER = 1`). Persists across Guest crash/disconnect until an explicit
     /// `CmdGuestReady` clears bit 0.
     pub fn is_reverse_render_opt_out(&self) -> bool {
-        self.guest.opt_out.reverse_render
+        self.guest.reverse_render_opt_out()
     }
 
     /// True while a Guest has opted out of `mzdd`'s hosted USB OS prompt (`GUEST_CAP_BOOT_UI = 1`).
     pub fn is_boot_ui_opt_out(&self) -> bool {
-        self.guest.opt_out.boot_ui
+        self.guest.boot_ui_opt_out()
     }
 
     /// Currently verified removable USB OS bundle, if any.
     pub fn current_usb_bundle(&self) -> Option<&UsbBundleInfo> {
-        self.guest.usb_bundle.as_ref()
+        self.guest.usb_bundle()
     }
 
     /// Mark the background Bluetooth D-Bus worker unavailable (e.g. thread spawn failure) so
     /// subsequent `CmdBt*` commands fail closed with `AckStatus::Unsupported` instead of `Ok`.
     pub fn mark_bt_worker_unavailable(&mut self, reason: &str) {
-        self.bt.availability = BtAvailability::WorkerUnavailable;
-        self.bt.fault = Some(reason.to_string());
+        self.bt.mark_worker_unavailable(reason);
     }
 
     pub fn effective_wifi_priority(&self) -> bool {
-        self.coex.effective_wifi_priority
+        self.coex.effective_wifi_priority()
     }
 
     pub fn desired_backlight_pwm(&self) -> u16 {
@@ -288,11 +355,8 @@ impl MzdCoreEngine {
 
     /// True once DRM modeset is active (either Guest flipped Frame 0 via `CmdGuestReady`
     /// (`boot_phase >= 2`) or `mzdd` itself owns KMS via `DRM_FAILOVER`).
-    ///
-    /// Keeping LVDS PWM at `0` until DRM pixel clock lock prevents pre-Frame-0 garbage flashes
-    /// and ensures the Mazda3 Display MCU never ignores premature UART1 wake/PWM frames.
     pub fn is_display_modeset_ready(&self) -> bool {
-        self.guest.boot_phase >= 2 || self.is_drm_failover_active()
+        self.guest.boot_phase() >= 2 || self.is_drm_failover_active()
     }
 
     /// Effective hardware LVDS PWM gated strictly on post-DRM modeset (`0` until `CmdGuestReady`
@@ -309,31 +373,30 @@ impl MzdCoreEngine {
     }
 
     pub fn guest_connected_count(&self) -> usize {
-        self.guest.connected_count
+        self.guest.connected_count()
     }
 
     pub fn set_input_client_count(&mut self, count: usize) {
-        self.guest.input_client_count = count;
+        self.guest.set_input_client_count(count);
     }
 
     pub fn input_client_count(&self) -> usize {
-        self.guest.input_client_count
+        self.guest.input_client_count()
     }
 
     pub fn first_commander_rx(&self) -> Option<FirstCommanderRx> {
-        self.guest.first_commander_rx
+        self.guest.first_commander_rx()
     }
 
     pub fn on_wdi_kick(&mut self, seq: u32, uptime_ms: u64) -> HalEvent {
-        self.guest.wdi_seq = seq;
-        HalEvent::WatchdogHeartbeat { seq, uptime_ms }
+        self.guest.on_wdi_kick(seq, uptime_ms)
     }
 
     pub fn bt_adapter_name(&self) -> &str {
-        &self.bt.adapter_name
+        self.bt.adapter_name()
     }
 
     pub fn bt_ready(&self) -> bool {
-        self.bt.availability == BtAvailability::Ready && self.bt.fault.is_none()
+        self.bt.is_ready()
     }
 }
