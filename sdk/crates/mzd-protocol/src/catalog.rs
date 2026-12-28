@@ -392,22 +392,22 @@ pub const ALL_CAPABILITIES: &[CapabilityId] = &[
 ];
 
 const EV_GOLDEN_CAR_TRACE: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs",
     symbol: "fn replay_sanitized_mazda3_gen1_golden_silicon_trace",
 };
 
 const EV_COLD_BOOT_TRACE: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs",
     symbol: "fn replay_cold_boot_handshake_acc_only_0x00e2_and_bose_0x019b_boot_burst_deglitching",
 };
 
 const EV_VIP_CODEC_MAP: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs",
     symbol: "fn vip_frame_codec_command_encoder_and_switch_map",
 };
 
 const EV_LVDS_TOUCH: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/lvds_uart.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/lvds_uart/tests.rs",
     symbol: "fn touch_frame_decodes_zero_alloc_batch",
 };
 
@@ -422,7 +422,7 @@ const EV_AUDIO_EQ: VerificationEvidence = VerificationEvidence {
 };
 
 const EV_COEX_WL12XX: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/linux_hw.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/linux_hw/wifi_coex.rs",
     symbol: "pub fn write_wl12xx_bt_coex",
 };
 
@@ -462,23 +462,23 @@ const EV_CPRXD_LAYER: VerificationEvidence = VerificationEvidence {
 };
 
 const EV_VIP_TELEMETRY_RX: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs",
     symbol: "fn vip_0x0100_wheel_speed_decodes_real_car_standstill_moving_and_rejects_sna",
 };
 
 const EV_VIP_ILLUM_RX: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs",
     symbol:
         "fn vip_0x0118_hec_illumination_never_emits_reverse_and_decodes_parking_brake_and_dimmer",
 };
 
 const EV_VIP_GEAR_RX: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs",
     symbol: "fn vip_0x011a_trans_gear_decodes_at_lever_and_combined_pid_mask",
 };
 
 const EV_VIP_POWERTRAIN_RX: VerificationEvidence = VerificationEvidence {
-    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs",
+    file: "mzdd/crates/mzd-hal-mazda-gen1/src/vip/tests/core_and_traces.rs",
     symbol: "fn decode_real_car_tier1_powertrain_telemetry_frames",
 };
 

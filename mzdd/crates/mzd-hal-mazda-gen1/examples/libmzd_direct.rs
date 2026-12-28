@@ -77,11 +77,10 @@ fn settle_healthy_marker(run_dir: &Path) -> io::Result<()> {
     fs::rename(&tmp, &target)
 }
 
-/// Portable deterministic self-check exercising the complete `libmzd` stack with zero hardware I/O.
-#[allow(clippy::too_many_lines)]
-fn run_portable_self_test() {
-    let dual_rev = Arc::new(DualSourceReverse::new());
-    let mut engine = MzdCoreEngine::new(EngineConfig::default(), Arc::clone(&dual_rev));
+fn verify_portable_vip_and_reverse(
+    engine: &mut MzdCoreEngine,
+    dual_rev: &DualSourceReverse,
+) -> (u64, mzd_protocol::PowertrainTelemetry) {
     let mut framer = VipSpiFramer::new();
     let mut vip_link = VipLinkState::new();
 
@@ -161,7 +160,10 @@ fn run_portable_self_test() {
         .any(|e| matches!(e, HalEvent::Reverse { engaged: true, .. })));
     let _ = vip_link.handle_rx(VipMessage::new(MSG_GPIO_STATUS, &[1, 1, 0, 1]), now_ms);
     let _ = engine.on_gpio43_edge(false, now_ms + 100);
+    (now_ms, pt)
+}
 
+fn verify_portable_lvds_and_sdlp(engine: &mut MzdCoreEngine, now_ms: u64) -> (usize, usize) {
     // 4. LVDS Display MCU brightness PWM frame + multi-touch decode.
     let pwm_cmd = encode_brightness_cmd(6_500);
     assert_eq!(pwm_cmd.len(), 11);
@@ -200,6 +202,16 @@ fn run_portable_self_test() {
     });
     assert_eq!(rds_groups.len(), 1);
     let _ = engine.on_rds_groups(&rds_groups);
+    (touch_batch.len, rds_groups.len())
+}
+
+/// Portable deterministic self-check exercising the complete `libmzd` stack with zero hardware I/O.
+fn run_portable_self_test() {
+    let dual_rev = Arc::new(DualSourceReverse::new());
+    let mut engine = MzdCoreEngine::new(EngineConfig::default(), Arc::clone(&dual_rev));
+    let (now_ms, pt) = verify_portable_vip_and_reverse(&mut engine, &dual_rev);
+    let snap = engine.snapshot(now_ms);
+    let (touch_slots, rds_groups) = verify_portable_lvds_and_sdlp(&mut engine, now_ms);
 
     // 6. Verify ACC-OFF (`GPIO106` `DI_ACC_SENSE`) crank-sag debounce emits HalEvent::ShutdownRequested inside engine.tick().
     let _ = engine.on_gpio106_acc(false, now_ms);
@@ -224,8 +236,8 @@ fn run_portable_self_test() {
         pt.odometer_km.unwrap_or(0),
         pt.fuel_level_raw.unwrap_or(0),
         pt.steering_torque.unwrap_or(0),
-        touch_batch.len,
-        rds_groups.len(),
+        touch_slots,
+        rds_groups,
     );
 }
 

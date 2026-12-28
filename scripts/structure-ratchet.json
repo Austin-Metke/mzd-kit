@@ -146,26 +146,6 @@
       "clippy::cognitive_complexity": 2,
       "clippy::too_many_lines": 3
     },
-    "mzdd/crates/mzd-hal-mazda-gen1/examples/libmzd_direct.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/linux_hw.rs": {
-      "clippy::cognitive_complexity": 1
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/lvds_uart.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::struct_excessive_bools": 1,
-      "clippy::too_many_lines": 1
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs": {
-      "clippy::cognitive_complexity": 21,
-      "clippy::struct_excessive_bools": 1,
-      "clippy::too_many_lines": 21
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/vip_catalog.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_lines": 1
-    },
     "mzdd/crates/mzdd-core/src/backlight.rs": {
       "clippy::cognitive_complexity": 2,
       "clippy::struct_excessive_bools": 1
@@ -350,12 +330,12 @@
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 111,
+    "clippy::cognitive_complexity": 87,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
-    "clippy::struct_excessive_bools": 15,
+    "clippy::struct_excessive_bools": 13,
     "clippy::too_many_arguments": 22,
-    "clippy::too_many_lines": 237
+    "clippy::too_many_lines": 213
   },
   "rs_files": {
     "boot/crates/mzd-boot-cli/src/main.rs": {
@@ -501,26 +481,6 @@
     "bsp/daemons/mzd-persist/src/vault.rs": {
       "max_inline_test_loc": 200,
       "max_prod_loc": 1238
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/linux_hw.rs": {
-      "max_inline_test_loc": 613,
-      "max_prod_loc": 1554
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/lvds_uart.rs": {
-      "max_inline_test_loc": 762,
-      "max_prod_loc": 956
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/sdlp.rs": {
-      "max_inline_test_loc": 393,
-      "max_prod_loc": 723
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/vip.rs": {
-      "max_inline_test_loc": 5654,
-      "max_prod_loc": 4776
-    },
-    "mzdd/crates/mzd-hal-mazda-gen1/src/vip_catalog.rs": {
-      "max_inline_test_loc": 407,
-      "max_prod_loc": 3195
     },
     "mzdd/crates/mzdd-core/src/backlight.rs": {
       "max_inline_test_loc": 249,
