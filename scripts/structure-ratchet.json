@@ -30,9 +30,6 @@
   "sh_files": {
     "scripts/check-safety-invariants.sh": {
       "max_loc": 2115
-    },
-    "scripts/test-offline-init.sh": {
-      "max_loc": 7886
     }
   }
 }
