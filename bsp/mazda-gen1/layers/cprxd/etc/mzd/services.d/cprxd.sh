@@ -177,8 +177,13 @@ if [ -L "$STATE_DIR/homekit.bin" ] || [ -L "$STATE_DIR/bt-last.txt" ] \
 fi
 
 # One-way upgrade migration: ONLY inspect legacy `/var/lib/mzd/cprxd` when a vaulted file is
-# absent/empty (0 checks & 0 writes on steady-state paired boots!).
-if [ ! -s "$STATE_DIR/homekit.bin" ] || [ ! -s "$STATE_DIR/bt-last.txt" ]; then
+# absent/empty (0 checks & 0 writes on steady-state paired boots! Unified JSON `homekit.bin`
+# from `cprxd v0.4.4+` embeds `last_bt_mac`/`bt_peers` and deletes `bt-last.txt`).
+_cprx_has_json_store=0
+if mzd_homekit_is_json "$STATE_DIR/homekit.bin"; then
+    _cprx_has_json_store=1
+fi
+if [ ! -s "$STATE_DIR/homekit.bin" ] || { [ "$_cprx_has_json_store" -eq 0 ] && [ ! -s "$STATE_DIR/bt-last.txt" ]; }; then
     LEGACY_STATE_DIR="${CPRX_ROOT}/var/lib/mzd/cprxd"
     if [ -d "$LEGACY_STATE_DIR" ] && [ ! -L "$LEGACY_STATE_DIR" ]; then
         if [ ! -s "$STATE_DIR/homekit.bin" ] \
@@ -188,12 +193,16 @@ if [ ! -s "$STATE_DIR/homekit.bin" ] || [ ! -s "$STATE_DIR/bt-last.txt" ]; then
             _mig_tmp="$STATE_DIR/homekit.bin.mig.$$"
             if ( umask 077 && cp "$LEGACY_STATE_DIR/homekit.bin" "$_mig_tmp" && chmod 600 "$_mig_tmp" && mv -f "$_mig_tmp" "$STATE_DIR/homekit.bin" ); then
                 cprxd_log "CPRXD_VAULT_MIGRATE: migrated legacy homekit.bin -> $STATE_DIR/homekit.bin"
+                if mzd_homekit_is_json "$STATE_DIR/homekit.bin"; then
+                    _cprx_has_json_store=1
+                fi
             else
                 rm -f "$_mig_tmp" 2>/dev/null || true
                 cprxd_fatal "failed to migrate legacy homekit.bin into $STATE_DIR"
             fi
         fi
-        if [ ! -s "$STATE_DIR/bt-last.txt" ] \
+        if [ "$_cprx_has_json_store" -eq 0 ] \
+            && [ ! -s "$STATE_DIR/bt-last.txt" ] \
             && _mzd_id_read_token_into "$LEGACY_STATE_DIR/bt-last.txt" \
             && validate_bt_mac "$_MZD_ID_TOKEN"; then
             if _cprx_write_0600_line "$STATE_DIR/bt-last.txt" "$_MZD_ID_TOKEN"; then
@@ -205,9 +214,10 @@ if [ ! -s "$STATE_DIR/homekit.bin" ] || [ ! -s "$STATE_DIR/bt-last.txt" ]; then
     fi
 fi
 
-# Seed BT fast-reconnect cache in the vaulted CarPlay dir only if absent (0 writes on steady state!).
+# Seed BT fast-reconnect cache in the vaulted CarPlay dir only if absent AND `homekit.bin`
+# is NOT already a unified JSON store (0 eMMC writes on steady-state `cprxd v0.4.4+` boots!).
 BLUEZ_DIR="${CPRX_ROOT}/var/lib/bluetooth"
-if [ ! -s "$STATE_DIR/bt-last.txt" ]; then
+if [ "$_cprx_has_json_store" -eq 0 ] && [ ! -s "$STATE_DIR/bt-last.txt" ]; then
     last_bt=$(_cprx_find_last_paired_bt_mac "$BLUEZ_DIR" "${CPRX_ROOT}/run/mzd-init/last-bt-mac" 2>/dev/null || true)
     if [ -n "$last_bt" ] && validate_bt_mac "$last_bt"; then
         _cprx_write_0600_line "$STATE_DIR/bt-last.txt" "$last_bt" \

@@ -84,6 +84,25 @@ _mzd_id_info_is_bonded() {
     return 1
 }
 
+# Return 0 iff `$1` is a readable, regular, non-symlink, non-empty unified JSON `homekit.bin`
+# store (first non-whitespace byte is `{`; 0 forks, safe on legacy binary `homekit.bin` whose
+# byte 0 is `0x53`).
+mzd_homekit_is_json() {
+    _hj_f="$1"
+    [ -f "$_hj_f" ] && [ ! -L "$_hj_f" ] && [ -s "$_hj_f" ] && [ -r "$_hj_f" ] || return 1
+    _hj_n=0
+    while [ "$_hj_n" -lt 8 ] && { IFS= read -r _hj_ln || [ -n "$_hj_ln" ]; }; do
+        _hj_n=$((_hj_n + 1))
+        _hj_ln="${_hj_ln#"${_hj_ln%%[! 	]*}"}"
+        case "$_hj_ln" in
+            "{"*) return 0 ;;
+            "") continue ;;
+            *) return 1 ;;
+        esac
+    done < "$_hj_f" 2>/dev/null || true
+    return 1
+}
+
 # Sanitize a single printable ASCII line bounded to `<= $2` bytes (default 64; 0 forks on clean ASCII).
 mzd_sanitize_single_line() {
     _sl="$1"

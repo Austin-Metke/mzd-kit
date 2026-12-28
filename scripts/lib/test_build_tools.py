@@ -383,6 +383,124 @@ class ModularShellContractTests(unittest.TestCase):
         self.assertNotEqual(p_sym.returncode, 0)
         self.assertIn("MZD_INIT_ERR: missing or symlinked helper:", p_sym.stderr)
 
+    def test_early_radio_unified_json_homekit_and_cprxd_zero_bt_last_writes(self) -> None:
+        bt_dir = os.path.join(self.tmp, "bt", "0E:D9:C1:8D:89:37", "E4:53:41:B8:C2:05")
+        os.makedirs(bt_dir)
+        write_bytes(os.path.join(bt_dir, "info"), b"[LinkKey]\nKey=0011223344556677\n")
+        bt_root = os.path.join(self.tmp, "bt")
+
+        def run_paired_check(cp_dir: str, live_usb: str = "0") -> int:
+            cmd = (
+                f". '{self.init_dir}/lib-boot-fast.sh'; "
+                f"is_steady_state_paired_boot '{bt_root}' '{cp_dir}' '{live_usb}'"
+            )
+            return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True).returncode
+
+        # (a) Unified JSON homekit.bin with paired peer & NO bt-last.txt -> paired (0)
+        cp_json_last = os.path.join(self.tmp, "cp-json-last")
+        os.makedirs(cp_json_last)
+        write_bytes(
+            os.path.join(cp_json_last, "homekit.bin"),
+            (
+                '{\n'
+                '  "version": 1,\n'
+                '  "paired_controllers": [{"id": "u1", "ltpk_hex": "aa"}],\n'
+                '  "last_bt_mac": "E4:53:41:B8:C2:05"\n'
+                '}\n'
+            ).encode(),
+        )
+        self.assertEqual(run_paired_check(cp_json_last), 0)
+        self.assertNotEqual(run_paired_check(cp_json_last, "1"), 0)
+
+        cp_json_peers = os.path.join(self.tmp, "cp-json-peers")
+        os.makedirs(cp_json_peers)
+        write_bytes(
+            os.path.join(cp_json_peers, "homekit.bin"),
+            b'{"version":1,"paired_controllers":[{"id":"u1","ltpk_hex":"aa"}],"bt_peers":[{"bt_mac":"e4:53:41:b8:c2:05","rfcomm_channel":12}]}',
+        )
+        self.assertEqual(run_paired_check(cp_json_peers), 0)
+
+        # (b) Unified JSON homekit.bin empty/unpaired -> NOT paired (1)
+        for idx, payload in enumerate(
+            [
+                b"{}\n",
+                b'{"version":1,"paired_controllers":[]}\n',
+                b'{"version":1,"paired_controllers":[],"last_bt_mac":null,"bt_peers":[]}\n',
+                b'{"version":1,"paired_controllers":[],"last_bt_mac":"","bt_peers":{}}\n',
+                b'{"version":1,"last_bt_mac":"00:00:00:00:00:00"}\n',
+                b'{"version":1,"bt_peers":[{"bt_mac":"FF:FF:FF:FF:FF:FF"}]}\n',
+            ]
+        ):
+            cp_unp = os.path.join(self.tmp, f"cp-unpaired-{idx}")
+            os.makedirs(cp_unp)
+            write_bytes(os.path.join(cp_unp, "homekit.bin"), payload)
+            self.assertNotEqual(run_paired_check(cp_unp), 0, f"unpaired case {idx} must fail")
+
+        # (c) Legacy binary homekit.bin (starts with 0x53 'S'): requires bt-last.txt
+        cp_legacy = os.path.join(self.tmp, "cp-legacy")
+        os.makedirs(cp_legacy)
+        write_bytes(os.path.join(cp_legacy, "homekit.bin"), b"\x53\x30\x51\x02\x01\x01LEGACY")
+        self.assertNotEqual(run_paired_check(cp_legacy), 0)
+        write_bytes(os.path.join(cp_legacy, "bt-last.txt"), b"E4:53:41:B8:C2:05\n")
+        self.assertEqual(run_paired_check(cp_legacy), 0)
+
+        # (d) cprxd.sh MUST NOT recreate bt-last.txt when homekit.bin is unified JSON (0 writes!)
+        croot = os.path.join(self.tmp, "cprx-json-ro")
+        init_mock = os.path.join(self.tmp, "cprx-json-init")
+        for rel in (
+            "usr/bin",
+            "tmp",
+            "etc/mzd",
+            "run/mzd-init",
+            "sys/class/net/wlan0",
+            "var/lib/bluetooth/0E:D9:C1:8D:89:37/E4:53:41:B8:C2:05",
+            "var/lib/greenlight/carplay",
+            "var/lib/mzd/cprxd",
+        ):
+            os.makedirs(os.path.join(croot, rel))
+        os.makedirs(init_mock)
+        shutil.copy2(
+            os.path.join(self.init_dir, "lib-identity.sh"),
+            os.path.join(init_mock, "lib-identity.sh"),
+        )
+        sup = os.path.join(init_mock, "supervise.sh")
+        write_bytes(sup, b"#!/bin/sh\nexit 0\n")
+        os.chmod(sup, 0o755)
+        cbin = os.path.join(croot, "usr/bin/cprxd")
+        write_bytes(cbin, b"#!/bin/sh\nexit 0\n")
+        os.chmod(cbin, 0o755)
+        write_bytes(os.path.join(croot, "sys/class/net/wlan0/address"), b"0c:d9:c1:8d:89:38\n")
+        write_bytes(os.path.join(croot, "run/mzd-init/wifi-channel"), b"11\n")
+        write_bytes(os.path.join(croot, "run/mzd-init/wifi-psk"), b"StableCarPsk12345678\n")
+        write_bytes(os.path.join(croot, "run/mzd-init/bt-name"), b"Mazda Greenlight\n")
+        write_bytes(
+            os.path.join(croot, "var/lib/bluetooth/0E:D9:C1:8D:89:37/E4:53:41:B8:C2:05/info"),
+            b"[LinkKey]\nKey=0011223344556677\n",
+        )
+        write_bytes(
+            os.path.join(croot, "var/lib/mzd/cprxd/bt-last.txt"),
+            b"22:33:44:55:66:77\n",
+        )
+        state_dir = os.path.join(croot, "var/lib/greenlight/carplay")
+        write_bytes(
+            os.path.join(state_dir, "homekit.bin"),
+            b'{\n  "version": 1,\n  "last_bt_mac": "E4:53:41:B8:C2:05"\n}\n',
+        )
+        os.chmod(state_dir, 0o700)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "MZD_INIT_DIR": init_mock,
+            "MZD_INIT_RUN_DIR": os.path.join(croot, "run/mzd-init"),
+            "CPRX_ROOT": croot,
+            "CPRX_WLAN_WAIT_TICKS": "1",
+        }
+        proc = subprocess.run(["sh", self.cprxd_hook], env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(
+            os.path.exists(os.path.join(state_dir, "bt-last.txt")),
+            "cprxd.sh must not recreate or migrate bt-last.txt when homekit.bin is JSON",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

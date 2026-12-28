@@ -105,13 +105,64 @@ udhcpd_fast_args() {
     return 0
 }
 
+# Pure-POSIX (0 forks) check: return 0 iff JSON text `$2` contains `"$1": "<valid-bt-mac>"`
+# (rejecting `null`, `""`, `[]`, `{}`, zero MAC, and broadcast MAC via `validate_bt_mac`).
+_homekit_json_line_has_mac_for_key() {
+    _jm_key="$1"
+    _jm_rem="$2"
+    while :; do
+        case "$_jm_rem" in
+            *"\"${_jm_key}\""*)
+                _jm_rem="${_jm_rem#*\"${_jm_key}\"}"
+                _jm_val="${_jm_rem#"${_jm_rem%%[! 	]*}"}"
+                case "$_jm_val" in
+                    :*) _jm_val="${_jm_val#:}" ;;
+                    *) continue ;;
+                esac
+                _jm_val="${_jm_val#"${_jm_val%%[! 	]*}"}"
+                case "$_jm_val" in
+                    \"*)
+                        _jm_val="${_jm_val#\"}"
+                        _jm_cand="${_jm_val%%\"*}"
+                        if validate_bt_mac "$_jm_cand"; then
+                            return 0
+                        fi
+                        ;;
+                esac
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+    done
+}
+
+# Return 0 iff unified JSON `homekit.bin` (`$1`, already confirmed via `mzd_homekit_is_json`)
+# records at least one valid paired BT peer MAC in `"last_bt_mac"` or `"bt_peers"` (`"bt_mac"`).
+# Bounded to 512 lines, 0 forks, strictly rejects empty `[]`/`{}`/`null`/`""` and invalid MACs.
+_homekit_json_has_paired_peer() {
+    _jp_f="$1"
+    [ -f "$_jp_f" ] && [ ! -L "$_jp_f" ] && [ -s "$_jp_f" ] && [ -r "$_jp_f" ] || return 1
+    _jp_n=0
+    while [ "$_jp_n" -lt 512 ] && { IFS= read -r _jp_ln || [ -n "$_jp_ln" ]; }; do
+        _jp_n=$((_jp_n + 1))
+        if _homekit_json_line_has_mac_for_key "last_bt_mac" "$_jp_ln" \
+            || _homekit_json_line_has_mac_for_key "bt_mac" "$_jp_ln"; then
+            return 0
+        fi
+    done < "$_jp_f" 2>/dev/null || true
+    return 1
+}
+
 # Return 0 iff this is a steady-state paired Path A boot safe for RO-first early direct-MGMT radio
 # launch (ZERO forks, strictly fail-closed on symlinks):
 #   - Not Live-USB Try (`MZD_LIVE_USB_BOOT != 1`)
-#   - Non-symlink regular non-empty `homekit.bin` & `bt-last.txt` under `$cp_dir`
+#   - EITHER unified JSON `homekit.bin` (`cprxd v0.4.4+`, starts with `{`) containing at least one
+#     valid paired BT peer MAC (`"last_bt_mac"` or `"bt_peers"[]."bt_mac"`), OR legacy binary
+#     `homekit.bin` + non-empty regular non-symlink `bt-last.txt` under `$cp_dir`
 #   - At least one non-symlink `<ADAPTER>/<PEER>/info` containing `[LinkKey]` under `$bt_dir`
-# Unpaired Boot #1 (no `homekit.bin` or no bonded `[LinkKey]`) returns 1 and stays on the standard
-# post-`p4-rw-ready` `dbus` -> `bluetoothd` -> `cprxd` bring-up path.
+# Unpaired Boot #1 (no `homekit.bin`, empty JSON store, or no bonded `[LinkKey]`) returns 1 and
+# stays on the standard post-`p4-rw-ready` `dbus` -> `bluetoothd` -> `cprxd` bring-up path.
 # Usage: is_steady_state_paired_boot [bluez_dir] [carplay_dir] [live_usb_flag]
 is_steady_state_paired_boot() {
     _sp_bt="${1:-/var/lib/bluetooth}"
@@ -119,8 +170,12 @@ is_steady_state_paired_boot() {
     _sp_live="${3:-${MZD_LIVE_USB_BOOT:-0}}"
     [ "$_sp_live" != "1" ] || return 1
     [ -d "$_sp_cp" ] && [ ! -L "$_sp_cp" ] || return 1
-    [ -s "${_sp_cp}/homekit.bin" ] && [ ! -L "${_sp_cp}/homekit.bin" ] || return 1
-    [ -s "${_sp_cp}/bt-last.txt" ] && [ ! -L "${_sp_cp}/bt-last.txt" ] || return 1
+    [ -f "${_sp_cp}/homekit.bin" ] && [ -s "${_sp_cp}/homekit.bin" ] && [ ! -L "${_sp_cp}/homekit.bin" ] || return 1
+    if mzd_homekit_is_json "${_sp_cp}/homekit.bin"; then
+        _homekit_json_has_paired_peer "${_sp_cp}/homekit.bin" || return 1
+    else
+        [ -f "${_sp_cp}/bt-last.txt" ] && [ -s "${_sp_cp}/bt-last.txt" ] && [ ! -L "${_sp_cp}/bt-last.txt" ] || return 1
+    fi
     [ -d "$_sp_bt" ] && [ ! -L "$_sp_bt" ] || return 1
 
     for _sp_ad in "$_sp_bt"/*; do

@@ -390,3 +390,77 @@ else
     fail "Wave 13A lease flush trigger (21l-5): failed (log='$(cat "$W13_TRIG_LOG" 2>/dev/null || true)')"
 fi
 
+# 21l-6 (Wave 1 M1): Unified JSON `homekit.bin` (`cprxd v0.4.4+`, no `bt-last.txt`) -> `MZD_EARLY_RADIO=1`,
+#        empty/unpaired JSON -> `MZD_EARLY_RADIO=0`, legacy binary + `bt-last.txt` -> `MZD_EARLY_RADIO=1`,
+#        and `cprxd.sh` performs 0 `bt-last.txt` writes when `homekit.bin` is already unified JSON!
+W13_JSON_ROOT="${W13_DIR}/unified-json-early-radio"
+mkdir -p "${W13_JSON_ROOT}/cp-last" "${W13_JSON_ROOT}/cp-peers" \
+    "${W13_JSON_ROOT}/cp-empty-obj" "${W13_JSON_ROOT}/cp-empty-arr" \
+    "${W13_JSON_ROOT}/cp-null-mac" "${W13_JSON_ROOT}/cp-zero-mac" \
+    "${W13_JSON_ROOT}/cp-legacy-nobt" "${W13_JSON_ROOT}/cp-legacy-bt" \
+    "${W13_JSON_ROOT}/cp-sym-json"
+cat > "${W13_JSON_ROOT}/cp-last/homekit.bin" << 'JSON_LAST_EOF'
+{
+  "version": 1,
+  "paired_controllers": [
+    { "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "ltpk_hex": "00112233" }
+  ],
+  "last_bt_mac": "E4:53:41:B8:C2:05"
+}
+JSON_LAST_EOF
+printf '{"version":1,"paired_controllers":[{"id":"u1","ltpk_hex":"00"}],"bt_peers":[{"bt_mac":"e4:53:41:b8:c2:05","rfcomm_channel":12}]}' > "${W13_JSON_ROOT}/cp-peers/homekit.bin"
+printf '{}\n' > "${W13_JSON_ROOT}/cp-empty-obj/homekit.bin"
+printf '{"version":1,"paired_controllers":[],"bt_peers":[]}\n' > "${W13_JSON_ROOT}/cp-empty-arr/homekit.bin"
+printf '{"version":1,"paired_controllers":[],"last_bt_mac":null,"bt_peers":{}}\n' > "${W13_JSON_ROOT}/cp-null-mac/homekit.bin"
+printf '{"version":1,"paired_controllers":[],"last_bt_mac":"00:00:00:00:00:00"}\n' > "${W13_JSON_ROOT}/cp-zero-mac/homekit.bin"
+printf 'S0Q_LEGACY_BINARY_HOMEKIT' > "${W13_JSON_ROOT}/cp-legacy-nobt/homekit.bin"
+printf 'S0Q_LEGACY_BINARY_HOMEKIT' > "${W13_JSON_ROOT}/cp-legacy-bt/homekit.bin"
+printf 'E4:53:41:B8:C2:05\n' > "${W13_JSON_ROOT}/cp-legacy-bt/bt-last.txt"
+ln -s "${W13_JSON_ROOT}/cp-last/homekit.bin" "${W13_JSON_ROOT}/cp-sym-json/homekit.bin"
+
+W13_JSON_OK=1
+sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; is_steady_state_paired_boot '${W13_CP}/var/lib/bluetooth' '${W13_JSON_ROOT}/cp-last'" || W13_JSON_OK=0
+sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; is_steady_state_paired_boot '${W13_CP}/var/lib/bluetooth' '${W13_JSON_ROOT}/cp-peers'" || W13_JSON_OK=0
+sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; is_steady_state_paired_boot '${W13_CP}/var/lib/bluetooth' '${W13_JSON_ROOT}/cp-legacy-bt'" || W13_JSON_OK=0
+for _bad_cp in cp-empty-obj cp-empty-arr cp-null-mac cp-zero-mac cp-legacy-nobt cp-sym-json; do
+    if sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; is_steady_state_paired_boot '${W13_CP}/var/lib/bluetooth' '${W13_JSON_ROOT}/${_bad_cp}'"; then
+        W13_JSON_OK=0
+    fi
+done
+if sh -c ". '${INIT_DIR}/lib-boot-fast.sh'; is_steady_state_paired_boot '${W13_CP}/var/lib/bluetooth' '${W13_JSON_ROOT}/cp-last' 1"; then
+    W13_JSON_OK=0
+fi
+
+# Prove `cprxd.sh` does NOT recreate or migrate `bt-last.txt` when `homekit.bin` is JSON!
+W13_CP_JSON="${W13_JSON_ROOT}/cprxd-json"
+mkdir -p "${W13_CP_JSON}/usr/bin" "${W13_CP_JSON}/tmp" "${W13_CP_JSON}/etc/mzd" \
+    "${W13_CP_JSON}/run/mzd-init" "${W13_CP_JSON}/sys/class/net/wlan0" \
+    "${W13_CP_JSON}/var/lib/bluetooth/0E:D9:C1:8D:89:37/E4:53:41:B8:C2:05" \
+    "${W13_CP_JSON}/var/lib/greenlight/carplay" "${W13_CP_JSON}/var/lib/mzd/cprxd"
+printf '#!/bin/sh\nexit 0\n' > "${W13_CP_JSON}/usr/bin/cprxd"
+chmod +x "${W13_CP_JSON}/usr/bin/cprxd"
+printf '0c:d9:c1:8d:89:38\n' > "${W13_CP_JSON}/sys/class/net/wlan0/address"
+printf '[LinkKey]\nKey=00112233445566778899AABBCCDDEEFF\n' > "${W13_CP_JSON}/var/lib/bluetooth/0E:D9:C1:8D:89:37/E4:53:41:B8:C2:05/info"
+cp -f "${W13_JSON_ROOT}/cp-last/homekit.bin" "${W13_CP_JSON}/var/lib/greenlight/carplay/homekit.bin"
+printf '22:33:44:55:66:77\n' > "${W13_CP_JSON}/var/lib/mzd/cprxd/bt-last.txt"
+printf 'Mazda Greenlight\n' > "${W13_CP_JSON}/run/mzd-init/bt-name"
+printf '11\n' > "${W13_CP_JSON}/run/mzd-init/wifi-channel"
+printf 'StableCarPsk12345678\n' > "${W13_CP_JSON}/run/mzd-init/wifi-psk"
+chmod 700 "${W13_CP_JSON}/var/lib/greenlight/carplay"
+W13_CP_JSON_RC=0
+PATH="${W13_CHMOD_SPY}:${PATH}" \
+MZD_INIT_DIR="$W13_CP_INIT" \
+MZD_INIT_RUN_DIR="${W13_CP_JSON}/run/mzd-init" \
+CPRX_ROOT="$W13_CP_JSON" \
+CPRX_WLAN_WAIT_TICKS=1 \
+MZD_BT_NAME="" \
+sh "$CPRXD_HOOK" >/dev/null 2>&1 || W13_CP_JSON_RC=$?
+
+if [ "$W13_JSON_OK" -eq 1 ] && [ "$W13_CP_JSON_RC" -eq 0 ] \
+    && [ ! -e "${W13_CP_JSON}/var/lib/greenlight/carplay/bt-last.txt" ]; then
+    pass "Wave 1 M1 unified JSON homekit.bin (21l-6): paired JSON without bt-last.txt -> MZD_EARLY_RADIO=1, empty/null/zero/symlink JSON -> 0, legacy binary+bt-last -> 1, and cprxd.sh performs 0 bt-last.txt writes on JSON store"
+else
+    fail "Wave 1 M1 unified JSON homekit.bin (21l-6): failed (json_ok=${W13_JSON_OK} cprx_rc=${W13_CP_JSON_RC} bt_last_exists=$([ -e "${W13_CP_JSON}/var/lib/greenlight/carplay/bt-last.txt" ] && echo 1 || echo 0))"
+fi
+
+
