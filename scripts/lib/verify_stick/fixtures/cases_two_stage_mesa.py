@@ -45,8 +45,8 @@ def generate_two_stage_and_mesa_fixtures(root):
     good_slot_ir_entries = [
         ("init", 0o100755, b"#!/bin/sh\nexit 0\n"),
         ("etc/mzd/slot-marker", 0o100644, b"ok\n"),
-        ("lib/firmware/ti-connectivity/wl1271-nvs.bin", 0o100644, b"NVS_BLOB"),
-        ("lib/firmware/ti-connectivity/wl128x-nvs.bin", 0o120777, b"wl1271-nvs.bin"),
+        ("lib/firmware/ti-connectivity/board-nvs.bin", 0o100644, bytes(1113)),
+        ("lib/firmware/ti-connectivity/wl128x-nvs.bin", 0o120777, b"board-nvs.bin"),
         ("lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin", 0o100644, b"WL128X_FW"),
         ("lib/firmware/ti-connectivity/TI128x_INIT.bts", 0o100644, b"BTS_BLOB"),
         ("lib/firmware/ti-connectivity/TIInit_10.6.15.bts", 0o120777, b"TI128x_INIT.bts"),
@@ -64,7 +64,16 @@ def generate_two_stage_and_mesa_fixtures(root):
 
     bad_slot_ir_dangling_nvs = gzip.compress(
         build_newc_cpio([
-            e for e in good_slot_ir_entries if e[0] != "lib/firmware/ti-connectivity/wl1271-nvs.bin"
+            e for e in good_slot_ir_entries if e[0] != "lib/firmware/ti-connectivity/board-nvs.bin"
+        ]),
+        mtime=0,
+    )
+    bad_slot_ir_912_nvs = gzip.compress(
+        build_newc_cpio([
+            ("lib/firmware/ti-connectivity/board-nvs.bin", 0o100644, bytes(912))
+            if e[0] == "lib/firmware/ti-connectivity/board-nvs.bin"
+            else e
+            for e in good_slot_ir_entries
         ]),
         mtime=0,
     )
@@ -86,8 +95,7 @@ def generate_two_stage_and_mesa_fixtures(root):
     good_slot_ir_lz4_entries = [
         ("init", 0o100755, good_s2_static_elf),
         ("lib/firmware/imx/sdma/sdma-imx6q.bin", 0o100644, b"SDMA_BLOB"),
-        ("lib/firmware/ti-connectivity/wl1271-nvs.bin", 0o100644, b"NVS_BLOB"),
-        ("lib/firmware/ti-connectivity/wl128x-nvs.bin", 0o120777, b"wl1271-nvs.bin"),
+        ("lib/firmware/ti-connectivity/wl128x-nvs.bin", 0o100644, bytes(1113)),
         ("lib/firmware/ti-connectivity/TI128x_INIT.bts", 0o100644, b"BTS_BLOB"),
         ("lib/firmware/ti-connectivity/TIInit_10.6.15.bts", 0o120777, b"TI128x_INIT.bts"),
         ("lib/firmware/vpu_fw_imx6q.bin", 0o100644, b"VPU_FW_BLOB"),
@@ -128,6 +136,7 @@ def generate_two_stage_and_mesa_fixtures(root):
         ("bad-two-stage-slot-no-vpu", slot_ir_without("lib/firmware/v4l-coda960-imx6q.bin")),
         ("bad-two-stage-slot-no-regdb", slot_ir_without("lib/firmware/regulatory.db")),
         ("bad-two-stage-slot-dangling-nvs", bad_slot_ir_dangling_nvs),
+        ("bad-two-stage-slot-912-nvs", bad_slot_ir_912_nvs),
     ]:
         d = os.path.join(root, slug)
         write_stick(d)
@@ -213,5 +222,52 @@ def generate_two_stage_and_mesa_fixtures(root):
         ],
         extra_tar_symlinks=[
             ("usr/share/mzd/mesa-profile.txt", "../../etc/fake-mesa.txt"),
+        ],
+    )
+
+    # 36: WL128x NVS (1,113 B) layout enforcement across rootfs.tar and guest initramfs
+    nvs_128x = "lib/firmware/ti-connectivity/wl128x-nvs.bin"
+    nvs_1271 = "lib/firmware/ti-connectivity/wl1271-nvs.bin"
+    fw_128x = "lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin"
+    write_stick(
+        os.path.join(root, "valid-wl128x-radio-1113"),
+        extra_tar_entries=[
+            (nvs_128x, bytes(1113)),
+            (fw_128x, b"WL128X_FW"),
+        ],
+        extra_ir_entries=[
+            (nvs_128x, 0o100644, bytes(1113)),
+            (fw_128x, 0o100644, b"WL128X_FW"),
+        ],
+    )
+    write_stick(
+        os.path.join(root, "bad-guest-tar-912-nvs"),
+        extra_tar_entries=[
+            (nvs_128x, bytes(912)),
+            (fw_128x, b"WL128X_FW"),
+        ],
+    )
+    write_stick(
+        os.path.join(root, "bad-guest-tar-912-nvs-symlink"),
+        extra_tar_entries=[
+            (nvs_1271, bytes(912)),
+            (fw_128x, b"WL128X_FW"),
+        ],
+        extra_tar_symlinks=[
+            (nvs_128x, "wl1271-nvs.bin"),
+        ],
+    )
+    write_stick(
+        os.path.join(root, "bad-guest-ir-912-nvs-symlink"),
+        extra_ir_entries=[
+            (nvs_1271, 0o100644, bytes(912)),
+            (nvs_128x, 0o120777, b"wl1271-nvs.bin"),
+            (fw_128x, 0o100644, b"WL128X_FW"),
+        ],
+    )
+    write_stick(
+        os.path.join(root, "bad-guest-tar-fw-without-nvs"),
+        extra_tar_entries=[
+            (fw_128x, b"WL128X_FW"),
         ],
     )

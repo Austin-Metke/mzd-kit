@@ -89,8 +89,12 @@ CPRXD_CANONICAL_PATHS = frozenset((
     "sbin/cprxd",
 ))
 
+WL128X_NVS = "lib/firmware/ti-connectivity/wl128x-nvs.bin"
+WL128X_FW = "lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin"
+WL128X_NVS_BYTES = 1113
+
 SLOT_INITRAMFS_REQUIRED_FIRMWARE = (
-    "lib/firmware/ti-connectivity/wl128x-nvs.bin",
+    WL128X_NVS,
     "lib/firmware/ti-connectivity/TIInit_10.6.15.bts",
     "lib/firmware/v4l-coda960-imx6q.bin",
     "lib/firmware/regulatory.db",

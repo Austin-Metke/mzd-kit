@@ -339,6 +339,20 @@ expect_pass "34a. Valid stick with optional boot/install-tips.txt in SHA256SUMS 
 expect_fail "34b. Tampered boot/install-tips.txt FAILS CLOSED via SHA256SUMS" \
   "SHA256SUMS mismatch for \`boot/install-tips.txt\`" "${TMP_ROOT}/bad-tampered-install-tips"
 
+# 36: WL128x 1,113-byte NVS layout verification across slot_initramfs, rootfs.tar & guest initramfs
+expect_pass "36a. Radio-equipped stick with 1,113-byte wl128x-nvs.bin in rootfs.tar & guest initramfs PASSES" \
+  "${TMP_ROOT}/valid-wl128x-radio-1113"
+expect_fail "36b. slot_initramfs with 912-byte WL127x NVS FAILS CLOSED" \
+  "912 bytes, expected 1113" "${TMP_ROOT}/bad-two-stage-slot-912-nvs"
+expect_fail "36c. rootfs.tar with direct 912-byte wl128x-nvs.bin FAILS CLOSED" \
+  "912 bytes, expected 1113" "${TMP_ROOT}/bad-guest-tar-912-nvs"
+expect_fail "36d. rootfs.tar with wl128x-nvs.bin -> 912-byte wl1271-nvs.bin symlink FAILS CLOSED" \
+  "912 bytes, expected 1113" "${TMP_ROOT}/bad-guest-tar-912-nvs-symlink"
+expect_fail "36e. guest-initramfs with wl128x-nvs.bin -> 912-byte wl1271-nvs.bin symlink FAILS CLOSED" \
+  "912 bytes, expected 1113" "${TMP_ROOT}/bad-guest-ir-912-nvs-symlink"
+expect_fail "36f. rootfs.tar with wl128x-fw-5-sr.bin but missing wl128x-nvs.bin FAILS CLOSED" \
+  "/lib/firmware/ti-connectivity/wl128x-nvs.bin (missing)" "${TMP_ROOT}/bad-guest-tar-fw-without-nvs"
+
 # 26. Symlinked <USB_DIR> itself must fail closed
 ln -s "${TMP_ROOT}/valid-consumer" "${TMP_ROOT}/symlink-root"
 expect_fail "26. Symlinked <USB_DIR> FAILS CLOSED" \

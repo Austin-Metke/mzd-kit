@@ -315,6 +315,7 @@ A2_ELF_PYEOF
     "initramfs.cpio.gz"
     "wl128x-fw5/wl128x-fw-5-sr.bin"
     "cmu-bins/lib/firmware/ti-connectivity/wl1271-nvs.bin"
+    "cmu-bins/lib/firmware/ti-connectivity/wl128x-nvs.bin"
     "sdma-imx6q.bin"
     "regulatory.db"
     "regulatory.db.p7s"

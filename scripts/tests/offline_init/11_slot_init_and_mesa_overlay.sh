@@ -68,7 +68,7 @@ struct.pack_into("<8I", elf, 52, 1, 0, 0x10000, 0x10000, len(elf), len(elf), 5, 
 with open(sys.argv[1], "wb") as fh:
     fh.write(elf)
 PYEOF
-printf 'NVS_DATA' > "${SI_EMIT}/fw/ti-connectivity/wl1271-nvs.bin"
+printf '%01113d' 0 > "${SI_EMIT}/fw/ti-connectivity/wl128x-nvs.bin"
 printf 'SR_FW_DATA' > "${SI_EMIT}/fw/ti-connectivity/wl128x-fw-5-sr.bin"
 printf 'BT_INIT_DATA' > "${SI_EMIT}/fw/ti-connectivity/TI128x_INIT.bts"
 printf 'VPU_FW_DATA' > "${SI_EMIT}/fw/vpu_fw_imx6q.bin"
@@ -98,6 +98,30 @@ else
     fail "Stage 1 slot-initramfs (21f-4): --emit-slot-initramfs unexpectedly succeeded without BT firmware!"
 fi
 
+# Verify --emit-slot-initramfs rejects 912-byte WL127x NVS and does not silently fall back from wl1271-nvs.bin
+printf 'BT_INIT_DATA' > "${SI_EMIT}/fw/ti-connectivity/TI128x_INIT.bts"
+printf '%0912d' 0 > "${SI_EMIT}/fw/ti-connectivity/wl128x-nvs.bin"
+SI_BAD_NVS_OUT=""
+SI_BAD_NVS_RC=0
+SI_BAD_NVS_OUT=$("${REPO_DIR}/bsp/scripts/build-base-image.sh" \
+    --emit-slot-initramfs "${SI_EMIT}/slot-initramfs-bad-nvs.cpio.gz" \
+    --busybox-bin "${SI_EMIT}/busybox-static-arm" \
+    --firmware-dir "${SI_EMIT}/fw" 2>&1) || SI_BAD_NVS_RC=$?
+rm -f "${SI_EMIT}/fw/ti-connectivity/wl128x-nvs.bin"
+printf '%0912d' 0 > "${SI_EMIT}/fw/ti-connectivity/wl1271-nvs.bin"
+SI_NO_128X_RC=0
+"${REPO_DIR}/bsp/scripts/build-base-image.sh" \
+    --emit-slot-initramfs "${SI_EMIT}/slot-initramfs-no-128x.cpio.gz" \
+    --busybox-bin "${SI_EMIT}/busybox-static-arm" \
+    --firmware-dir "${SI_EMIT}/fw" >/dev/null 2>&1 || SI_NO_128X_RC=$?
+if [ "$SI_BAD_NVS_RC" -ne 0 ] \
+    && printf '%s\n' "$SI_BAD_NVS_OUT" | grep -Fq "912 bytes, expected 1113" \
+    && [ "$SI_NO_128X_RC" -ne 0 ]; then
+    pass "Stage 1 slot-initramfs (21f-4b): --emit-slot-initramfs rejects 912-byte WL127x NVS and refuses cross-family wl1271-nvs.bin fallback"
+else
+    fail "Stage 1 slot-initramfs (21f-4b): failed to reject 912 B or cross-family NVS (bad_rc=${SI_BAD_NVS_RC}, no128_rc=${SI_NO_128X_RC})"
+fi
+
 # Verify main /init has zero early awk /proc/mounts forks, defers hwclock & unpaired debugfs strictly after mzd_guest_spawned
 INIT_GUEST_LN=$(grep -n 'boot_stage "mzd_guest_spawned"' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
 INIT_HWCLK_LN=$(grep -n 'hwclock -s -u' "${INIT_DIR}/init" | head -n 1 | cut -d: -f1)
@@ -118,6 +142,16 @@ if [ -n "$INIT_WCH_LN" ] && [ -n "$INIT_HAP_LN" ] && [ "$INIT_WCH_LN" -lt "$INIT
     pass "Stage 1 fast init (21f-6): /run/mzd-init/wifi-channel & /tmp/hostapd.conf are written atomically in strict order"
 else
     fail "Stage 1 fast init (21f-6): hostapd/wifi-channel atomic ordering check failed (wch=${INIT_WCH_LN} hap=${INIT_HAP_LN})"
+fi
+
+# Verify start_wifi_ap_stack reports hostapd / PSK failures and requires wlan0 carrier=1 before wifi_ap_ready
+if grep -Fq 'WIFI_AP_FAILED: hostapd exit=' "${INIT_DIR}/lib-init-radio.sh" \
+    && grep -Fq 'WIFI_AP_FAILED: invalid shared PSK' "${INIT_DIR}/lib-init-radio.sh" \
+    && grep -Fq 'WIFI_AP_FAILED: no wlan0 carrier after hostapd startup' "${INIT_DIR}/lib-init-radio.sh" \
+    && grep -Fq 'read -r _wap_carrier 2>/dev/null < /sys/class/net/wlan0/carrier && [ "$_wap_carrier" = 1 ]' "${INIT_DIR}/lib-init-radio.sh"; then
+    pass "Wi-Fi AP startup verification (21f-8): start_wifi_ap_stack reports hostapd/PSK failures and verifies wlan0 carrier=1 before wifi_ap_ready"
+else
+    fail "Wi-Fi AP startup verification (21f-8): missing hostapd exit / PSK / wlan0 carrier checks in lib-init-radio.sh"
 fi
 
 # 21f-7 (P2-2): --emit-slot-initramfs MUST reject any firmware symlink escaping lib/firmware/

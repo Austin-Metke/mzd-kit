@@ -24,7 +24,10 @@ from verify_stick.report import (
     MAX_MESA_PROFILE_BYTES,
     MESA_PROFILE_PATHS,
     MESA_PROFILE_PATH_SET,
+    WL128X_FW,
+    WL128X_NVS,
 )
+from verify_stick.two_stage import verify_radio_nvs
 
 
 def is_cprxd_path(norm_path, data_prefix=b""):
@@ -249,6 +252,7 @@ def inspect_rootfs_tar(
                 else:
                     wanted = (
                         norm in CPRXD_CANONICAL_PATHS
+                        or norm in (WL128X_NVS, WL128X_FW)
                         or norm == CPRXD_HOOK_PATH
                         or norm in MESA_PROFILE_PATH_SET
                         or posixpath.basename(norm) == "cprxd"
@@ -271,9 +275,9 @@ def inspect_rootfs_tar(
 
     try:
         scan_tar()
-        # Only re-scan if a canonical cprxd path was a symlink/hardlink to another archive path.
+        # Only re-scan if a canonical cprxd or WL128x NVS path was a symlink/hardlink.
         tried = set()
-        for _hop in range(4):
+        for _hop in range(8):
             needed = set()
             for sp, raw_tgt in symlinks_map.items():
                 if sp == CPRXD_HOOK_PATH or sp in MESA_PROFILE_PATH_SET:
@@ -298,6 +302,7 @@ def inspect_rootfs_tar(
         else:
             report.fail(f"{rel_label}:/{hpath} hardlink target `/{tgt}` missing in archive")
 
+    verify_radio_nvs(report, files_map, symlinks_map, rel_label)
     validate_cprxd_hook_script(report, files_map, symlinks_map, rel_label, canonical_vault, retired_vault)
     validate_mesa_shader_cache(report, files_map, symlinks_map, mesa_drivers, rel_label)
     candidates = resolve_archive_cprxd_candidates(report, files_map, symlinks_map, rel_label)
@@ -314,6 +319,8 @@ def inspect_initramfs_file(
     allow_missing_zstd,
     canonical_vault=DEFAULT_CANONICAL_CARPLAY_VAULT,
     retired_vault=DEFAULT_RETIRED_CARPLAY_VAULT,
+    *,
+    is_slot=False,
 ):
     try:
         with open(ir_path, "rb") as fh:
@@ -331,7 +338,7 @@ def inspect_initramfs_file(
             raw, files_map, symlinks_map, rel_label, zstd_cmd, state, 0, mesa_drivers=mesa_drivers
         )
         tried = set()
-        for _hop in range(4):
+        for _hop in range(8):
             needed = set()
             for sp, raw_tgt in symlinks_map.items():
                 if sp == CPRXD_HOOK_PATH or sp in MESA_PROFILE_PATH_SET:
@@ -363,6 +370,8 @@ def inspect_initramfs_file(
                 f"{skipped} zstd frame(s) (install zstd or pass --allow-missing-zstd)"
             )
 
+    if not is_slot and not skipped:  # slot firmware was checked during manifest verification
+        verify_radio_nvs(report, files_map, symlinks_map, rel_label)
     validate_cprxd_hook_script(report, files_map, symlinks_map, rel_label, canonical_vault, retired_vault)
     validate_mesa_shader_cache(report, files_map, symlinks_map, mesa_drivers, rel_label)
     candidates = resolve_archive_cprxd_candidates(report, files_map, symlinks_map, rel_label)

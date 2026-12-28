@@ -27,6 +27,7 @@
 #      and zstd is not installed, unless --allow-missing-zstd is passed). If cprxd is
 #      present, FAILS CLOSED unless it is an ARMv7 LE ELF with DT_NEEDED libdbus-1.so.3
 #      AND embeds BOTH ec884348-cd41-40a2-9727-575d50bf1fd3 AND bluez_profiles_ready.
+#      Check the resolved WL128x NVS length (1,113 B) in radio images and the early slot archive.
 #   6. Payload caps & retired-bloat guard: Two-Stage Stage 1 MZD1 <= 256 KiB +
 #      stage2-overlay <= 12 MiB (or Live-USB kernel+DTB <= 16 MiB, initramfs <= 64 MiB),
 #      and ZERO retired `mzd_boot_initramfs` manifest keys or `mzd-boot-*.cpio*` files.

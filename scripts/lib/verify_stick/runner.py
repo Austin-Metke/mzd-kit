@@ -361,6 +361,7 @@ def check_cprxd_and_mesa(
             allow_missing_zstd,
             canonical_vault,
             retired_vault,
+            is_slot=(ir_rel == root_kv.get("slot_initramfs")),
         )
         cprxd_checked += checked_n
         total_skipped_zstd_frames += skipped_n

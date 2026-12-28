@@ -23,6 +23,9 @@ from verify_stick.report import (
     MZD1_STUB_OFF,
     MZD1_ZIMAGE_MAGIC,
     SLOT_INITRAMFS_REQUIRED_FIRMWARE,
+    WL128X_FW,
+    WL128X_NVS,
+    WL128X_NVS_BYTES,
 )
 
 
@@ -215,8 +218,32 @@ def verify_slot_initramfs_file(report, path, label, zstd_cmd, allow_missing_zstd
         if not verify_static_musl_arm_elf_bytes(report, files_map["init"], f"{label}:/init"):
             return
 
+    missing_or_bad = firmware_errors(files_map, symlinks_map, SLOT_INITRAMFS_REQUIRED_FIRMWARE)
+    if missing_or_bad:
+        report.fail(
+            f"{label}: slot_initramfs missing/invalid required early-probe firmware "
+            + ", ".join(missing_or_bad)
+        )
+        return
+
+    report.ok(
+        f"{label}: verified Stage 1 slot_initramfs ({sz} B, valid archive + "
+        f"{len(SLOT_INITRAMFS_REQUIRED_FIRMWARE)}/{len(SLOT_INITRAMFS_REQUIRED_FIRMWARE)} "
+        f"required early-probe /lib/firmware/ blobs)"
+    )
+
+
+def verify_radio_nvs(report, files_map, symlinks_map, label):
+    """Fail closed when WL128x radio firmware/NVS is present without a valid 1,113-byte NVS."""
+    # Minimal guests without Wi-Fi are valid. Check layout length, not RF calibration.
+    if any(p in files_map or p in symlinks_map for p in (WL128X_NVS, WL128X_FW)):
+        for error in firmware_errors(files_map, symlinks_map, (WL128X_NVS,)):
+            report.fail(f"{label}: {error}")
+
+
+def firmware_errors(files_map, symlinks_map, required):
     missing_or_bad = []
-    for req in SLOT_INITRAMFS_REQUIRED_FIRMWARE:
+    for req in required:
         cur = req
         hops = 0
         seen = set()
@@ -246,17 +273,8 @@ def verify_slot_initramfs_file(report, path, label, zstd_cmd, allow_missing_zstd
                 missing_or_bad.append(f"/{req} (missing)")
         elif len(files_map[cur]) == 0:
             missing_or_bad.append(f"/{req} (empty 0-byte firmware blob)")
-
-    if missing_or_bad:
-        report.fail(
-            f"{label}: slot_initramfs missing/invalid required early-probe firmware "
-            f"(wl12xx/hci-ti/coda960/cfg80211 fail -ENOENT before switch_root!): "
-            + ", ".join(missing_or_bad)
-        )
-        return
-
-    report.ok(
-        f"{label}: verified Stage 1 slot_initramfs ({sz} B, valid archive + "
-        f"{len(SLOT_INITRAMFS_REQUIRED_FIRMWARE)}/{len(SLOT_INITRAMFS_REQUIRED_FIRMWARE)} "
-        f"required early-probe /lib/firmware/ blobs)"
-    )
+        elif req == WL128X_NVS and len(files_map[cur]) != WL128X_NVS_BYTES:
+            missing_or_bad.append(
+                f"/{req} resolves to /{cur} ({len(files_map[cur])} bytes, expected {WL128X_NVS_BYTES})"
+            )
+    return missing_or_bad

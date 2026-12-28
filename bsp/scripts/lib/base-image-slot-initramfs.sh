@@ -320,8 +320,6 @@ elif has_entry("lib/firmware/v4l-coda960-imx6q.bin") and not has_entry("lib/firm
     symlinks["lib/firmware/vpu_fw_imx6q.bin"] = "v4l-coda960-imx6q.bin"
 if has_entry("lib/firmware/vpu_fw_imx6q.bin") and not has_entry("lib/firmware/vpu/vpu_fw_imx6q.bin"):
     symlinks["lib/firmware/vpu/vpu_fw_imx6q.bin"] = "../vpu_fw_imx6q.bin"
-if has_entry("lib/firmware/ti-connectivity/wl1271-nvs.bin") and not has_entry("lib/firmware/ti-connectivity/wl128x-nvs.bin"):
-    symlinks["lib/firmware/ti-connectivity/wl128x-nvs.bin"] = "wl1271-nvs.bin"
 if has_entry("lib/firmware/ti-connectivity/TI128x_INIT.bts") and not has_entry("lib/firmware/ti-connectivity/TIInit_10.6.15.bts"):
     symlinks["lib/firmware/ti-connectivity/TIInit_10.6.15.bts"] = "TI128x_INIT.bts"
 
@@ -357,8 +355,9 @@ for sym_rel, sym_tgt in sorted(symlinks.items()):
             f"ERROR: slot-initramfs firmware symlink escapes lib/firmware/: {sym_rel} -> {sym_tgt}"
         )
 
+WL128X_NVS = "lib/firmware/ti-connectivity/wl128x-nvs.bin"
 REQUIRED_FW = (
-    "lib/firmware/ti-connectivity/wl128x-nvs.bin",
+    WL128X_NVS,
     "lib/firmware/ti-connectivity/TIInit_10.6.15.bts",
     "lib/firmware/v4l-coda960-imx6q.bin",
     "lib/firmware/regulatory.db",
@@ -370,6 +369,10 @@ for req in REQUIRED_FW:
     tgt, blob = resolve_in_archive(req, required_prefix="lib/firmware/")
     if tgt is None or not blob:
         missing_fw.append(req)
+    elif req == WL128X_NVS and len(blob) != 1113:
+        raise SystemExit(
+            f"ERROR: slot-initramfs {req} resolves to {tgt} ({len(blob)} bytes, expected 1113)"
+        )
 if missing_fw:
     raise SystemExit(
         "ERROR: slot-initramfs missing required early-probe firmware blob(s): "

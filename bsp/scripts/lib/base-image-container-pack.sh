@@ -205,8 +205,16 @@ fi
 # Note: Linux wlcore/main.c selects wl128x-fw-5-sr.bin for all single-VIF (last_vif_count <= 1) AP & STA modes;
 # multi-role (-mr) firmware is only requested for concurrent multi-VIF (> 1) and is omitted to save 361 KiB.
 cp -f /scratch/wl128x-fw5/wl128x-fw-5-sr.bin "$STAGE/lib/firmware/ti-connectivity/"
-cp -f /scratch/cmu-bins/lib/firmware/ti-connectivity/wl1271-nvs.bin "$STAGE/lib/firmware/ti-connectivity/wl1271-nvs.bin"
-ln -sf wl1271-nvs.bin "$STAGE/lib/firmware/ti-connectivity/wl128x-nvs.bin"
+ti_fw="$STAGE/lib/firmware/ti-connectivity"
+cp --remove-destination /scratch/cmu-bins/lib/firmware/ti-connectivity/wl1271-nvs.bin "$ti_fw/wl1271-nvs.bin"
+cp --remove-destination /scratch/cmu-bins/lib/firmware/ti-connectivity/wl128x-nvs.bin "$ti_fw/wl128x-nvs.bin"
+ln -sf wl1271-nvs.bin "$ti_fw/wl127x-nvs.bin"
+# wlcore rejects the 912-byte WL127x layout even if it is named wl128x-nvs.bin.
+nvs_bytes=$(wc -c < "$ti_fw/wl128x-nvs.bin" | tr -d '[:space:]')
+if [ "$nvs_bytes" -ne 1113 ]; then
+  echo "ERROR: wl128x-nvs.bin is $nvs_bytes bytes, expected 1113. Rebuild the Bookworm sysroot." >&2
+  exit 1
+fi
 if [ -f /scratch/cmu-bins/lib/firmware/TI128x_INIT.bts ]; then
   cp -f /scratch/cmu-bins/lib/firmware/TI128x_INIT.bts "$STAGE/lib/firmware/ti-connectivity/TI128x_INIT.bts"
   # Use Mazda 2017 automotive TI128x_INIT.bts (TI_P6_15.113) for hci_ll TIInit_10.6.15.bts as well (#41 P0-1)
