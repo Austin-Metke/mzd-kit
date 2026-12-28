@@ -9,13 +9,13 @@
 //!
 //! Half-duplex MAX9259/MAX9264 UART1 safety (`bsp/mazda-gen1/patches/0002-imx-uart-honor-cread-rxen-for-half-duplex.patch`):
 //! - `CREAD` stays CLEARED (`UCR2_RXEN=0`, `UCR1_RRDYEN=0`) at idle, during `send_cold_wake()`,
-//!   during `set_brightness()`, and across `LVDS_TOUCH_POLL_CMD` TX so periodic 49.94 Hz display
-//!   reverse-channel sync pulses never trigger the i.MX6 UART1 0xFF-flood soft reset.
+//!   during `set_brightness()`, and across `LVDS_TOUCH_POLL_CMD` TX to avoid exposing the
+//!   i.MX6 receiver to display sync pulses that can trigger a UART1 0xFF-flood soft reset.
 //! - `CREAD=1` is enabled strictly for the bounded `4.5 ms` reply window after TX shift finishes,
 //!   and immediately cleared back to `CREAD=0` as soon as the reply frame decodes or times out.
 //! - On ARMv7 i.MX6Q `/dev/ttymxc0`, optional `/dev/mem` MMIO additionally parks `CSI0_DATA11`
 //!   at `ALT5` (`GPIO5_IO29`) outside RX, phase-locks 100 Hz polls into the quiet `[+4.5 ms, +13.0 ms]`
-//!   slots between the 49.94 Hz double `262 us` display pulses, and gates RX turnaround on hardware
+//!   slots between display pulses (nominally 49.94 Hz), and gates RX turnaround on hardware
 //!   `UART1_USR2.TXDC == 1`.
 //! - `VMIN=1, VTIME=0` ensures Linux `n_tty_poll()` truly blocks until `>= 1` byte arrives instead
 //!   of returning spurious `POLLIN` + `read() == 0`.

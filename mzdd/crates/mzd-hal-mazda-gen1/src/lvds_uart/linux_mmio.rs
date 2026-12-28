@@ -36,6 +36,19 @@ const UART1_BASE: libc::off_t = 0x0202_0000;
 const UART1_USR2_OFF: usize = 0x98 / 4;
 const USR2_TXDC: u32 = 1 << 3;
 
+/// Aggregate LVDS UART1 link & reply telemetry counters reported every 30 s outside the RX window.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct PollStats {
+    pub(super) since_ms: Option<u32>,
+    pub(super) sync_hits: u32,
+    pub(super) sync_misses: u32,
+    pub(super) valid: u32,
+    pub(super) timeouts: u32,
+    pub(super) invalid: u32,
+    pub(super) bus_busy: u32,
+    pub(super) tx_errors: u32,
+}
+
 /// Read an LVDS touch reply frame from a non-blocking Unix FD using event-driven `libc::poll()`
 /// bounded strictly by `max_wait` (zero `250 us` busy-sleep loops!).
 ///
@@ -52,6 +65,16 @@ pub fn read_touch_frame_polled(
     seq_counter: &mut u32,
     max_wait: Duration,
 ) -> (Option<TouchFrameBatch>, u32) {
+    read_touch_reply(fd, ts_ms, seq_counter, max_wait, &mut PollStats::default())
+}
+
+pub(super) fn read_touch_reply(
+    fd: RawFd,
+    ts_ms: u32,
+    seq_counter: &mut u32,
+    max_wait: Duration,
+    stats: &mut PollStats,
+) -> (Option<TouchFrameBatch>, u32) {
     let mut rx = [0u8; 64];
     let mut got = 0usize;
     let mut poll_calls = 0u32;
@@ -61,6 +84,7 @@ pub fn read_touch_frame_polled(
     while got < rx.len() {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
+            stats.timeouts = stats.timeouts.saturating_add(1);
             break;
         }
         // Round up to whole milliseconds (min 1 ms, bounded by max_wait ceiling) for libc::poll().
@@ -80,6 +104,7 @@ pub fn read_touch_frame_polled(
             break;
         }
         if rc == 0 {
+            stats.timeouts = stats.timeouts.saturating_add(1);
             break;
         }
         if (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
@@ -100,6 +125,7 @@ pub fn read_touch_frame_polled(
         if n > 0 {
             got += n as usize;
             if let Some(batch) = decode_touch_frame(&rx[..got], ts_ms, seq_counter) {
+                stats.valid = stats.valid.saturating_add(1);
                 return (Some(batch), poll_calls);
             }
         } else if n == 0 {
@@ -113,6 +139,7 @@ pub fn read_touch_frame_polled(
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_micros(200));
             if nap.is_zero() {
+                stats.timeouts = stats.timeouts.saturating_add(1);
                 break;
             }
             thread::sleep(nap);
@@ -128,10 +155,12 @@ pub fn read_touch_frame_polled(
         }
     }
 
-    (
-        decode_touch_frame(&rx[..got], ts_ms, seq_counter),
-        poll_calls,
-    )
+    // Every successful read above already attempted a decode. A partial or corrupt
+    // reply can also time out while waiting for a valid frame.
+    if got > 0 {
+        stats.invalid = stats.invalid.saturating_add(1);
+    }
+    (None, poll_calls)
 }
 
 /// RAII owning controller for optional i.MX6Q `/dev/mem` mappings (`IOMUXC`, `GPIO5`, `UART1`)

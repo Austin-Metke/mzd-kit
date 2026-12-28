@@ -737,3 +737,161 @@ fn pty_lvds_uart_end_to_end_zero_contact_lift_and_stale_timeout_release() {
 fn lvds_int_gpio_matches_imx6_gpio6_io05() {
     assert_eq!(LVDS_INT_GPIO, (6 - 1) * 32 + 5);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recovery_period_us_converges_and_preserves_on_ambiguous_or_out_of_range_intervals() {
+    use super::linux_uart::recovery_period_us;
+
+    // 28 cycles of a 50.00 Hz (20,000 us) Mazda6 display measured from 20,025 us default.
+    assert_eq!(recovery_period_us(28 * 20_000, 20_025), 20_000);
+    // 26 cycles of a 49.94 Hz (20,025 us) Mazda3 display stays locked to 20,025 us.
+    assert_eq!(recovery_period_us(26 * 20_025, 20_025), 20_025);
+    // Boundary cycle counts (20 and 40) within [19_800, 20_250] accept cleanly.
+    assert_eq!(recovery_period_us(20 * 19_800, 20_025), 19_800);
+    assert_eq!(recovery_period_us(40 * 20_250, 20_025), 20_250);
+    // Too short (< 20 cycles) or long-touch ambiguous (> 40 cycles) preserves learned period.
+    assert_eq!(recovery_period_us(19 * 20_000, 20_000), 20_000);
+    assert_eq!(recovery_period_us(41 * 20_025, 20_000), 20_000);
+    assert_eq!(recovery_period_us(500 * 20_000, 20_000), 20_000);
+    // Out-of-range measured period preserves existing learned period rather than jumping.
+    assert_eq!(recovery_period_us(26 * 19_700, 20_000), 20_000);
+    assert_eq!(recovery_period_us(26 * 20_300, 20_000), 20_000);
+    // Zero period_us guard falls back cleanly to DEFAULT_DISPLAY_PERIOD_US (20,025 us).
+    assert_eq!(recovery_period_us(560_000, 0), 20_025);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pulse_edge_detector_locks_normal_and_rejects_mid_pulse_doublet() {
+    use super::linux_uart::PulseEdgeDetector;
+    use std::time::Instant;
+
+    let t0 = Instant::now();
+    let at = |us: u64| t0 + Duration::from_micros(us);
+
+    // 1. Normal resync (min_high_us = 0) with clean HIGH -> 262 us LOW -> HIGH detects pulse 1.
+    let mut det = PulseEdgeDetector::new(0);
+    assert_eq!(det.step(true, at(0)), None);
+    assert_eq!(det.step(false, at(500)), None);
+    assert_eq!(det.step(false, at(700)), None);
+    assert_eq!(det.step(true, at(762)), Some(at(500)));
+
+    // 2. Normal resync entered mid-pulse 1 (pin already LOW before arming) must promote
+    //    required_high_us to PULSE1_MIN_HIGH_US (2 ms), reject pulse 2 (~1.15 ms later),
+    //    and accept next cycle's pulse 1 after the 18.3 ms quiet interval.
+    let mut det = PulseEdgeDetector::new(0);
+    for (high, us) in [
+        (false, 0),
+        (true, 100),
+        (true, 1_250),
+        (false, 1_260),
+        (true, 1_522),
+        (true, 3_600),
+        (false, 20_000),
+    ] {
+        assert_eq!(det.step(high, at(us)), None);
+    }
+    assert_eq!(det.step(true, at(20_262)), Some(at(20_000)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pulse_edge_detector_rejects_pulse2_after_clipped_low_and_full_scan_gap() {
+    use super::linux_uart::{PulseEdgeDetector, PULSE1_MIN_HIGH_US};
+    use std::time::Instant;
+
+    let t0 = Instant::now();
+    let at = |us: u64| t0 + Duration::from_micros(us);
+
+    // 1. Normal resync (min_high_us = 0) where pulse 1 is jitter-clipped (< 150 us) MUST
+    //    also promote required_high_us to PULSE1_MIN_HIGH_US so pulse 2 (~1.15 ms later)
+    //    cannot immediately re-arm and alias pulse 1.
+    let mut det = PulseEdgeDetector::new(0);
+    for (high, us) in [
+        (true, 0),
+        (false, 500),
+        (true, 600),
+        (true, 1_750),
+        (false, 1_760),
+        (true, 2_022),
+        (true, 4_100),
+        (false, 20_500),
+    ] {
+        assert_eq!(det.step(high, at(us)), None);
+    }
+    assert_eq!(det.step(true, at(20_762)), Some(at(20_500)));
+
+    // 2. Full-period scan (min_high_us = PULSE1_MIN_HIGH_US) starting in the 1.15 ms doublet gap
+    //    ignores pulse 2 and locks cleanly on the next cycle's pulse 1.
+    let mut det = PulseEdgeDetector::new(PULSE1_MIN_HIGH_US);
+    for (high, us) in [
+        (true, 0),
+        (true, 1_150),
+        (false, 1_200),
+        (true, 1_462),
+        (true, 3_500),
+        (false, 19_800),
+    ] {
+        assert_eq!(det.step(high, at(us)), None);
+    }
+    assert_eq!(det.step(true, at(20_062)), Some(at(19_800)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn read_touch_reply_accounts_valid_timeout_and_invalid_stats() {
+    use super::linux_mmio::{read_touch_reply, PollStats};
+
+    let mut fds = [0 as libc::c_int; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let (rfd, wfd) = (fds[0], fds[1]);
+    unsafe {
+        let flags = libc::fcntl(rfd, libc::F_GETFL);
+        assert!(flags >= 0);
+        assert_eq!(libc::fcntl(rfd, libc::F_SETFL, flags | libc::O_NONBLOCK), 0);
+    }
+
+    let mut seq = 0u32;
+    let mut stats = PollStats::default();
+
+    // 1. Silent pipe -> timeout=1, invalid=0, valid=0.
+    let (res, _) = read_touch_reply(rfd, 100, &mut seq, Duration::from_millis(4), &mut stats);
+    assert!(res.is_none());
+    assert_eq!(stats.timeouts, 1);
+    assert_eq!(stats.invalid, 0);
+    assert_eq!(stats.valid, 0);
+
+    // 2. Truncated / corrupt bytes -> timeout increments AND invalid increments.
+    let junk = [0x79u8, 0x05, 0xde, 0xad];
+    unsafe {
+        assert_eq!(
+            libc::write(wfd, junk.as_ptr() as *const libc::c_void, junk.len()),
+            junk.len() as isize
+        );
+    }
+    let (res, _) = read_touch_reply(rfd, 110, &mut seq, Duration::from_millis(4), &mut stats);
+    assert!(res.is_none());
+    assert_eq!(stats.timeouts, 2);
+    assert_eq!(stats.invalid, 1);
+    assert_eq!(stats.valid, 0);
+
+    // 3. Valid touch reply -> valid=1, timeouts & invalid unchanged.
+    let pkt = build_touch_pkt(300, 200, 0x10);
+    unsafe {
+        assert_eq!(
+            libc::write(wfd, pkt.as_ptr() as *const libc::c_void, pkt.len()),
+            pkt.len() as isize
+        );
+    }
+    let (res, _) = read_touch_reply(rfd, 120, &mut seq, Duration::from_millis(20), &mut stats);
+    assert!(res.is_some());
+    assert_eq!(stats.valid, 1);
+    assert_eq!(stats.timeouts, 2);
+    assert_eq!(stats.invalid, 1);
+
+    unsafe {
+        libc::close(rfd);
+        libc::close(wfd);
+    }
+}
