@@ -16,11 +16,9 @@ use super::{
     yield_reason_name,
 };
 use mzd_protocol::{
-    AudioEqParam, AudioStream, BluetoothDevice, DisplayPowerMode, GuestStorageBacking, HalAck,
-    HalEvent, HalFrame, HalHello, IgnitionState, InputKind, InterlockBlock, MzdInputEvent,
-    PowerPhase, RadioBand, RotaryId, VehicleGear, VehicleSettingValue, VolumeUiEvent,
-    INPUT_FLAG_REPEAT, INPUT_FLAG_REVERSE_ACTIVE, INPUT_FLAG_SIM, INPUT_FLAG_STEALTH_DARK,
-    INPUT_FLAG_WAKE_CONSUMED,
+    AudioEqParam, HalAck, HalEvent, HalFrame, HalHello, InputKind, MzdInputEvent, RotaryId,
+    VehicleSettingValue, INPUT_FLAG_REPEAT, INPUT_FLAG_REVERSE_ACTIVE, INPUT_FLAG_SIM,
+    INPUT_FLAG_STEALTH_DARK, INPUT_FLAG_WAKE_CONSUMED,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -131,170 +129,21 @@ fn format_hello_text(h: &HalHello) -> String {
     )
 }
 
-fn format_audio_text(
-    streams: (AudioStream, AudioStream),
-    vols: (u8, u8, u8, u8, u8),
-    flags: (bool, bool, bool, bool),
-    eq: &BTreeMap<AudioEqParam, i8>,
-) -> String {
-    let (active_stream, latched_stream) = streams;
-    let (volume, media_volume, nav_volume, call_volume, max_volume) = vols;
-    let (muted, ducked, mic_enabled, bose_amp) = flags;
-    let mut s = format!(
-        "[hal]   audio vol={volume}/{max_volume} active={} latched={} media={media_volume} nav={nav_volume} call={call_volume} muted={muted} ducked={ducked} mic={mic_enabled} bose={bose_amp}",
-        stream_name(active_stream as u8),
-        stream_name(latched_stream as u8),
-    );
-    if !eq.is_empty() {
-        s.push_str(" eq={");
-        for (i, (k, v)) in eq.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            let _ = write!(s, "{}={v}", eq_param_name(*k));
-        }
-        s.push('}');
+fn append_eq_text(out: &mut String, eq: &BTreeMap<AudioEqParam, i8>) {
+    if eq.is_empty() {
+        return;
     }
-    s
-}
-
-fn format_display_text(
-    backlight_pct: u8,
-    scrim_alpha: u8,
-    flags: (bool, bool, bool, bool),
-    last_wake: Option<&str>,
-) -> String {
-    let (night_mode, screen_off, drm_failover, reverse_override) = flags;
-    format!(
-        "[hal]   display backlight={backlight_pct}% scrim={scrim_alpha} night={night_mode} screen_off={screen_off} drm_failover={drm_failover} rev_override={reverse_override} wake={}",
-        last_wake.unwrap_or("-")
-    )
-}
-
-fn format_power_text(
-    acc_on: bool,
-    ignition: IgnitionState,
-    battery_mv: Option<u16>,
-    flags: (bool, bool, bool, bool, bool),
-    power_phase: PowerPhase,
-    display_power_mode: DisplayPowerMode,
-) -> String {
-    let (prewake_active, stealth_dark, quiescing, power_hold_active, battery_fresh) = flags;
-    format!(
-        "[hal]   power acc={acc_on} ign={} batt_mv={} fresh={battery_fresh} hold={power_hold_active} phase={} display_mode={} prewake={prewake_active} stealth={stealth_dark} quiescing={quiescing}",
-        ignition_name(ignition as u8),
-        battery_mv
-            .map(|m| m.to_string())
-            .unwrap_or_else(|| "unknown".into()),
-        power_phase_name(power_phase),
-        display_power_mode_name(display_power_mode),
-    )
-}
-
-fn format_vehicle_text(
-    speed_kph_x10: u16,
-    gear: VehicleGear,
-    parking_brake: bool,
-    steering_deg_x10: i16,
-    night_mode: bool,
-    dimmer_level: u8,
-) -> String {
-    format!(
-        "[hal]   vehicle speed={:.1}kph gear={} brake={parking_brake} steer={:+.1}deg night={night_mode} dimmer={dimmer_level}",
-        f32::from(speed_kph_x10) * 0.1,
-        gear_name(gear as u8),
-        f32::from(steering_deg_x10) * 0.1,
-    )
-}
-
-fn format_tuner_text(
-    band: RadioBand,
-    freq_khz: u32,
-    text_meta: (Option<&str>, Option<&str>, Option<&str>),
-    stereo: bool,
-    signal: u8,
-    hd_subchannel: Option<u8>,
-) -> String {
-    let (station, radio_text, pty) = text_meta;
-    format!(
-        "[hal]   tuner band={} freq={freq_khz}kHz sig={signal} stereo={stereo} hd={} station={} text={} pty={}",
-        band_name(band),
-        hd_subchannel
-            .map(|h| h.to_string())
-            .unwrap_or_else(|| "-".into()),
-        station.unwrap_or("-"),
-        radio_text.unwrap_or("-"),
-        pty.unwrap_or("-")
-    )
-}
-
-fn format_bluetooth_text(
-    adapter_name: &str,
-    flags: (bool, bool, bool),
-    remaining_s: u16,
-    devices: &[BluetoothDevice],
-    fault: Option<&str>,
-) -> String {
-    let (discoverable, pairable, bt_ready) = flags;
-    format!(
-        "[hal]   bluetooth adapter={adapter_name} ready={bt_ready} disc={discoverable}({remaining_s}s) pair={pairable} devices={} fault={}",
-        devices.len(),
-        fault.unwrap_or("-")
-    )
-}
-
-fn format_lifecycle_text(
-    storage: GuestStorageBacking,
-    flags: (bool, bool, bool, bool),
-    interlock_block: InterlockBlock,
-) -> String {
-    let (can_reboot_stock, can_uninstall, usb_update_ready, first_boot_notice) = flags;
-    format!(
-        "[hal]   lifecycle storage={} reboot_stock={can_reboot_stock} uninstall={can_uninstall} usb_upd={usb_update_ready} first_boot={first_boot_notice} interlock={}",
-        storage_name(storage),
-        interlock_name(interlock_block)
-    )
-}
-
-fn format_volume_ui_text(ui: &VolumeUiEvent) -> String {
-    format!(
-        "[hal]   volume_ui display={} latched={} level={}/{} muted={} user_initiated={} origin={}",
-        stream_name(ui.display_stream as u8),
-        stream_name(ui.latched_stream as u8),
-        ui.level,
-        ui.max_level,
-        ui.music_muted,
-        ui.user_initiated,
-        volume_origin_name(ui.event_origin)
-    )
-}
-
-fn format_vehicle_setting_text(key_id: u16, key: &str, value: VehicleSettingValue) -> String {
-    match value {
-        VehicleSettingValue::Bool(b) => {
-            format!("[hal]   vehicle_setting id={key_id} {key}={b}")
+    out.push_str(" eq={");
+    for (i, (k, v)) in eq.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
         }
-        VehicleSettingValue::Int(v) => {
-            format!("[hal]   vehicle_setting id={key_id} {key}={v}")
-        }
+        let _ = write!(out, "{}={v}", eq_param_name(*k));
     }
+    out.push('}');
 }
 
-fn format_flight_recorder_text(
-    chunk_index: u16,
-    total_chunks: u16,
-    total_entries: u32,
-    dropped_entries: u32,
-    text: &str,
-) -> String {
-    format!(
-        "[hal]   flight_recorder chunk={}/{total_chunks} entries={total_entries} dropped={dropped_entries} bytes={}",
-        chunk_index + 1,
-        text.len()
-    )
-}
-
-fn format_core_event_text(ev: &HalEvent) -> String {
+fn format_av_display_event_text(ev: &HalEvent) -> String {
     match ev {
         HalEvent::Reverse { engaged, source } => format!(
             "[hal]   reverse engaged={engaged} source={}",
@@ -322,18 +171,15 @@ fn format_core_event_text(ev: &HalEvent) -> String {
             mic_enabled,
             bose_amp,
             eq,
-        } => format_audio_text(
-            (*active_stream, *latched_stream),
-            (
-                *volume,
-                *media_volume,
-                *nav_volume,
-                *call_volume,
-                *max_volume,
-            ),
-            (*muted, *ducked, *mic_enabled, *bose_amp),
-            eq,
-        ),
+        } => {
+            let mut s = format!(
+                "[hal]   audio vol={volume}/{max_volume} active={} latched={} media={media_volume} nav={nav_volume} call={call_volume} muted={muted} ducked={ducked} mic={mic_enabled} bose={bose_amp}",
+                stream_name(*active_stream as u8),
+                stream_name(*latched_stream as u8),
+            );
+            append_eq_text(&mut s, eq);
+            s
+        }
         HalEvent::Display {
             backlight_pct,
             scrim_alpha,
@@ -342,12 +188,16 @@ fn format_core_event_text(ev: &HalEvent) -> String {
             drm_failover,
             reverse_override,
             last_wake,
-        } => format_display_text(
-            *backlight_pct,
-            *scrim_alpha,
-            (*night_mode, *screen_off, *drm_failover, *reverse_override),
-            last_wake.as_deref(),
+        } => format!(
+            "[hal]   display backlight={backlight_pct}% scrim={scrim_alpha} night={night_mode} screen_off={screen_off} drm_failover={drm_failover} rev_override={reverse_override} wake={}",
+            last_wake.as_deref().unwrap_or("-")
         ),
+        _ => unreachable!("non-AV/display event passed to format_av_display_event_text"),
+    }
+}
+
+fn format_power_watchdog_event_text(ev: &HalEvent) -> String {
+    match ev {
         HalEvent::Power {
             acc_on,
             ignition,
@@ -359,19 +209,14 @@ fn format_core_event_text(ev: &HalEvent) -> String {
             battery_fresh,
             power_phase,
             display_power_mode,
-        } => format_power_text(
-            *acc_on,
-            *ignition,
-            *battery_mv,
-            (
-                *prewake_active,
-                *stealth_dark,
-                *quiescing,
-                *power_hold_active,
-                *battery_fresh,
-            ),
-            *power_phase,
-            *display_power_mode,
+        } => format!(
+            "[hal]   power acc={acc_on} ign={} batt_mv={} fresh={battery_fresh} hold={power_hold_active} phase={} display_mode={} prewake={prewake_active} stealth={stealth_dark} quiescing={quiescing}",
+            ignition_name(*ignition as u8),
+            battery_mv
+                .map(|m| m.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            power_phase_name(*power_phase),
+            display_power_mode_name(*display_power_mode),
         ),
         HalEvent::DoorUnlockWake => "[hal]   door_unlock_wake".to_string(),
         HalEvent::ShutdownRequested {
@@ -384,7 +229,7 @@ fn format_core_event_text(ev: &HalEvent) -> String {
         HalEvent::WatchdogHeartbeat { seq, uptime_ms } => {
             format!("[hal]   watchdog_heartbeat seq={seq} uptime_ms={uptime_ms}")
         }
-        _ => unreachable!("non-core event passed to format_core_event_text"),
+        _ => unreachable!("non-power/watchdog event passed to format_power_watchdog_event_text"),
     }
 }
 
@@ -397,13 +242,11 @@ fn format_media_bt_event_text(ev: &HalEvent) -> String {
             steering_deg_x10,
             night_mode,
             dimmer_level,
-        } => format_vehicle_text(
-            *speed_kph_x10,
-            *gear,
-            *parking_brake,
-            *steering_deg_x10,
-            *night_mode,
-            *dimmer_level,
+        } => format!(
+            "[hal]   vehicle speed={:.1}kph gear={} brake={parking_brake} steer={:+.1}deg night={night_mode} dimmer={dimmer_level}",
+            f32::from(*speed_kph_x10) * 0.1,
+            gear_name(*gear as u8),
+            f32::from(*steering_deg_x10) * 0.1,
         ),
         HalEvent::Tuner {
             band,
@@ -414,13 +257,15 @@ fn format_media_bt_event_text(ev: &HalEvent) -> String {
             stereo,
             signal,
             hd_subchannel,
-        } => format_tuner_text(
-            *band,
-            *freq_khz,
-            (station.as_deref(), radio_text.as_deref(), pty.as_deref()),
-            *stereo,
-            *signal,
-            *hd_subchannel,
+        } => format!(
+            "[hal]   tuner band={} freq={freq_khz}kHz sig={signal} stereo={stereo} hd={} station={} text={} pty={}",
+            band_name(*band),
+            hd_subchannel
+                .map(|h| h.to_string())
+                .unwrap_or_else(|| "-".into()),
+            station.as_deref().unwrap_or("-"),
+            radio_text.as_deref().unwrap_or("-"),
+            pty.as_deref().unwrap_or("-")
         ),
         HalEvent::Bluetooth {
             adapter_name,
@@ -430,12 +275,10 @@ fn format_media_bt_event_text(ev: &HalEvent) -> String {
             bt_ready,
             devices,
             fault,
-        } => format_bluetooth_text(
-            adapter_name,
-            (*discoverable, *pairable, *bt_ready),
-            *remaining_s,
-            devices,
-            fault.as_deref(),
+        } => format!(
+            "[hal]   bluetooth adapter={adapter_name} ready={bt_ready} disc={discoverable}({remaining_s}s) pair={pairable} devices={} fault={}",
+            devices.len(),
+            fault.as_deref().unwrap_or("-")
         ),
         HalEvent::BtSspRequest {
             address,
@@ -450,9 +293,14 @@ fn format_media_bt_event_text(ev: &HalEvent) -> String {
             repaired,
         } => format_bt_bonded_text(mac, name, *connected, *repaired),
         HalEvent::BtPairingEnded { reason } => format_bt_pairing_ended_text(*reason),
-        HalEvent::VehicleSetting { key_id, key, value } => {
-            format_vehicle_setting_text(*key_id as u16, key, *value)
-        }
+        HalEvent::VehicleSetting { key_id, key, value } => match value {
+            VehicleSettingValue::Bool(b) => {
+                format!("[hal]   vehicle_setting id={} {key}={b}", *key_id as u16)
+            }
+            VehicleSettingValue::Int(v) => {
+                format!("[hal]   vehicle_setting id={} {key}={v}", *key_id as u16)
+            }
+        },
         _ => unreachable!("non-media/BT event passed to format_media_bt_event_text"),
     }
 }
@@ -466,17 +314,21 @@ fn format_lifecycle_event_text(ev: &HalEvent) -> String {
             usb_update_ready,
             first_boot_notice,
             interlock_block,
-        } => format_lifecycle_text(
-            *storage,
-            (
-                *can_reboot_stock,
-                *can_uninstall,
-                *usb_update_ready,
-                *first_boot_notice,
-            ),
-            *interlock_block,
+        } => format!(
+            "[hal]   lifecycle storage={} reboot_stock={can_reboot_stock} uninstall={can_uninstall} usb_upd={usb_update_ready} first_boot={first_boot_notice} interlock={}",
+            storage_name(*storage),
+            interlock_name(*interlock_block)
         ),
-        HalEvent::VolumeUi(ui) => format_volume_ui_text(ui),
+        HalEvent::VolumeUi(ui) => format!(
+            "[hal]   volume_ui display={} latched={} level={}/{} muted={} user_initiated={} origin={}",
+            stream_name(ui.display_stream as u8),
+            stream_name(ui.latched_stream as u8),
+            ui.level,
+            ui.max_level,
+            ui.music_muted,
+            ui.user_initiated,
+            volume_origin_name(ui.event_origin)
+        ),
         HalEvent::YieldDrmMaster {
             reason,
             deadline_ms,
@@ -490,12 +342,10 @@ fn format_lifecycle_event_text(ev: &HalEvent) -> String {
             total_entries,
             dropped_entries,
             text,
-        } => format_flight_recorder_text(
-            *chunk_index,
-            *total_chunks,
-            *total_entries,
-            *dropped_entries,
-            text,
+        } => format!(
+            "[hal]   flight_recorder chunk={}/{total_chunks} entries={total_entries} dropped={dropped_entries} bytes={}",
+            chunk_index + 1,
+            text.len()
         ),
         _ => unreachable!("non-lifecycle event passed to format_lifecycle_event_text"),
     }
@@ -506,11 +356,11 @@ fn format_hal_event_text(ev: &HalEvent) -> String {
         HalEvent::Reverse { .. }
         | HalEvent::Camera { .. }
         | HalEvent::Audio { .. }
-        | HalEvent::Display { .. }
-        | HalEvent::Power { .. }
+        | HalEvent::Display { .. } => format_av_display_event_text(ev),
+        HalEvent::Power { .. }
         | HalEvent::DoorUnlockWake
         | HalEvent::ShutdownRequested { .. }
-        | HalEvent::WatchdogHeartbeat { .. } => format_core_event_text(ev),
+        | HalEvent::WatchdogHeartbeat { .. } => format_power_watchdog_event_text(ev),
         HalEvent::Vehicle { .. }
         | HalEvent::Tuner { .. }
         | HalEvent::Bluetooth { .. }

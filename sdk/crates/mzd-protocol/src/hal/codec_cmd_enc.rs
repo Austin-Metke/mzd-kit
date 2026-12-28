@@ -2,6 +2,7 @@
 //! `HalCommand` binary wire encoder.
 
 use super::codec_extended::*;
+use super::codec_frame::finish_frame;
 use super::codec_sim::encode_sim_inject;
 use super::*;
 use crate::tlv::push_tlv_str;

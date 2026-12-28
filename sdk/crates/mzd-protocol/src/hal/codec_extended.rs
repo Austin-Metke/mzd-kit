@@ -4,7 +4,6 @@
 use super::codec_fixed::{read_i32_le, read_i64_le, read_u16_le, read_u32_le, read_u64_le};
 use super::*;
 use crate::tlv::{push_tlv_str, tlv_as_str, TlvIter};
-use crate::MAX_HAL_PAYLOAD_BYTES;
 
 pub(super) fn encode_keyless_driver_event(k: &KeylessDriverEvent) -> [u8; 20] {
     let mut p = [0u8; 20];
@@ -388,26 +387,6 @@ pub(super) fn decode_gnss_fix(payload: &[u8]) -> Result<GnssFixObservation, Prot
         hdop_e2,
         nmea_sentences,
     })
-}
-
-pub(super) fn finish_frame(
-    op: HalOpcode,
-    flags: u16,
-    status: u16,
-    id: u32,
-    payload: &[u8],
-) -> Result<Vec<u8>, ProtocolError> {
-    if payload.len() > MAX_HAL_PAYLOAD_BYTES {
-        return Err(ProtocolError::PayloadTooLarge {
-            max: MAX_HAL_PAYLOAD_BYTES,
-            actual: payload.len(),
-        });
-    }
-    let hdr = MzdHalHdr::new(op as u16, flags, status, id, payload.len() as u32);
-    let mut out = Vec::with_capacity(MZD_HAL_HDR_SIZE + payload.len());
-    out.extend_from_slice(&hdr.to_le_bytes());
-    out.extend_from_slice(payload);
-    Ok(out)
 }
 
 pub(super) fn encode_setting_payload(

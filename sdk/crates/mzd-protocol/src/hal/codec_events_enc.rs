@@ -3,12 +3,12 @@
 
 use super::codec_extended::*;
 use super::codec_fixed::*;
+use super::codec_frame::finish_frame;
 use super::*;
 use crate::layer1_ext::{
-    encode_bt_device_bonded, encode_bt_pairing_ended, DisplayPowerMode, POWER_FLAG_HAS_DISPLAY_MODE,
+    encode_bt_device_bonded, encode_bt_pairing_ended, POWER_FLAG_HAS_DISPLAY_MODE,
 };
 use crate::tlv::{push_tlv, push_tlv_str};
-use std::collections::BTreeMap;
 
 #[inline]
 fn event_frame(op: HalOpcode, payload: &[u8]) -> Result<Vec<u8>, ProtocolError> {
@@ -26,138 +26,7 @@ fn pack_flags(bits: &[(bool, u8)]) -> u8 {
     out
 }
 
-fn encode_audio_event(
-    active_stream: AudioStream,
-    latched_stream: AudioStream,
-    levels: [u8; 5],
-    flags: u8,
-    eq: &BTreeMap<AudioEqParam, i8>,
-) -> Result<Vec<u8>, ProtocolError> {
-    let mut p = Vec::with_capacity(12 + eq.len() * 8);
-    p.extend_from_slice(&[
-        active_stream as u8,
-        latched_stream as u8,
-        levels[0],
-        levels[1],
-        levels[2],
-        levels[3],
-        levels[4],
-        flags,
-        0,
-        0,
-        0,
-        0,
-    ]);
-    for (&param, &val) in eq {
-        push_tlv(&mut p, tlv_tags::EQ_ENTRY, &[param as u8, val as u8, 0, 0])?;
-    }
-    event_frame(HalOpcode::EvtAudio, &p)
-}
-
-fn encode_display_event(
-    backlight_pct: u8,
-    scrim_alpha: u8,
-    flags: u8,
-    last_wake: Option<&str>,
-) -> Result<Vec<u8>, ProtocolError> {
-    let mut p = Vec::with_capacity(24);
-    p.extend_from_slice(&[backlight_pct, scrim_alpha, flags, 0, 0, 0, 0, 0]);
-    if let Some(wake) = last_wake {
-        push_tlv_str(&mut p, tlv_tags::LAST_WAKE, wake)?;
-    }
-    event_frame(HalOpcode::EvtDisplay, &p)
-}
-
-fn encode_power_event(
-    ignition: IgnitionState,
-    flags: u8,
-    battery_mv: Option<u16>,
-    power_phase: PowerPhase,
-    display_power_mode: DisplayPowerMode,
-) -> Result<Vec<u8>, ProtocolError> {
-    let batt = battery_mv.unwrap_or(0).to_le_bytes();
-    let p = [
-        ignition as u8,
-        flags | POWER_FLAG_HAS_DISPLAY_MODE,
-        batt[0],
-        batt[1],
-        power_phase as u8,
-        display_power_mode as u8,
-        0,
-        0,
-    ];
-    event_frame(HalOpcode::EvtPower, &p)
-}
-
-fn encode_tuner_event(
-    band: RadioBand,
-    freq_khz: u32,
-    signal: u8,
-    hd_subchannel: Option<u8>,
-    stereo: bool,
-    texts: [Option<&str>; 3],
-) -> Result<Vec<u8>, ProtocolError> {
-    let mut p = Vec::with_capacity(64);
-    p.extend_from_slice(&freq_khz.to_le_bytes());
-    p.push(band as u8);
-    p.push(signal);
-    p.push(hd_subchannel.unwrap_or(0xFF));
-    p.push(u8::from(stereo));
-    p.extend_from_slice(&[0, 0, 0, 0]);
-    let tags = [
-        tlv_tags::STATION_NAME,
-        tlv_tags::RADIO_TEXT,
-        tlv_tags::PTY_TEXT,
-    ];
-    for (tag, val) in tags.into_iter().zip(texts) {
-        if let Some(s) = val {
-            push_tlv_str(&mut p, tag, s)?;
-        }
-    }
-    event_frame(HalOpcode::EvtTuner, &p)
-}
-
-fn encode_bluetooth_event(
-    adapter_name: &str,
-    remaining_s: u16,
-    flags: u8,
-    devices: &[BluetoothDevice],
-    fault: Option<&str>,
-) -> Result<Vec<u8>, ProtocolError> {
-    let mut p = Vec::with_capacity(64);
-    p.extend_from_slice(&remaining_s.to_le_bytes());
-    p.push(flags);
-    p.push(0);
-    p.extend_from_slice(&[0, 0, 0, 0]);
-    push_tlv_str(&mut p, tlv_tags::BT_ADAPTER_NAME, adapter_name)?;
-    for dev in devices {
-        push_bt_device_tlv(&mut p, dev)?;
-    }
-    if let Some(f) = fault {
-        push_tlv_str(&mut p, tlv_tags::BT_FAULT, f)?;
-    }
-    event_frame(HalOpcode::EvtBluetooth, &p)
-}
-
-fn encode_flight_recorder_event(
-    chunk_index: u16,
-    total_chunks: u16,
-    total_entries: u32,
-    dropped_entries: u32,
-    text: &str,
-) -> Result<Vec<u8>, ProtocolError> {
-    let mut p = Vec::with_capacity(16 + text.len());
-    p.extend_from_slice(&chunk_index.to_le_bytes());
-    p.extend_from_slice(&total_chunks.to_le_bytes());
-    p.extend_from_slice(&total_entries.to_le_bytes());
-    p.extend_from_slice(&dropped_entries.to_le_bytes());
-    if !text.is_empty() {
-        push_tlv_str(&mut p, tlv_tags::FLIGHT_LOG, text)?;
-    }
-    event_frame(HalOpcode::EvtFlightRecorder, &p)
-}
-
-fn encode_core_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
+fn encode_av_display_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
     match ev {
         HalEvent::Reverse { engaged, source } => event_frame(
             HalOpcode::EvtReverse,
@@ -184,24 +53,33 @@ fn encode_core_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             mic_enabled,
             bose_amp,
             eq,
-        } => encode_audio_event(
-            *active_stream,
-            *latched_stream,
-            [
+        } => {
+            let flags = pack_flags(&[
+                (*muted, 1 << 0),
+                (*ducked, 1 << 1),
+                (*mic_enabled, 1 << 2),
+                (*bose_amp, 1 << 3),
+            ]);
+            let mut p = Vec::with_capacity(12 + eq.len() * 8);
+            p.extend_from_slice(&[
+                *active_stream as u8,
+                *latched_stream as u8,
                 *volume,
                 *media_volume,
                 *nav_volume,
                 *call_volume,
                 *max_volume,
-            ],
-            pack_flags(&[
-                (*muted, 1 << 0),
-                (*ducked, 1 << 1),
-                (*mic_enabled, 1 << 2),
-                (*bose_amp, 1 << 3),
-            ]),
-            eq,
-        ),
+                flags,
+                0,
+                0,
+                0,
+                0,
+            ]);
+            for (&param, &val) in eq {
+                push_tlv(&mut p, tlv_tags::EQ_ENTRY, &[param as u8, val as u8, 0, 0])?;
+            }
+            event_frame(HalOpcode::EvtAudio, &p)
+        }
         HalEvent::Display {
             backlight_pct,
             scrim_alpha,
@@ -210,17 +88,26 @@ fn encode_core_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             drm_failover,
             reverse_override,
             last_wake,
-        } => encode_display_event(
-            *backlight_pct,
-            *scrim_alpha,
-            pack_flags(&[
+        } => {
+            let flags = pack_flags(&[
                 (*night_mode, 1 << 0),
                 (*screen_off, 1 << 1),
                 (*drm_failover, 1 << 2),
                 (*reverse_override, 1 << 3),
-            ]),
-            last_wake.as_deref(),
-        ),
+            ]);
+            let mut p = Vec::with_capacity(24);
+            p.extend_from_slice(&[*backlight_pct, *scrim_alpha, flags, 0, 0, 0, 0, 0]);
+            if let Some(wake) = last_wake {
+                push_tlv_str(&mut p, tlv_tags::LAST_WAKE, wake)?;
+            }
+            event_frame(HalOpcode::EvtDisplay, &p)
+        }
+        _ => unreachable!("non-AV/display event passed to encode_av_display_event"),
+    }
+}
+
+fn encode_power_watchdog_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
+    match ev {
         HalEvent::Power {
             acc_on,
             ignition,
@@ -232,20 +119,28 @@ fn encode_core_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             battery_fresh,
             power_phase,
             display_power_mode,
-        } => encode_power_event(
-            *ignition,
-            pack_flags(&[
+        } => {
+            let flags = pack_flags(&[
                 (*acc_on, 1 << 0),
                 (*prewake_active, 1 << 1),
                 (*stealth_dark, 1 << 2),
                 (*quiescing, 1 << 3),
                 (*power_hold_active, 1 << 4),
                 (*battery_fresh, 1 << 5),
-            ]),
-            *battery_mv,
-            *power_phase,
-            *display_power_mode,
-        ),
+            ]);
+            let batt = battery_mv.unwrap_or(0).to_le_bytes();
+            let p = [
+                *ignition as u8,
+                flags | POWER_FLAG_HAS_DISPLAY_MODE,
+                batt[0],
+                batt[1],
+                *power_phase as u8,
+                *display_power_mode as u8,
+                0,
+                0,
+            ];
+            event_frame(HalOpcode::EvtPower, &p)
+        }
         HalEvent::DoorUnlockWake => event_frame(HalOpcode::EvtDoorUnlockWake, &[]),
         HalEvent::ShutdownRequested {
             reason,
@@ -262,7 +157,7 @@ fn encode_core_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             p[8..16].copy_from_slice(&uptime_ms.to_le_bytes());
             event_frame(HalOpcode::EvtWatchdogHeartbeat, &p)
         }
-        _ => unreachable!("non-core event passed to encode_core_event"),
+        _ => unreachable!("non-power/watchdog event passed to encode_power_watchdog_event"),
     }
 }
 
@@ -293,14 +188,25 @@ fn encode_media_bt_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             stereo,
             signal,
             hd_subchannel,
-        } => encode_tuner_event(
-            *band,
-            *freq_khz,
-            *signal,
-            *hd_subchannel,
-            *stereo,
-            [station.as_deref(), radio_text.as_deref(), pty.as_deref()],
-        ),
+        } => {
+            let mut p = Vec::with_capacity(64);
+            p.extend_from_slice(&freq_khz.to_le_bytes());
+            p.push(*band as u8);
+            p.push(*signal);
+            p.push(hd_subchannel.unwrap_or(0xFF));
+            p.push(u8::from(*stereo));
+            p.extend_from_slice(&[0, 0, 0, 0]);
+            if let Some(s) = station {
+                push_tlv_str(&mut p, tlv_tags::STATION_NAME, s)?;
+            }
+            if let Some(s) = radio_text {
+                push_tlv_str(&mut p, tlv_tags::RADIO_TEXT, s)?;
+            }
+            if let Some(s) = pty {
+                push_tlv_str(&mut p, tlv_tags::PTY_TEXT, s)?;
+            }
+            event_frame(HalOpcode::EvtTuner, &p)
+        }
         HalEvent::Bluetooth {
             adapter_name,
             discoverable,
@@ -309,17 +215,26 @@ fn encode_media_bt_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             bt_ready,
             devices,
             fault,
-        } => encode_bluetooth_event(
-            adapter_name,
-            *remaining_s,
-            pack_flags(&[
+        } => {
+            let flags = pack_flags(&[
                 (*discoverable, BT_FLAG_DISCOVERABLE),
                 (*pairable, BT_FLAG_PAIRABLE),
                 (*bt_ready, BT_FLAG_READY),
-            ]),
-            devices,
-            fault.as_deref(),
-        ),
+            ]);
+            let mut p = Vec::with_capacity(64);
+            p.extend_from_slice(&remaining_s.to_le_bytes());
+            p.push(flags);
+            p.push(0);
+            p.extend_from_slice(&[0, 0, 0, 0]);
+            push_tlv_str(&mut p, tlv_tags::BT_ADAPTER_NAME, adapter_name)?;
+            for dev in devices {
+                push_bt_device_tlv(&mut p, dev)?;
+            }
+            if let Some(f) = fault {
+                push_tlv_str(&mut p, tlv_tags::BT_FAULT, f)?;
+            }
+            event_frame(HalOpcode::EvtBluetooth, &p)
+        }
         HalEvent::BtSspRequest {
             address,
             name,
@@ -403,13 +318,17 @@ fn encode_lifecycle_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             total_entries,
             dropped_entries,
             text,
-        } => encode_flight_recorder_event(
-            *chunk_index,
-            *total_chunks,
-            *total_entries,
-            *dropped_entries,
-            text,
-        ),
+        } => {
+            let mut p = Vec::with_capacity(16 + text.len());
+            p.extend_from_slice(&chunk_index.to_le_bytes());
+            p.extend_from_slice(&total_chunks.to_le_bytes());
+            p.extend_from_slice(&total_entries.to_le_bytes());
+            p.extend_from_slice(&dropped_entries.to_le_bytes());
+            if !text.is_empty() {
+                push_tlv_str(&mut p, tlv_tags::FLIGHT_LOG, text)?;
+            }
+            event_frame(HalOpcode::EvtFlightRecorder, &p)
+        }
         _ => unreachable!("non-lifecycle event passed to encode_lifecycle_event"),
     }
 }
@@ -419,11 +338,11 @@ pub(super) fn encode_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
         HalEvent::Reverse { .. }
         | HalEvent::Camera { .. }
         | HalEvent::Audio { .. }
-        | HalEvent::Display { .. }
-        | HalEvent::Power { .. }
+        | HalEvent::Display { .. } => encode_av_display_event(ev),
+        HalEvent::Power { .. }
         | HalEvent::DoorUnlockWake
         | HalEvent::ShutdownRequested { .. }
-        | HalEvent::WatchdogHeartbeat { .. } => encode_core_event(ev),
+        | HalEvent::WatchdogHeartbeat { .. } => encode_power_watchdog_event(ev),
         HalEvent::Vehicle { .. }
         | HalEvent::Tuner { .. }
         | HalEvent::Bluetooth { .. }

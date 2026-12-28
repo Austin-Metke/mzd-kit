@@ -5,12 +5,31 @@ use super::codec_cmd_dec::decode_command;
 use super::codec_cmd_enc::encode_command;
 use super::codec_events_dec::decode_event;
 use super::codec_events_enc::encode_event;
-use super::codec_extended::finish_frame;
 use super::codec_fixed::{read_u16_le, read_u32_le, read_u64_le};
 use super::*;
 use crate::layer1_ext::{decode_veh_setting_desc, encode_veh_setting_desc};
 use crate::tlv::{push_tlv, push_tlv_str, tlv_as_str, TlvIter};
 use crate::MAX_HAL_PAYLOAD_BYTES;
+
+pub(super) fn finish_frame(
+    op: HalOpcode,
+    flags: u16,
+    status: u16,
+    id: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, ProtocolError> {
+    if payload.len() > MAX_HAL_PAYLOAD_BYTES {
+        return Err(ProtocolError::PayloadTooLarge {
+            max: MAX_HAL_PAYLOAD_BYTES,
+            actual: payload.len(),
+        });
+    }
+    let hdr = MzdHalHdr::new(op as u16, flags, status, id, payload.len() as u32);
+    let mut out = Vec::with_capacity(MZD_HAL_HDR_SIZE + payload.len());
+    out.extend_from_slice(&hdr.to_le_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
 
 impl HalFrame {
     /// Encode this frame into exact wire bytes: `[MzdHalHdr (16 B) || payload]`.

@@ -11,14 +11,6 @@ use crate::layer1_ext::{
 use crate::tlv::{tlv_as_str, TlvIter};
 use std::collections::BTreeMap;
 
-fn require_len(payload: &[u8], min_len: usize) -> Result<(), ProtocolError> {
-    if payload.len() < min_len {
-        Err(ProtocolError::Truncated)
-    } else {
-        Ok(())
-    }
-}
-
 fn decode_audio_event(payload: &[u8]) -> Result<HalEvent, ProtocolError> {
     require_len(payload, 12)?;
     let flags = payload[7];

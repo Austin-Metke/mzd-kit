@@ -16,9 +16,8 @@ use super::{
     volume_origin_name, yield_reason_name,
 };
 use mzd_protocol::{
-    AudioEqParam, AudioStream, BluetoothDevice, DisplayPowerMode, GuestStorageBacking, HalAck,
-    HalEvent, HalFrame, IgnitionState, InputKind, InterlockBlock, MzdInputEvent, PowerPhase,
-    RadioBand, RotaryId, VehicleGear, VehicleSettingValue, VolumeUiEvent,
+    AudioEqParam, BluetoothDevice, HalAck, HalEvent, HalFrame, InputKind, MzdInputEvent, RotaryId,
+    VehicleSettingValue,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -104,15 +103,7 @@ pub fn format_hal_frame_json(frame: &HalFrame) -> String {
     }
 }
 
-fn format_audio_json(
-    streams: (AudioStream, AudioStream),
-    vols: (u8, u8, u8, u8, u8),
-    flags: (bool, bool, bool, bool),
-    eq: &BTreeMap<AudioEqParam, i8>,
-) -> String {
-    let (active_stream, latched_stream) = streams;
-    let (volume, media_volume, nav_volume, call_volume, max_volume) = vols;
-    let (muted, ducked, mic_enabled, bose_amp) = flags;
+fn format_eq_json(eq: &BTreeMap<AudioEqParam, i8>) -> String {
     let mut eq_json = String::from("{");
     for (idx, (k, v)) in eq.iter().enumerate() {
         if idx > 0 {
@@ -121,85 +112,10 @@ fn format_audio_json(
         let _ = write!(eq_json, "{}:{v}", json_escape(eq_param_name(*k)));
     }
     eq_json.push('}');
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"audio\",\"active_stream\":{},\"latched_stream\":{},\"volume\":{volume},\"media_volume\":{media_volume},\"nav_volume\":{nav_volume},\"call_volume\":{call_volume},\"max_volume\":{max_volume},\"muted\":{muted},\"ducked\":{ducked},\"mic_enabled\":{mic_enabled},\"bose_amp\":{bose_amp},\"eq\":{eq_json}}}",
-        json_escape(stream_name(active_stream as u8)),
-        json_escape(stream_name(latched_stream as u8)),
-    )
+    eq_json
 }
 
-fn format_display_json(
-    backlight_pct: u8,
-    scrim_alpha: u8,
-    flags: (bool, bool, bool, bool),
-    last_wake: &Option<String>,
-) -> String {
-    let (night_mode, screen_off, drm_failover, reverse_override) = flags;
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"display\",\"backlight_pct\":{backlight_pct},\"scrim_alpha\":{scrim_alpha},\"night_mode\":{night_mode},\"screen_off\":{screen_off},\"drm_failover\":{drm_failover},\"reverse_override\":{reverse_override},\"last_wake\":{}}}",
-        opt_json_str(last_wake)
-    )
-}
-
-fn format_power_json(
-    acc_on: bool,
-    ignition: IgnitionState,
-    battery_mv: Option<u16>,
-    flags: (bool, bool, bool, bool, bool),
-    power_phase: PowerPhase,
-    display_power_mode: DisplayPowerMode,
-) -> String {
-    let (prewake_active, stealth_dark, quiescing, power_hold_active, battery_fresh) = flags;
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"power\",\"acc_on\":{acc_on},\"ignition\":{},\"battery_mv\":{},\"battery_fresh\":{battery_fresh},\"power_hold_active\":{power_hold_active},\"power_phase\":{},\"display_power_mode\":{},\"prewake_active\":{prewake_active},\"stealth_dark\":{stealth_dark},\"quiescing\":{quiescing}}}",
-        json_escape(ignition_name(ignition as u8)),
-        opt_num(battery_mv),
-        json_escape(power_phase_name(power_phase)),
-        json_escape(display_power_mode_name(display_power_mode))
-    )
-}
-
-fn format_vehicle_json(
-    speed_kph_x10: u16,
-    gear: VehicleGear,
-    parking_brake: bool,
-    steering_deg_x10: i16,
-    night_mode: bool,
-    dimmer_level: u8,
-) -> String {
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"vehicle\",\"speed_kph_x10\":{speed_kph_x10},\"gear\":{},\"parking_brake\":{parking_brake},\"steering_deg_x10\":{steering_deg_x10},\"night_mode\":{night_mode},\"dimmer_level\":{dimmer_level}}}",
-        json_escape(gear_name(gear as u8))
-    )
-}
-
-fn format_tuner_json(
-    band: RadioBand,
-    freq_khz: u32,
-    text_meta: (&Option<String>, &Option<String>, &Option<String>),
-    stereo: bool,
-    signal: u8,
-    hd_subchannel: Option<u8>,
-) -> String {
-    let (station, radio_text, pty) = text_meta;
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"tuner\",\"band\":{},\"freq_khz\":{freq_khz},\"station\":{},\"radio_text\":{},\"pty\":{},\"stereo\":{stereo},\"signal\":{signal},\"hd_subchannel\":{}}}",
-        json_escape(band_name(band)),
-        opt_json_str(station),
-        opt_json_str(radio_text),
-        opt_json_str(pty),
-        opt_num(hd_subchannel)
-    )
-}
-
-fn format_bluetooth_json(
-    adapter_name: &str,
-    flags: (bool, bool, bool),
-    remaining_s: u16,
-    devices: &[BluetoothDevice],
-    fault: &Option<String>,
-) -> String {
-    let (discoverable, pairable, bt_ready) = flags;
+fn format_bt_devices_json(devices: &[BluetoothDevice]) -> String {
     let mut devs = String::from("[");
     for (idx, d) in devices.iter().enumerate() {
         if idx > 0 {
@@ -215,64 +131,10 @@ fn format_bluetooth_json(
         );
     }
     devs.push(']');
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"bluetooth\",\"adapter_name\":{},\"bt_ready\":{bt_ready},\"discoverable\":{discoverable},\"remaining_s\":{remaining_s},\"pairable\":{pairable},\"devices\":{devs},\"fault\":{}}}",
-        json_escape(adapter_name),
-        opt_json_str(fault)
-    )
+    devs
 }
 
-fn format_lifecycle_json(
-    storage: GuestStorageBacking,
-    flags: (bool, bool, bool, bool),
-    interlock_block: InterlockBlock,
-) -> String {
-    let (can_reboot_stock, can_uninstall, usb_update_ready, first_boot_notice) = flags;
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"lifecycle\",\"storage\":{},\"can_reboot_stock\":{can_reboot_stock},\"can_uninstall\":{can_uninstall},\"usb_update_ready\":{usb_update_ready},\"first_boot_notice\":{first_boot_notice},\"interlock_block\":{}}}",
-        json_escape(storage_name(storage)),
-        json_escape(interlock_name(interlock_block))
-    )
-}
-
-fn format_volume_ui_json(ui: &VolumeUiEvent) -> String {
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"volume_ui\",\"display_stream\":{},\"latched_stream\":{},\"level\":{},\"max_level\":{},\"music_muted\":{},\"user_initiated\":{},\"event_origin\":{}}}",
-        json_escape(stream_name(ui.display_stream as u8)),
-        json_escape(stream_name(ui.latched_stream as u8)),
-        ui.level,
-        ui.max_level,
-        ui.music_muted,
-        ui.user_initiated,
-        json_escape(volume_origin_name(ui.event_origin))
-    )
-}
-
-fn format_vehicle_setting_json(key_id: u16, key: &str, value: VehicleSettingValue) -> String {
-    let v = match value {
-        VehicleSettingValue::Bool(b) => b.to_string(),
-        VehicleSettingValue::Int(i) => i.to_string(),
-    };
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"vehicle_setting\",\"key_id\":{key_id},\"key\":{},\"value\":{v}}}",
-        json_escape(key)
-    )
-}
-
-fn format_flight_recorder_json(
-    chunk_index: u16,
-    total_chunks: u16,
-    total_entries: u32,
-    dropped_entries: u32,
-    text: &str,
-) -> String {
-    format!(
-        "{{\"source\":\"hal\",\"type\":\"flight_recorder\",\"chunk_index\":{chunk_index},\"total_chunks\":{total_chunks},\"total_entries\":{total_entries},\"dropped_entries\":{dropped_entries},\"text\":{}}}",
-        json_escape(text)
-    )
-}
-
-fn format_core_event_json(ev: &HalEvent) -> String {
+fn format_av_display_event_json(ev: &HalEvent) -> String {
     match ev {
         HalEvent::Reverse { engaged, source } => format!(
             "{{\"source\":\"hal\",\"type\":\"reverse\",\"engaged\":{engaged},\"reverse_source\":{}}}",
@@ -300,17 +162,11 @@ fn format_core_event_json(ev: &HalEvent) -> String {
             mic_enabled,
             bose_amp,
             eq,
-        } => format_audio_json(
-            (*active_stream, *latched_stream),
-            (
-                *volume,
-                *media_volume,
-                *nav_volume,
-                *call_volume,
-                *max_volume,
-            ),
-            (*muted, *ducked, *mic_enabled, *bose_amp),
-            eq,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"audio\",\"active_stream\":{},\"latched_stream\":{},\"volume\":{volume},\"media_volume\":{media_volume},\"nav_volume\":{nav_volume},\"call_volume\":{call_volume},\"max_volume\":{max_volume},\"muted\":{muted},\"ducked\":{ducked},\"mic_enabled\":{mic_enabled},\"bose_amp\":{bose_amp},\"eq\":{}}}",
+            json_escape(stream_name(*active_stream as u8)),
+            json_escape(stream_name(*latched_stream as u8)),
+            format_eq_json(eq),
         ),
         HalEvent::Display {
             backlight_pct,
@@ -320,12 +176,16 @@ fn format_core_event_json(ev: &HalEvent) -> String {
             drm_failover,
             reverse_override,
             last_wake,
-        } => format_display_json(
-            *backlight_pct,
-            *scrim_alpha,
-            (*night_mode, *screen_off, *drm_failover, *reverse_override),
-            last_wake,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"display\",\"backlight_pct\":{backlight_pct},\"scrim_alpha\":{scrim_alpha},\"night_mode\":{night_mode},\"screen_off\":{screen_off},\"drm_failover\":{drm_failover},\"reverse_override\":{reverse_override},\"last_wake\":{}}}",
+            opt_json_str(last_wake)
         ),
+        _ => unreachable!("non-AV/display event passed to format_av_display_event_json"),
+    }
+}
+
+fn format_power_watchdog_event_json(ev: &HalEvent) -> String {
+    match ev {
         HalEvent::Power {
             acc_on,
             ignition,
@@ -337,19 +197,12 @@ fn format_core_event_json(ev: &HalEvent) -> String {
             battery_fresh,
             power_phase,
             display_power_mode,
-        } => format_power_json(
-            *acc_on,
-            *ignition,
-            *battery_mv,
-            (
-                *prewake_active,
-                *stealth_dark,
-                *quiescing,
-                *power_hold_active,
-                *battery_fresh,
-            ),
-            *power_phase,
-            *display_power_mode,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"power\",\"acc_on\":{acc_on},\"ignition\":{},\"battery_mv\":{},\"battery_fresh\":{battery_fresh},\"power_hold_active\":{power_hold_active},\"power_phase\":{},\"display_power_mode\":{},\"prewake_active\":{prewake_active},\"stealth_dark\":{stealth_dark},\"quiescing\":{quiescing}}}",
+            json_escape(ignition_name(*ignition as u8)),
+            opt_num(*battery_mv),
+            json_escape(power_phase_name(*power_phase)),
+            json_escape(display_power_mode_name(*display_power_mode))
         ),
         HalEvent::DoorUnlockWake => "{\"source\":\"hal\",\"type\":\"door_unlock_wake\"}".into(),
         HalEvent::ShutdownRequested {
@@ -362,7 +215,7 @@ fn format_core_event_json(ev: &HalEvent) -> String {
         HalEvent::WatchdogHeartbeat { seq, uptime_ms } => format!(
             "{{\"source\":\"hal\",\"type\":\"watchdog_heartbeat\",\"seq\":{seq},\"uptime_ms\":{uptime_ms}}}"
         ),
-        _ => unreachable!("non-core event passed to format_core_event_json"),
+        _ => unreachable!("non-power/watchdog event passed to format_power_watchdog_event_json"),
     }
 }
 
@@ -375,13 +228,9 @@ fn format_media_bt_event_json(ev: &HalEvent) -> String {
             steering_deg_x10,
             night_mode,
             dimmer_level,
-        } => format_vehicle_json(
-            *speed_kph_x10,
-            *gear,
-            *parking_brake,
-            *steering_deg_x10,
-            *night_mode,
-            *dimmer_level,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"vehicle\",\"speed_kph_x10\":{speed_kph_x10},\"gear\":{},\"parking_brake\":{parking_brake},\"steering_deg_x10\":{steering_deg_x10},\"night_mode\":{night_mode},\"dimmer_level\":{dimmer_level}}}",
+            json_escape(gear_name(*gear as u8))
         ),
         HalEvent::Tuner {
             band,
@@ -392,13 +241,13 @@ fn format_media_bt_event_json(ev: &HalEvent) -> String {
             stereo,
             signal,
             hd_subchannel,
-        } => format_tuner_json(
-            *band,
-            *freq_khz,
-            (station, radio_text, pty),
-            *stereo,
-            *signal,
-            *hd_subchannel,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"tuner\",\"band\":{},\"freq_khz\":{freq_khz},\"station\":{},\"radio_text\":{},\"pty\":{},\"stereo\":{stereo},\"signal\":{signal},\"hd_subchannel\":{}}}",
+            json_escape(band_name(*band)),
+            opt_json_str(station),
+            opt_json_str(radio_text),
+            opt_json_str(pty),
+            opt_num(*hd_subchannel)
         ),
         HalEvent::Bluetooth {
             adapter_name,
@@ -408,12 +257,11 @@ fn format_media_bt_event_json(ev: &HalEvent) -> String {
             bt_ready,
             devices,
             fault,
-        } => format_bluetooth_json(
-            adapter_name,
-            (*discoverable, *pairable, *bt_ready),
-            *remaining_s,
-            devices,
-            fault,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"bluetooth\",\"adapter_name\":{},\"bt_ready\":{bt_ready},\"discoverable\":{discoverable},\"remaining_s\":{remaining_s},\"pairable\":{pairable},\"devices\":{},\"fault\":{}}}",
+            json_escape(adapter_name),
+            format_bt_devices_json(devices),
+            opt_json_str(fault)
         ),
         HalEvent::BtSspRequest {
             address,
@@ -433,7 +281,15 @@ fn format_media_bt_event_json(ev: &HalEvent) -> String {
         } => format_bt_bonded_json(mac, name, *connected, *repaired),
         HalEvent::BtPairingEnded { reason } => format_bt_pairing_ended_json(*reason),
         HalEvent::VehicleSetting { key_id, key, value } => {
-            format_vehicle_setting_json(*key_id as u16, key, *value)
+            let v = match value {
+                VehicleSettingValue::Bool(b) => b.to_string(),
+                VehicleSettingValue::Int(i) => i.to_string(),
+            };
+            format!(
+                "{{\"source\":\"hal\",\"type\":\"vehicle_setting\",\"key_id\":{},\"key\":{},\"value\":{v}}}",
+                *key_id as u16,
+                json_escape(key)
+            )
         }
         _ => unreachable!("non-media/BT event passed to format_media_bt_event_json"),
     }
@@ -448,17 +304,21 @@ fn format_lifecycle_event_json(ev: &HalEvent) -> String {
             usb_update_ready,
             first_boot_notice,
             interlock_block,
-        } => format_lifecycle_json(
-            *storage,
-            (
-                *can_reboot_stock,
-                *can_uninstall,
-                *usb_update_ready,
-                *first_boot_notice,
-            ),
-            *interlock_block,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"lifecycle\",\"storage\":{},\"can_reboot_stock\":{can_reboot_stock},\"can_uninstall\":{can_uninstall},\"usb_update_ready\":{usb_update_ready},\"first_boot_notice\":{first_boot_notice},\"interlock_block\":{}}}",
+            json_escape(storage_name(*storage)),
+            json_escape(interlock_name(*interlock_block))
         ),
-        HalEvent::VolumeUi(ui) => format_volume_ui_json(ui),
+        HalEvent::VolumeUi(ui) => format!(
+            "{{\"source\":\"hal\",\"type\":\"volume_ui\",\"display_stream\":{},\"latched_stream\":{},\"level\":{},\"max_level\":{},\"music_muted\":{},\"user_initiated\":{},\"event_origin\":{}}}",
+            json_escape(stream_name(ui.display_stream as u8)),
+            json_escape(stream_name(ui.latched_stream as u8)),
+            ui.level,
+            ui.max_level,
+            ui.music_muted,
+            ui.user_initiated,
+            json_escape(volume_origin_name(ui.event_origin))
+        ),
         HalEvent::YieldDrmMaster {
             reason,
             deadline_ms,
@@ -472,12 +332,9 @@ fn format_lifecycle_event_json(ev: &HalEvent) -> String {
             total_entries,
             dropped_entries,
             text,
-        } => format_flight_recorder_json(
-            *chunk_index,
-            *total_chunks,
-            *total_entries,
-            *dropped_entries,
-            text,
+        } => format!(
+            "{{\"source\":\"hal\",\"type\":\"flight_recorder\",\"chunk_index\":{chunk_index},\"total_chunks\":{total_chunks},\"total_entries\":{total_entries},\"dropped_entries\":{dropped_entries},\"text\":{}}}",
+            json_escape(text)
         ),
         _ => unreachable!("non-lifecycle event passed to format_lifecycle_event_json"),
     }
@@ -488,11 +345,11 @@ fn format_hal_event_json(ev: &HalEvent) -> String {
         HalEvent::Reverse { .. }
         | HalEvent::Camera { .. }
         | HalEvent::Audio { .. }
-        | HalEvent::Display { .. }
-        | HalEvent::Power { .. }
+        | HalEvent::Display { .. } => format_av_display_event_json(ev),
+        HalEvent::Power { .. }
         | HalEvent::DoorUnlockWake
         | HalEvent::ShutdownRequested { .. }
-        | HalEvent::WatchdogHeartbeat { .. } => format_core_event_json(ev),
+        | HalEvent::WatchdogHeartbeat { .. } => format_power_watchdog_event_json(ev),
         HalEvent::Vehicle { .. }
         | HalEvent::Tuner { .. }
         | HalEvent::Bluetooth { .. }

@@ -2,18 +2,10 @@
 //! `HalCommand` binary wire decoder.
 
 use super::codec_extended::*;
-use super::codec_fixed::{read_i32_le, read_u16_le, read_u32_le};
+use super::codec_fixed::{read_i32_le, read_u16_le, read_u32_le, require_len};
 use super::codec_sim::decode_sim_inject;
 use super::*;
 use crate::tlv::{tlv_as_str, TlvIter};
-
-fn require_len(payload: &[u8], min_len: usize) -> Result<(), ProtocolError> {
-    if payload.len() < min_len {
-        Err(ProtocolError::Truncated)
-    } else {
-        Ok(())
-    }
-}
 
 pub(super) fn extract_bt_address(tlvs: &[u8]) -> Result<String, ProtocolError> {
     for item in TlvIter::new(tlvs) {

@@ -5,7 +5,7 @@ mod eco_maint;
 mod extended;
 mod roundtrip;
 
-use super::codec_extended::finish_frame;
+use super::codec_frame::finish_frame;
 use super::*;
 use crate::tlv::push_tlv_str;
 use crate::MAX_HAL_PAYLOAD_BYTES;

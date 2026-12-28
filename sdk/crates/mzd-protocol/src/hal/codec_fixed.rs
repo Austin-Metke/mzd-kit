@@ -6,6 +6,15 @@ use crate::tlv::{push_tlv, push_tlv_str, tlv_as_str, TlvIter};
 
 // ── Binary Codec (pure safe Rust, little-endian C-ABI + 4-byte-aligned TLVs) ─
 
+#[inline]
+pub(super) fn require_len(payload: &[u8], min_len: usize) -> Result<(), ProtocolError> {
+    if payload.len() < min_len {
+        Err(ProtocolError::Truncated)
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn read_u16_le(slice: &[u8], off: usize) -> Result<u16, ProtocolError> {
     let b = slice.get(off..off + 2).ok_or(ProtocolError::Truncated)?;
     Ok(u16::from_le_bytes([b[0], b[1]]))

@@ -246,7 +246,10 @@ fn connect_seqpacket_nonblock(label: &str, sock_path: &Path) -> Result<FdGuard, 
 }
 
 #[cfg(target_os = "linux")]
-fn recv_dmabuf_handshake_and_close_fds(fd: RawFd, buf: &mut [u8; 64]) -> (isize, usize) {
+fn recv_dmabuf_handshake_and_close_fds(
+    fd: RawFd,
+    buf: &mut [u8; 64],
+) -> io::Result<(usize, usize)> {
     #[repr(C)]
     struct AlignedCbuf([u64; 32]);
     let mut cbuf = AlignedCbuf([0u64; 32]);
@@ -261,6 +264,9 @@ fn recv_dmabuf_handshake_and_close_fds(fd: RawFd, buf: &mut [u8; 64]) -> (isize,
     msg.msg_controllen = std::mem::size_of_val(&cbuf.0) as _;
 
     let n = unsafe { libc::recvmsg(fd, &mut msg, libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
     let mut rx_fds: Vec<RawFd> = Vec::new();
     if n > 0 {
         unsafe {
@@ -294,7 +300,7 @@ fn recv_dmabuf_handshake_and_close_fds(fd: RawFd, buf: &mut [u8; 64]) -> (isize,
             }
         }
     }
-    (n, rx_fd_count)
+    Ok((n as usize, rx_fd_count))
 }
 
 /// Probe a Layer-1 `SOCK_SEQPACKET` DMABUF server (`/run/mzd/camera.sock` or `/run/mzd/video.sock`)
@@ -338,32 +344,33 @@ pub(super) fn probe_dmabuf_seqpacket_server(
     }
 
     let mut buf = [0u8; 64];
-    let (n, rx_fd_count) = recv_dmabuf_handshake_and_close_fds(guard.0, &mut buf);
+    let (n, rx_fd_count) = match recv_dmabuf_handshake_and_close_fds(guard.0, &mut buf) {
+        Ok(pair) => pair,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            return Ok(format!(
+                "{label} L1 DMABUF server active (held by live Guest, fail-closed single-consumer verified)"
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            return Ok(format!(
+                "{label} L1 DMABUF server connected (standby pre-stream)"
+            ));
+        }
+        Err(e) => return Err(format!("{label}: recvmsg failed: {e}")),
+    };
 
     if n == 0 {
         return Ok(format!(
             "{label} L1 DMABUF server active (held by live Guest, fail-closed single-consumer verified)"
         ));
     }
-    if n < 0 {
-        let e = io::Error::last_os_error();
-        if matches!(
-            e.kind(),
-            io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
-        ) {
-            return Ok(format!(
-                "{label} L1 DMABUF server active (held by live Guest, fail-closed single-consumer verified)"
-            ));
-        }
-        if e.kind() == io::ErrorKind::WouldBlock {
-            return Ok(format!(
-                "{label} L1 DMABUF server connected (standby pre-stream)"
-            ));
-        }
-        return Err(format!("{label}: recvmsg failed: {e}"));
-    }
 
-    validate_dmabuf_register_frame(label, &buf, n as usize, rx_fd_count, t0)
+    validate_dmabuf_register_frame(label, &buf, n, rx_fd_count, t0)
 }
 
 #[cfg(target_os = "linux")]

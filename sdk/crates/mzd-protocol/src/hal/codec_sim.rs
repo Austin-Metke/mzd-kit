@@ -142,14 +142,6 @@ pub(super) fn encode_sim_inject(sim: &SimInject) -> Result<Vec<u8>, ProtocolErro
     Ok(out)
 }
 
-fn require_len(body: &[u8], min_len: usize) -> Result<(), ProtocolError> {
-    if body.len() < min_len {
-        Err(ProtocolError::Truncated)
-    } else {
-        Ok(())
-    }
-}
-
 fn decode_sim_core(kind: u8, body: &[u8]) -> Result<SimInject, ProtocolError> {
     match kind {
         1 => {
