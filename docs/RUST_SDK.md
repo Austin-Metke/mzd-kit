@@ -88,7 +88,7 @@ Inside `mzd-vm` on macOS, `GlDisplay::open()` creates an offscreen **OpenGL 2.1 
   ```
 - Gate zero-copy `mzd-dmabuf-egl` EGL/DMABUF video binding under `#[cfg(target_os = "linux")]` (use `display.egl_display()` -> `EglDmabufImporter::for_display(egl_dpy)` -> `DmabufTextureStream::new_disconnected(resolve_video_sock_path(), importer, tex_id)` so your OS starts cleanly even before `mzd-vpu` binds `/run/mzd/video.sock`!).
 - **DMABUF orientation & macroblock crop:** CODA960/IPU2 DMABUF frames are top-down (`v = 0` at top). For standard bottom-up OpenGL quads (`aUv.y = 1` at screen top), pass `frame.uv_crop_bottom_up()` as `uUvCrop` with `uFlipY = 0.0` (instead of `uFlipY = 1.0`, which shifts macroblock-padded NV12 crops onto padding rows!).
-- **Strict GL drop order:** Always drop `DmabufTextureStream` / `EglDmabufImporter` (and delete GL programs/textures) **strictly before** dropping `GlDisplay` so `eglDestroyImageKHR` runs while the `EGLDisplay` is still alive. See [`sdk/templates/hello-gles2/src/main.rs`](../sdk/templates/hello-gles2/src/main.rs) for a complete, runnable starter.
+- **Strict GL drop order:** Always drop `DmabufTextureStream` / `EglDmabufImporter` (and delete GL programs/textures) **strictly before** dropping `GlDisplay` so `eglDestroyImageKHR` runs while the `EGLDisplay` is still alive. See [`sdk/templates/hello-gles2/src/renderer.rs`](../sdk/templates/hello-gles2/src/renderer.rs) for a complete, runnable starter.
 
 ---
 
