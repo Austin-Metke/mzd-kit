@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Crate/module specifications extracted by `xtask/src/rust_sdk_doc.rs` into `docs/RUST_SDK.md`.
+//! Crate/module specifications extracted by `xtask/src/rust_sdk_doc/` into `docs/RUST_SDK.md`.
 
 use std::fs;
 use std::path::Path;
@@ -88,9 +88,21 @@ pub(super) const DISPLAY_SPEC: CrateSpec = CrateSpec {
     crate_name: "mzd_display",
     src_root: "sdk/crates/mzd-display/src",
     modules: &[
-        ModuleSpec::single("mzd_display::display", "display.rs"),
-        ModuleSpec::single("mzd_display::gl", "gl/mod.rs"),
-        ModuleSpec::single("mzd_display::yield_ctrl", "yield_ctrl.rs"),
+        ModuleSpec {
+            title: "mzd_display::display",
+            display_path: "display/",
+            files: &["display/mod.rs"],
+        },
+        ModuleSpec {
+            title: "mzd_display::gl",
+            display_path: "gl/",
+            files: &["gl/mod.rs", "gl/direct_overlay.rs"],
+        },
+        ModuleSpec {
+            title: "mzd_display::yield_ctrl",
+            display_path: "yield_ctrl/",
+            files: &["yield_ctrl/mod.rs"],
+        },
         ModuleSpec::single("mzd_display::drm_common", "drm_common.rs"),
         ModuleSpec::single("mzd_display::error", "error.rs"),
     ],

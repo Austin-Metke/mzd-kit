@@ -3231,7 +3231,7 @@ pub const fn vehicle_setting_key_meta(key: VehicleSettingKey) -> VehicleSettingK
 <!-- generated:rust-sdk-mzd-display:start -->
 > Extracted directly from `sdk/crates/mzd-display/src/` by `cargo xtask docs`. All primary types and constants are re-exported at the `mzd_display` crate root unless nested under a submodule.
 
-### `mzd_display::display` (`sdk/crates/mzd-display/src/display.rs`)
+### `mzd_display::display` (`sdk/crates/mzd-display/src/display/`)
 
 #### `Display` (struct)
 
@@ -3274,7 +3274,7 @@ impl Display {
 ```
 
 
-### `mzd_display::gl` (`sdk/crates/mzd-display/src/gl/mod.rs`)
+### `mzd_display::gl` (`sdk/crates/mzd-display/src/gl/`)
 
 > Gated by `#[cfg(feature = "gl")]`.
 
@@ -3369,7 +3369,7 @@ impl GlDisplay {
 ```
 
 
-### `mzd_display::yield_ctrl` (`sdk/crates/mzd-display/src/yield_ctrl.rs`)
+### `mzd_display::yield_ctrl` (`sdk/crates/mzd-display/src/yield_ctrl/`)
 
 #### `DrmMasterControl` (trait)
 

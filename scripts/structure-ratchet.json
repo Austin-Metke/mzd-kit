@@ -192,57 +192,20 @@
       "clippy::cognitive_complexity": 2,
       "clippy::too_many_lines": 10
     },
-    "sdk/crates/mzd-display/src/gl/drm_egl.rs": {
-      "clippy::too_many_lines": 3
-    },
-    "sdk/crates/mzd-display/src/gl/sim_linux.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "sdk/crates/mzd-display/src/gl/sim_macos.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "sdk/crates/mzd-display/src/lib.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_lines": 2
-    },
-    "sdk/crates/mzd-dmabuf-egl/src/lib.rs": {
-      "clippy::cognitive_complexity": 1,
-      "clippy::too_many_lines": 1
-    },
     "sdk/crates/mzd-protocol/src/catalog.rs": {
       "clippy::too_many_lines": 5
     },
     "sdk/crates/mzd-protocol/src/hal/hello.rs": {
       "clippy::struct_excessive_bools": 1
-    },
-    "sdk/templates/hello-cmu/src/main.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "sdk/templates/hello-cmu/src/tests.rs": {
-      "clippy::too_many_lines": 2
-    },
-    "sdk/templates/hello-cmu/src/ui.rs": {
-      "clippy::too_many_arguments": 3,
-      "clippy::too_many_lines": 4
-    },
-    "sdk/templates/hello-gles2/src/main.rs": {
-      "clippy::too_many_lines": 1
-    },
-    "xtask/src/main.rs": {
-      "clippy::too_many_lines": 2
-    },
-    "xtask/src/rust_sdk_doc.rs": {
-      "clippy::cognitive_complexity": 2,
-      "clippy::too_many_lines": 1
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 55,
+    "clippy::cognitive_complexity": 51,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
     "clippy::struct_excessive_bools": 10,
-    "clippy::too_many_arguments": 18,
-    "clippy::too_many_lines": 160
+    "clippy::too_many_arguments": 15,
+    "clippy::too_many_lines": 141
   },
   "rs_files": {
     "boot/crates/mzd-boot-cli/src/main.rs": {
@@ -432,50 +395,6 @@
     "mzdd/crates/mzdd/src/workers.rs": {
       "max_inline_test_loc": 200,
       "max_prod_loc": 628
-    },
-    "sdk/crates/mzd-display/src/display.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1022
-    },
-    "sdk/crates/mzd-display/src/gl/drm_egl.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 2365
-    },
-    "sdk/crates/mzd-display/src/gl/mod.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 657
-    },
-    "sdk/crates/mzd-display/src/gl/sim_linux.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 925
-    },
-    "sdk/crates/mzd-display/src/lib.rs": {
-      "max_inline_test_loc": 845,
-      "max_prod_loc": 600
-    },
-    "sdk/crates/mzd-display/src/yield_ctrl.rs": {
-      "max_inline_test_loc": 445,
-      "max_prod_loc": 600
-    },
-    "sdk/crates/mzd-dmabuf-egl/src/lib.rs": {
-      "max_inline_test_loc": 961,
-      "max_prod_loc": 600
-    },
-    "sdk/templates/hello-cmu/src/ui.rs": {
-      "max_inline_test_loc": 370,
-      "max_prod_loc": 2299
-    },
-    "sdk/templates/hello-gles2/src/main.rs": {
-      "max_inline_test_loc": 494,
-      "max_prod_loc": 841
-    },
-    "xtask/src/main.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 2091
-    },
-    "xtask/src/rust_sdk_doc.rs": {
-      "max_inline_test_loc": 200,
-      "max_prod_loc": 1193
     }
   },
   "schema_version": 1,
