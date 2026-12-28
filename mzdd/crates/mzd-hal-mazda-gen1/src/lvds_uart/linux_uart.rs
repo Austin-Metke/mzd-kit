@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Linux `/dev/ttymxc0` 230400 8E1 half-duplex Display MCU UART transport (`LvdsUart`).
 
+mod sync;
+
 use super::linux_mmio::{read_touch_reply, LvdsMmio, PollStats};
 use super::{
     cold_link_settle_delay_ms, encode_brightness_cmd, TouchFrameBatch, LVDS_COLD_WAKE_FRAMES,
@@ -16,83 +18,22 @@ use std::os::unix::io::AsRawFd;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const DEFAULT_DISPLAY_PERIOD_US: u64 = 20_025;
+use sync::DEFAULT_DISPLAY_PERIOD_US;
+#[cfg(test)]
+pub(super) use sync::{
+    recovery_period_us, UnanchoredSyncBackoff, UNANCHORED_ACTIVE_PERIOD_US,
+    UNANCHORED_BACKOFF_SCHEDULE_MS, UNANCHORED_IDLE_PERIOD_US,
+};
+#[cfg(not(test))]
+use sync::{
+    recovery_period_us, UnanchoredSyncBackoff, UNANCHORED_ACTIVE_PERIOD_US,
+    UNANCHORED_IDLE_PERIOD_US,
+};
+pub(super) use sync::{PulseEdgeDetector, PULSE1_MIN_HIGH_US};
+
 const SLOT_A_OFFSET_US: u64 = 4_500;
 const SLOT_B_OFFSET_US: u64 = 13_000;
 const RESYNC_COUNTDOWN: u32 = 25;
-pub(super) const PULSE1_MIN_HIGH_US: u64 = 2_000;
-const MIN_PULSE_LOW_US: u128 = 150;
-
-// Measure across roughly one resync interval (26 cycles). A short sample is dominated by GPIO
-// sampling jitter. After a long touch the number of cycles is ambiguous, so preserve the current
-// validated period rather than resetting a converged non-default display back to default.
-pub(super) fn recovery_period_us(elapsed_us: u64, period_us: u64) -> u64 {
-    if period_us == 0 {
-        return DEFAULT_DISPLAY_PERIOD_US;
-    }
-    let cycles = elapsed_us.saturating_add(period_us / 2) / period_us;
-    if !(20..=40).contains(&cycles) {
-        return period_us;
-    }
-    let measured_us = elapsed_us.saturating_add(cycles / 2) / cycles;
-    if (19_800..=20_250).contains(&measured_us) {
-        measured_us
-    } else {
-        period_us
-    }
-}
-
-/// Pure edge-detection state machine for Mazda display sync pulses (`~262 us` LOW doublet spaced
-/// `~1.4 ms` apart). Always requires a real HIGH->LOW falling edge, and promotes the quiet lead-in
-/// to `PULSE1_MIN_HIGH_US` (`2 ms`) whenever entered mid-pulse or after discarding a jitter-clipped
-/// `< 150 us` LOW so pulse 2 of a doublet can never alias pulse 1.
-pub(super) struct PulseEdgeDetector {
-    required_high_us: u64,
-    high_start: Option<Instant>,
-    armed: bool,
-    low_start: Option<Instant>,
-}
-
-impl PulseEdgeDetector {
-    pub(super) fn new(min_high_us: u64) -> Self {
-        Self {
-            required_high_us: min_high_us,
-            high_start: None,
-            armed: false,
-            low_start: None,
-        }
-    }
-
-    pub(super) fn step(&mut self, high: bool, now: Instant) -> Option<Instant> {
-        if high {
-            if let Some(ls) = self.low_start.take() {
-                if now.saturating_duration_since(ls).as_micros() >= MIN_PULSE_LOW_US {
-                    return Some(ls);
-                }
-                // Rejecting a short/clipped LOW must re-require the quiet lead-in even during a
-                // normal resync (min_high_us == 0) so pulse 2 of a doublet cannot alias pulse 1.
-                self.armed = false;
-                self.required_high_us = self.required_high_us.max(PULSE1_MIN_HIGH_US);
-            }
-            let hs = *self.high_start.get_or_insert(now);
-            if !self.armed
-                && now.saturating_duration_since(hs).as_micros() as u64 >= self.required_high_us
-            {
-                self.armed = true;
-            }
-        } else {
-            self.high_start = None;
-            if self.armed {
-                self.low_start.get_or_insert(now);
-            } else {
-                // Entered mid-pulse (pin already LOW before arming): require quiet lead-in
-                // so pulse 2 (~1.4 ms later) cannot alias pulse 1 on a late normal resync.
-                self.required_high_us = self.required_high_us.max(PULSE1_MIN_HIGH_US);
-            }
-        }
-        None
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PollSlot {
@@ -120,6 +61,7 @@ pub struct LvdsUart {
     next_slot: PollSlot,
     resync_countdown: u32,
     missed_windows: u32,
+    unanchored_backoff: UnanchoredSyncBackoff,
     stats: PollStats,
     active_touch: bool,
     transport: UartTransport,
@@ -185,14 +127,19 @@ impl LvdsUart {
             next_slot: PollSlot::SlotA,
             resync_countdown: RESYNC_COUNTDOWN,
             missed_windows: 0,
+            unanchored_backoff: UnanchoredSyncBackoff::new(),
             stats: PollStats::default(),
             active_touch: false,
             transport,
             last_slot: Instant::now(),
             tcsetattr_err_logged: false,
         };
-        if this.mmio.has_gpio5() {
-            let _ = this.detect_display_pulse(Duration::from_millis(24), PULSE1_MIN_HIGH_US);
+        if this.mmio.has_gpio5()
+            && !this.detect_display_pulse(Duration::from_millis(24), PULSE1_MIN_HIGH_US)
+        {
+            let now = Instant::now();
+            this.unanchored_backoff.on_probe_failed(now);
+            this.last_slot = now;
         }
         Ok(this)
     }
@@ -219,6 +166,11 @@ impl LvdsUart {
     #[cfg(test)]
     pub(crate) fn debug_termios_and_state(&self) -> (libc::termios, libc::termios, bool) {
         (self.tio_rx_off, self.tio_rx_on, self.rx_enabled)
+    }
+
+    #[cfg(test)]
+    pub(super) fn debug_unanchored_backoff_mut(&mut self) -> &mut UnanchoredSyncBackoff {
+        &mut self.unanchored_backoff
     }
 
     /// Observe `GPIO5_IO29` (while `MUX=5` & `CREAD=0`) for the Mazda display's periodic
@@ -256,6 +208,7 @@ impl LvdsUart {
                 self.pulse_anchor = Some(ls);
                 self.next_slot = PollSlot::SlotA;
                 self.resync_countdown = RESYNC_COUNTDOWN;
+                self.unanchored_backoff.on_anchored();
                 return true;
             }
             thread::sleep(Duration::from_micros(30));
@@ -298,11 +251,15 @@ impl LvdsUart {
         if self.detect_display_pulse(Duration::from_micros(timeout_us), min_high_us) {
             Some(self.pulse_anchor.unwrap_or(anchor))
         } else if recovering {
-            // No trustworthy edge. Drop the stale phase and use cold acquisition next time.
+            // No trustworthy edge. Drop the stale phase and enter 100 Hz free-run with escalating
+            // periodic sync probes (the 24 ms recovery scan just ran above).
+            let now = Instant::now();
             self.pulse_anchor = None;
             self.last_measured_pulse = None;
             self.pulse_period_us = DEFAULT_DISPLAY_PERIOD_US;
             self.missed_windows = 0;
+            self.unanchored_backoff.on_probe_failed(now);
+            self.last_slot = now;
             None
         } else {
             self.missed_windows = self.missed_windows.saturating_add(1);
@@ -310,29 +267,39 @@ impl LvdsUart {
         }
     }
 
+    fn pace_free_run_slot(&mut self, target: Duration) {
+        let elapsed = self.last_slot.elapsed();
+        if elapsed < target {
+            thread::sleep(target - elapsed);
+        }
+        self.last_slot = Instant::now();
+    }
+
     /// Pace polls at two per display cycle (nominally 100 Hz).
     /// When GPIO5 MMIO is available on Mazda Gen-1 silicon, phase-locks strictly into the
-    /// quiet `[+4.5 ms, +13.0 ms]` slots between the display's sync pulses.
+    /// quiet `[+4.5 ms, +13.0 ms]` slots between the display's sync pulses, or free-runs cleanly
+    /// at `100 Hz` (`10_012 us`) with escalating periodic sync probes (`1 s -> 2 s -> 5 s`) when
+    /// the display stops emitting reverse-channel sync pulses.
     pub fn wait_next_poll_slot(&mut self) {
         if !self.mmio.has_gpio5() {
-            let target = Duration::from_micros(10_012);
-            let elapsed = self.last_slot.elapsed();
-            if elapsed < target {
-                thread::sleep(target - elapsed);
-            }
-            self.last_slot = Instant::now();
+            self.pace_free_run_slot(Duration::from_micros(UNANCHORED_IDLE_PERIOD_US));
             return;
         }
 
         if self.pulse_anchor.is_none() {
-            thread::sleep(Duration::from_micros(if self.active_touch {
-                8_333
+            let target = Duration::from_micros(if self.active_touch {
+                UNANCHORED_ACTIVE_PERIOD_US
             } else {
-                10_000
-            }));
-            if self.active_touch
-                || !self.detect_display_pulse(Duration::from_millis(24), PULSE1_MIN_HIGH_US)
-            {
+                UNANCHORED_IDLE_PERIOD_US
+            });
+            self.pace_free_run_slot(target);
+            if self.active_touch || !self.unanchored_backoff.should_probe(self.last_slot) {
+                return;
+            }
+            if !self.detect_display_pulse(Duration::from_millis(24), PULSE1_MIN_HIGH_US) {
+                let now = Instant::now();
+                self.unanchored_backoff.on_probe_failed(now);
+                self.last_slot = now;
                 return;
             }
             // Rejoin at Slot A, never poll immediately after the first low pulse
@@ -449,6 +416,9 @@ impl LvdsUart {
             };
             thread::sleep(Duration::from_millis(settle_ms));
         }
+        // Display link just woke/reset: arm an immediate sync-pulse re-probe on the next idle slot.
+        self.unanchored_backoff.reset_immediate();
+        self.last_slot = Instant::now();
     }
 
     pub fn set_brightness(&mut self, level: u16) -> Result<(), HalError> {
@@ -505,7 +475,17 @@ impl LvdsUart {
         ts_ms: u32,
         seq_counter: &mut u32,
     ) -> Option<TouchFrameBatch> {
+        let prev_valid = self.stats.valid;
+        let prev_timeouts = self.stats.timeouts;
+        let prev_bus_busy = self.stats.bus_busy;
         let batch = self.exchange_touch_frame(ts_ms, seq_counter);
+        if self.pulse_anchor.is_none() {
+            if self.stats.bus_busy > prev_bus_busy || self.stats.timeouts > prev_timeouts {
+                self.unanchored_backoff.on_link_disturbance();
+            } else if self.stats.valid > prev_valid {
+                self.unanchored_backoff.on_clean_reply();
+            }
+        }
         // A skipped poll (line held low) must not leave the scheduler
         // suppressing resync indefinitely after the last contact.
         self.active_touch = batch

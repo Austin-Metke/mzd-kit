@@ -895,3 +895,163 @@ fn read_touch_reply_accounts_valid_timeout_and_invalid_stats() {
         libc::close(wfd);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unanchored_sync_backoff_free_runs_100hz_and_escalates_1s_2s_5s() {
+    use super::linux_uart::{
+        UnanchoredSyncBackoff, UNANCHORED_ACTIVE_PERIOD_US, UNANCHORED_BACKOFF_SCHEDULE_MS,
+        UNANCHORED_IDLE_PERIOD_US,
+    };
+    use std::time::Instant;
+
+    assert_eq!(UNANCHORED_IDLE_PERIOD_US, 10_012);
+    assert_eq!(UNANCHORED_ACTIVE_PERIOD_US, 8_333);
+    assert_eq!(UNANCHORED_BACKOFF_SCHEDULE_MS, [1_000, 2_000, 5_000]);
+
+    let t0 = Instant::now();
+    let at_ms = |ms: u64| t0 + Duration::from_millis(ms);
+
+    // Fresh state probes immediately; first failure schedules +1 s backoff.
+    let mut bo = UnanchoredSyncBackoff::new();
+    assert!(bo.should_probe(t0));
+    bo.on_probe_failed(t0);
+    assert_eq!(bo.next_delay_ms(), 2_000);
+
+    // Across 99 simulated 100 Hz clean polls (~990 ms), ZERO sync probes run!
+    let mut probes_in_1s = 0u32;
+    for poll in 1u64..100 {
+        let now = t0 + Duration::from_micros(poll * UNANCHORED_IDLE_PERIOD_US);
+        if bo.should_probe(now) {
+            probes_in_1s += 1;
+        }
+        bo.on_clean_reply();
+    }
+    assert_eq!(
+        probes_in_1s, 0,
+        "must free-run at 100 Hz with zero probes before 1 s"
+    );
+    assert!(bo.should_probe(at_ms(1_000)));
+
+    // Second failure -> +2 s (due at 3,000 ms); third & fourth -> +5 s cap (8,000 ms, 13,000 ms).
+    bo.on_probe_failed(at_ms(1_000));
+    assert!(!bo.should_probe(at_ms(2_999)) && bo.should_probe(at_ms(3_000)));
+    bo.on_probe_failed(at_ms(3_000));
+    assert!(!bo.should_probe(at_ms(7_999)) && bo.should_probe(at_ms(8_000)));
+    bo.on_probe_failed(at_ms(8_000));
+    assert_eq!(bo.next_delay_ms(), 5_000);
+    assert!(!bo.should_probe(at_ms(12_999)) && bo.should_probe(at_ms(13_000)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unanchored_sync_backoff_resets_on_disturbance_wake_and_anchor() {
+    use super::linux_uart::UnanchoredSyncBackoff;
+    use std::time::Instant;
+
+    let t0 = Instant::now();
+    let at_ms = |ms: u64| t0 + Duration::from_millis(ms);
+
+    let mut bo = UnanchoredSyncBackoff::new();
+    bo.on_probe_failed(t0);
+    bo.on_probe_failed(at_ms(1_000));
+    bo.on_probe_failed(at_ms(3_000));
+    assert_eq!(bo.next_delay_ms(), 5_000);
+
+    // Clean reply followed by bus_busy/timeout cancels 5 s backoff immediately & resets to 1 s!
+    bo.on_clean_reply();
+    bo.on_link_disturbance();
+    assert!(bo.should_probe(at_ms(3_050)));
+    bo.on_probe_failed(at_ms(3_050));
+    assert!(!bo.should_probe(at_ms(4_049)) && bo.should_probe(at_ms(4_050)));
+
+    // Sleeping/unplugged display (timeouts with ZERO clean replies) stays backed off.
+    bo.on_link_disturbance();
+    assert!(!bo.should_probe(at_ms(3_500)));
+
+    // Explicit ColdWake (`reset_immediate`) and re-anchor (`on_anchored`) both reset cleanly.
+    bo.on_probe_failed(at_ms(4_050));
+    assert!(!bo.should_probe(at_ms(4_500)));
+    bo.reset_immediate();
+    assert!(bo.should_probe(at_ms(4_500)));
+    bo.on_probe_failed(at_ms(4_500));
+    assert!(!bo.should_probe(at_ms(4_600)));
+    bo.on_anchored();
+    assert!(bo.should_probe(at_ms(4_600)));
+    assert_eq!(bo.next_delay_ms(), 1_000);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pty_lvds_uart_wires_clean_reply_timeout_and_cold_wake_into_unanchored_backoff() {
+    use super::linux::LvdsUart;
+    use std::time::Instant;
+
+    let (master, slave_path) = open_linux_pty_pair();
+    unsafe {
+        let mut mtio: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(master, &mut mtio), 0);
+        libc::cfmakeraw(&mut mtio);
+        assert_eq!(libc::tcsetattr(master, libc::TCSANOW, &mtio), 0);
+    }
+
+    let mut lvds = LvdsUart::open(&slave_path).expect("open LvdsUart on PTY");
+    let mut seq = 0u32;
+
+    // Arm 1 s backoff as if the display stopped emitting sync pulses.
+    let t0 = Instant::now();
+    lvds.debug_unanchored_backoff_mut().on_probe_failed(t0);
+    assert!(!lvds.debug_unanchored_backoff_mut().should_probe(t0));
+
+    // Clean touch reply keeps backoff active (no premature re-probe) while arming disturbance reset.
+    let pkt = build_touch_pkt(320, 200, 0x01);
+    let responder = std::thread::spawn(move || {
+        let mut cmd = [0u8; 11];
+        let mut got = 0usize;
+        while got < cmd.len() {
+            let n = unsafe {
+                libc::read(
+                    master,
+                    cmd[got..].as_mut_ptr() as *mut libc::c_void,
+                    cmd.len() - got,
+                )
+            };
+            assert!(n > 0);
+            got += n as usize;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        unsafe {
+            assert_eq!(
+                libc::write(master, pkt.as_ptr() as *const libc::c_void, pkt.len()),
+                pkt.len() as isize
+            );
+        }
+        master
+    });
+    assert!(lvds.poll_touch_frame(100, &mut seq).is_some());
+    let master = responder.join().unwrap();
+    assert!(!lvds.debug_unanchored_backoff_mut().should_probe(t0));
+
+    // Subsequent timeout on silent PTY immediately cancels backoff for instant sync re-probe!
+    assert!(lvds.poll_touch_frame(110, &mut seq).is_none());
+    let _ = read_pty_wire_exact(master, 11);
+    assert!(
+        lvds.debug_unanchored_backoff_mut().should_probe(t0),
+        "timeout after clean replies must immediately re-arm sync probe"
+    );
+
+    // Back off again, then send_cold_wake() must also immediately re-arm sync probe.
+    lvds.debug_unanchored_backoff_mut().on_probe_failed(t0);
+    assert!(!lvds.debug_unanchored_backoff_mut().should_probe(t0));
+    lvds.send_cold_wake();
+    let _ = read_pty_wire_exact(master, 37);
+    assert!(
+        lvds.debug_unanchored_backoff_mut().should_probe(t0),
+        "send_cold_wake must immediately re-arm sync probe"
+    );
+
+    drop(lvds);
+    unsafe {
+        libc::close(master);
+    }
+}
