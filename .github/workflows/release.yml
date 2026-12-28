@@ -1038,14 +1038,18 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare-build-env.outputs.release_version }}
         run: |
           set -euo pipefail
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "NOTICE: CARGO_REGISTRY_TOKEN secret is not configured; skipping automated crates.io publish."
-            echo "        Run './scripts/publish-crates.sh --execute --include-vm' locally or configure CARGO_REGISTRY_TOKEN for future releases."
-            exit 0
-          fi
           WS_VER="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | awk 'NR==1 { print }')"
+          if [ -z "$WS_VER" ]; then
+            echo "ERROR: failed to parse [workspace.package] version from Cargo.toml." >&2
+            exit 1
+          fi
           if [ "$WS_VER" != "$RELEASE_VERSION" ]; then
             echo "NOTICE: workspace Cargo.toml version ($WS_VER) differs from release tag ($RELEASE_VERSION); skipping crates.io publish (mzd-kit-base and crates.io versions advance independently per docs/VERSIONING.md)."
             exit 0
+          fi
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "ERROR: CARGO_REGISTRY_TOKEN secret is not configured for crates.io publish of v${RELEASE_VERSION}." >&2
+            echo "       Configure repository secret CARGO_REGISTRY_TOKEN (publish-new + publish-update) or run './scripts/publish-crates.sh --execute --include-vm' locally." >&2
+            exit 1
           fi
           ./scripts/publish-crates.sh --execute --include-vm
