@@ -313,9 +313,7 @@ while IFS= read -r s; do
     sh -n "${s}" || fail "sh -n failed: ${s}"
   fi
 done < <(find "${CODE_DIRS[@]}" -type f -name '*.sh' | sort)
-for bs_sh in \
-  "${ROOT_DIR}/boot/usb-bootstrapper/mzd-bootstrap-hook.sh" \
-  "${ROOT_DIR}/boot/usb-bootstrapper/mzd-bootstrap.sh"; do
+for bs_sh in "${ROOT_DIR}"/boot/usb-bootstrapper/{mzd-bootstrap*,mzd-oem-prompt*,run,tweaks}.sh; do
   if [[ ! -f "${bs_sh}" ]]; then
     fail "Missing required mzd-boot bootstrapper script: ${bs_sh#"${ROOT_DIR}/"}"
   elif awk '!/^[[:space:]]*#/ && (/grep[[:space:]]+-[A-Za-z]*[FxE]/ || /head[[:space:]]+-c/)' "${bs_sh}" | grep -q .; then
@@ -1189,8 +1187,9 @@ if [[ -f "${VPU_CPP}" ]]; then
   fi
 fi
 if grep -Fq 'EXIT_DEFERRED_ON_REVERSE' "${ROOT_DIR}/boot/crates/mzd-boot-cli/src/main.rs" \
-   && grep -Fq 'is_reverse_clear' "${ROOT_DIR}/boot/usb-bootstrapper/mzd-bootstrap-hook.sh"; then
-  pass "FMVSS 111 Reverse interlock present in mzd-boot CLI and Stock bootstrap hook"
+   && (( $(grep -Fl 'is_reverse_clear' "${ROOT_DIR}"/boot/usb-bootstrapper/mzd-bootstrap-hook{,-lib}.sh | wc -l) == 2 )) \
+   && (( $(grep -Fl 'is_reverse_engaged' "${ROOT_DIR}"/boot/usb-bootstrapper/mzd-oem-prompt{,-http,-actions}.sh | wc -l) == 3 )); then
+  pass "FMVSS 111 Reverse interlock present in mzd-boot CLI, hook, and OEM prompt"
 else
   fail "Missing FMVSS 111 Reverse interlock in mzd-boot CLI or bootstrap hook"
 fi

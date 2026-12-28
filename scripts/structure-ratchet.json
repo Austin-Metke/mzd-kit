@@ -28,26 +28,8 @@
   "rs_files": {},
   "schema_version": 1,
   "sh_files": {
-    "boot/usb-bootstrapper/build-usb-bootstrapper.sh": {
-      "max_loc": 1189
-    },
-    "boot/usb-bootstrapper/mzd-bootstrap-hook.sh": {
-      "max_loc": 835
-    },
-    "boot/usb-bootstrapper/mzd-bootstrap.sh": {
-      "max_loc": 695
-    },
-    "boot/usb-bootstrapper/mzd-oem-prompt.sh": {
-      "max_loc": 1694
-    },
-    "boot/usb-bootstrapper/tests/test-bootstrap-reverse-retry.sh": {
-      "max_loc": 610
-    },
-    "boot/usb-bootstrapper/tests/test-mzd-bootstrap.sh": {
-      "max_loc": 2923
-    },
     "scripts/check-safety-invariants.sh": {
-      "max_loc": 2116
+      "max_loc": 2115
     },
     "scripts/test-offline-init.sh": {
       "max_loc": 7886

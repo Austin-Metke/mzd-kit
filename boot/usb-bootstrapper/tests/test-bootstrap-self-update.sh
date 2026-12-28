@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline bounded test suite for Mode A Bootstrap Hook Self-Update (#65)
 #
-# Verifies boot/usb-bootstrapper/mzd-bootstrap-hook.sh:
+# Verifies boot/usb-bootstrapper/mzd-bootstrap-hook{,-lib}.sh:
 # - POSIX sh / BusyBox ash compatibility (no grep -F/-x/-E, no head -c)
 # - Identical USB hook -> 0 ms no-op, zero writes
-# - Newer SHA-256 + syntax-verified USB hook -> atomic self-replace + single re-exec
+# - Newer SHA-256 + syntax-verified USB hook (and sibling lib) -> atomic self-replace + single re-exec
+# - Legacy single-file hook upgrade -> fail-closed SHA-256 self-heal of missing sibling lib
 # - Loop guard (`MZD_HOOK_SELF_UPDATED=1`) prevents infinite re-exec
 # - Fail-closed rejection on SHA-256 mismatch, syntax error, missing sentinel, symlinks,
 #   uninstall markers (current + legacy), and escape-hatch flag (installed hook untouched)
@@ -16,6 +17,7 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 HOOK_SRC="${BS_DIR}/mzd-bootstrap-hook.sh"
+HOOK_LIB_SRC="${BS_DIR}/mzd-bootstrap-hook-lib.sh"
 USB_BUILDER="${BS_DIR}/build-usb-bootstrapper.sh"
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/test-bootstrap-self-update.XXXXXX")"
@@ -46,7 +48,8 @@ make_case_env() {
     case_dir="$1"
     mkdir -p "$case_dir/inst" "$case_dir/usb/mzd-bootstrap" "$case_dir/tmp"
     cp -f "$HOOK_SRC" "$case_dir/inst/mzd-bootstrap-hook.sh"
-    chmod 755 "$case_dir/inst/mzd-bootstrap-hook.sh"
+    cp -f "$HOOK_LIB_SRC" "$case_dir/inst/mzd-bootstrap-hook-lib.sh"
+    chmod 755 "$case_dir/inst/mzd-bootstrap-hook.sh" "$case_dir/inst/mzd-bootstrap-hook-lib.sh"
     : > "$case_dir/usb/cmu-boot.toml"
     cat > "$case_dir/usb/mzd-carrier" << 'EOF'
 #!/bin/sh
@@ -79,16 +82,16 @@ run_hook_in_case() {
 echo "=== Mode A Bootstrap Hook Self-Update Tests ==="
 
 # 1. Syntax & BusyBox compatibility
-if sh -n "$HOOK_SRC"; then
-    pass "sh -n passes on mzd-bootstrap-hook.sh"
+if sh -n "$HOOK_SRC" && sh -n "$HOOK_LIB_SRC"; then
+    pass "sh -n passes on mzd-bootstrap-hook{,-lib}.sh"
 else
-    fail "sh -n failed on mzd-bootstrap-hook.sh"
+    fail "sh -n failed on mzd-bootstrap-hook{,-lib}.sh"
 fi
 
-if awk '!/^[[:space:]]*#/ && (/grep[[:space:]]+-[A-Za-z]*[FxE]/ || /head[[:space:]]+-c/)' "$HOOK_SRC" | grep -q .; then
-    fail "BusyBox-incompatible grep -F/-x/-E or head -c found in mzd-bootstrap-hook.sh"
+if awk '!/^[[:space:]]*#/ && (/grep[[:space:]]+-[A-Za-z]*[FxE]/ || /head[[:space:]]+-c/)' "$HOOK_SRC" "$HOOK_LIB_SRC" | grep -q .; then
+    fail "BusyBox-incompatible grep -F/-x/-E or head -c found in mzd-bootstrap-hook{,-lib}.sh"
 else
-    pass "Zero BusyBox-incompatible grep/head flags in mzd-bootstrap-hook.sh"
+    pass "Zero BusyBox-incompatible grep/head flags in mzd-bootstrap-hook{,-lib}.sh"
 fi
 
 # 2. Identical hook on USB -> 0 ms no-op, zero self-update log, carrier runs normally
@@ -240,20 +243,53 @@ else
     fail "Legacy UNINSTALL_GREENLIGHT_BOOTSTRAP did not suppress hook self-update"
 fi
 
-# 10. End-to-end integration with build-usb-bootstrapper.sh packaging
+# 10. End-to-end integration with build-usb-bootstrapper.sh packaging (hook + lib)
 C10="$TMP_ROOT/c10"
 make_case_env "$C10"
 rm -rf "$C10/usb/mzd-bootstrap"
 sh "$USB_BUILDER" --out-dir "$C10/usb" >/dev/null
-# Simulate an older installed hook (differs by 1 comment line)
+# Simulate older installed hook + lib (differ by 1 comment line)
 printf '\n# OLDER_INSTALLED_HOOK\n' >> "$C10/inst/mzd-bootstrap-hook.sh"
+printf '\n# OLDER_INSTALLED_LIB\n' >> "$C10/inst/mzd-bootstrap-hook-lib.sh"
 run_hook_in_case "$C10"
 if cmp -s "$HOOK_SRC" "$C10/inst/mzd-bootstrap-hook.sh" \
+    && cmp -s "$HOOK_LIB_SRC" "$C10/inst/mzd-bootstrap-hook-lib.sh" \
     && grep -q 'SELF_UPDATE_OK:' "$C10/tmp/selfupd.log" \
     && grep -q 'CARRIER_RAN self_updated=1' "$C10/tmp/boot.log"; then
-    pass "build-usb-bootstrapper.sh SHA256SUMS cleanly self-updates older installed hook"
+    pass "build-usb-bootstrapper.sh SHA256SUMS cleanly self-updates older installed hook & lib"
 else
     fail "build-usb-bootstrapper.sh self-update integration failed"
+fi
+
+# 11. Updating ONLY mzd-bootstrap-hook-lib.sh (hook identical) atomically updates lib & re-execs once
+C11="$TMP_ROOT/c11"
+make_case_env "$C11"
+rm -rf "$C11/usb/mzd-bootstrap"
+sh "$USB_BUILDER" --out-dir "$C11/usb" >/dev/null
+printf '\n# OLDER_LIB_ONLY\n' >> "$C11/inst/mzd-bootstrap-hook-lib.sh"
+run_hook_in_case "$C11"
+if cmp -s "$HOOK_SRC" "$C11/inst/mzd-bootstrap-hook.sh" \
+    && cmp -s "$HOOK_LIB_SRC" "$C11/inst/mzd-bootstrap-hook-lib.sh" \
+    && grep -q 'SELF_UPDATE_OK:' "$C11/tmp/selfupd.log" \
+    && grep -q 'CARRIER_RAN self_updated=1' "$C11/tmp/boot.log"; then
+    pass "Newer USB hook-lib alone triggers atomic lib update and single re-exec"
+else
+    fail "Lib-only self-update failed"
+fi
+
+# 12. Legacy single-file hook upgrade self-heal (missing inst/mzd-bootstrap-hook-lib.sh)
+C12="$TMP_ROOT/c12"
+make_case_env "$C12"
+rm -rf "$C12/usb/mzd-bootstrap" "$C12/inst/mzd-bootstrap-hook-lib.sh"
+sh "$USB_BUILDER" --out-dir "$C12/usb" >/dev/null
+run_hook_in_case "$C12"
+if cmp -s "$HOOK_SRC" "$C12/inst/mzd-bootstrap-hook.sh" \
+    && cmp -s "$HOOK_LIB_SRC" "$C12/inst/mzd-bootstrap-hook-lib.sh" \
+    && grep -q 'SELF_UPDATE_OK:' "$C12/tmp/selfupd.log" \
+    && grep -q 'CARRIER_RAN self_updated=1' "$C12/tmp/boot.log"; then
+    pass "Legacy single-file hook self-heals missing mzd-bootstrap-hook-lib.sh from verified USB"
+else
+    fail "Legacy single-file hook self-heal failed"
 fi
 
 echo "-------------------------------------------------------------------"

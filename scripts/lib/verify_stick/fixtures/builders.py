@@ -432,8 +432,14 @@ def write_stick(
             fh.write(b"#!/bin/sh\necho bootstrap\n")
         bscripts = {
             "mzd-bootstrap.sh": b"#!/bin/sh\necho cli\n",
+            "mzd-bootstrap-lib.sh": b"#!/bin/sh\necho cli-lib\n",
             "mzd-bootstrap-hook.sh": b"#!/bin/sh\necho hook\n",
+            "mzd-bootstrap-hook-lib.sh": b"#!/bin/sh\necho hook-lib\n",
             "mzd-oem-prompt.sh": b"#!/bin/sh\necho prompt\n",
+            "mzd-oem-prompt-http.sh": b"#!/bin/sh\necho prompt-http\n",
+            "mzd-oem-prompt-bundle.sh": b"#!/bin/sh\necho prompt-bundle\n",
+            "mzd-oem-prompt-opera.sh": b"#!/bin/sh\necho prompt-opera\n",
+            "mzd-oem-prompt-actions.sh": b"#!/bin/sh\necho prompt-actions\n",
             "mzd-oem-prompt.js": b"// oem prompt js\n",
         }
         bsum_lines = []

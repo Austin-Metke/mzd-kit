@@ -35,8 +35,14 @@ V74_UP_TRIGGER = (
 
 REQUIRED_BOOTSTRAP_FILES = (
     "mzd-bootstrap.sh",
+    "mzd-bootstrap-lib.sh",
     "mzd-bootstrap-hook.sh",
+    "mzd-bootstrap-hook-lib.sh",
     "mzd-oem-prompt.sh",
+    "mzd-oem-prompt-http.sh",
+    "mzd-oem-prompt-bundle.sh",
+    "mzd-oem-prompt-opera.sh",
+    "mzd-oem-prompt-actions.sh",
     "mzd-oem-prompt.js",
 )
 
