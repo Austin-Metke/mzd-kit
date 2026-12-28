@@ -50,7 +50,6 @@ impl BluetoothController {
                 deadline_ms: now_ms.saturating_add(120_000),
                 remaining_s: 120,
                 bonded_macs: Vec::new(),
-                repaired_emitted: Vec::new(),
             };
             coex.sync(true, true, now_ms, flight, out);
             out.bt_commands
@@ -63,7 +62,6 @@ impl BluetoothController {
             self.session = PairingSession::AwaitingConfirm {
                 confirm_deadline_ms: now_ms.saturating_add(BT_PAIRING_CONFIRM_TIMEOUT_MS),
                 bonded_macs: Vec::new(),
-                repaired_emitted: Vec::new(),
             };
             coex.sync(true, true, now_ms, flight, out);
             out.bt_commands
@@ -141,7 +139,7 @@ impl BluetoothController {
                     existing.connected = true;
                     existing.connecting = false;
                     let resolved_name = existing.name.clone();
-                    if !norm.is_empty() && self.session.record_repaired_once(&norm) {
+                    if !norm.is_empty() && self.session.record_bonded_once(&norm) {
                         bonded_ev = Some(HalEvent::BtDeviceBonded {
                             mac: norm,
                             name: resolved_name,
@@ -156,8 +154,9 @@ impl BluetoothController {
                         connected: true,
                         connecting: false,
                     });
-                    if !norm.is_empty() {
-                        self.session.record_bonded_mac(&norm);
+                    if !norm.is_empty()
+                        && (!self.session.is_open() || self.session.record_bonded_once(&norm))
+                    {
                         bonded_ev = Some(HalEvent::BtDeviceBonded {
                             mac: norm,
                             name,

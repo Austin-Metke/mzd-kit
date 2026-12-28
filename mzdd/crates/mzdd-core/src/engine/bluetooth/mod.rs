@@ -88,7 +88,6 @@ impl BluetoothController {
             Some(dl) => PairingSession::AwaitingConfirm {
                 confirm_deadline_ms: dl,
                 bonded_macs: Vec::new(),
-                repaired_emitted: Vec::new(),
             },
             None => PairingSession::Idle,
         };
@@ -125,8 +124,8 @@ impl BluetoothController {
                         .devices
                         .iter()
                         .any(|p| p.address.eq_ignore_ascii_case(&norm))
+                    && self.session.record_bonded_once(&norm)
                 {
-                    self.session.record_bonded_mac(&norm);
                     newly_bonded.push((norm, d.name.clone(), d.connected));
                 }
             }
@@ -165,24 +164,15 @@ impl BluetoothController {
                 || was_pending
                 || !matches!(self.session, PairingSession::Active { .. });
             if needs_arm {
-                let (bonded_macs, repaired_emitted) = match std::mem::take(&mut self.session) {
-                    PairingSession::AwaitingConfirm {
-                        bonded_macs,
-                        repaired_emitted,
-                        ..
-                    }
-                    | PairingSession::Active {
-                        bonded_macs,
-                        repaired_emitted,
-                        ..
-                    } => (bonded_macs, repaired_emitted),
-                    PairingSession::Idle => (Vec::new(), Vec::new()),
+                let bonded_macs = match std::mem::take(&mut self.session) {
+                    PairingSession::AwaitingConfirm { bonded_macs, .. }
+                    | PairingSession::Active { bonded_macs, .. } => bonded_macs,
+                    PairingSession::Idle => Vec::new(),
                 };
                 self.session = PairingSession::Active {
                     deadline_ms: now_ms.saturating_add(120_000),
                     remaining_s: 120,
                     bonded_macs,
-                    repaired_emitted,
                 };
                 changed = true;
                 flight.record(now_ms, "bt", "pairing confirmed discoverable (120s)");
@@ -245,8 +235,7 @@ impl BluetoothController {
         flight: &mut FlightRecorder,
         out: &mut EngineStepOutput,
     ) {
-        let suppress_initial_hydration =
-            self.availability == BtAvailability::Bootstrapping && !self.session.is_open();
+        let suppress_initial_hydration = self.availability == BtAvailability::Bootstrapping;
         let mut newly_bonded = Vec::new();
         for d in &mut devices {
             let prev = self
@@ -265,8 +254,9 @@ impl BluetoothController {
                 }
                 if !suppress_initial_hydration {
                     let norm = d.address.trim().to_ascii_uppercase();
-                    if !norm.is_empty() {
-                        self.session.record_bonded_mac(&norm);
+                    if !norm.is_empty()
+                        && (!self.session.is_open() || self.session.record_bonded_once(&norm))
+                    {
                         newly_bonded.push((norm, d.name.clone(), d.connected));
                     }
                 }
@@ -331,7 +321,7 @@ impl BluetoothController {
         // Always emit a fresh HalEvent::Bluetooth (even when `norm` was already
         // listed) so Layer-2 Guests observe same-phone re-pairing immediately.
         out.hal_events.push(self.to_hal_event());
-        if self.session.record_repaired_once(&norm) {
+        if self.session.record_bonded_once(&norm) {
             flight.record(
                 now_ms,
                 "bt",

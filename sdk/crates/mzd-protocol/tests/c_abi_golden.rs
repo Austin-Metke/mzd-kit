@@ -1852,6 +1852,55 @@ static void emit_hal_events(void) {
     }
     emit_record("hud_brightness_helpers", hud_tbl, sizeof(hud_tbl));
 
+    /* DisplayPowerMode C11 inline helper vectors (authoritative, legacy fallback, invalid byte) */
+    uint8_t dpm_tbl[12];
+    struct mzd_state_shm ds;
+    memset(&ds, 0, sizeof(ds));
+    ds.flags = MZD_FLAG_HAS_DISPLAY_POWER_MODE;
+    ds.power_phase = MZD_POWER_PHASE_ACC_OFF_DEBOUNCE;
+    ds.display_power_mode = MZD_DISPLAY_POWER_AWAKE;
+    dpm_tbl[0] = mzd_state_shm_display_power_mode(&ds);
+    ds.display_power_mode = MZD_DISPLAY_POWER_STEALTH_DARK;
+    dpm_tbl[1] = mzd_state_shm_display_power_mode(&ds);
+    ds.flags = MZD_FLAG_STEALTH_DARK | MZD_FLAG_QUIESCING; /* legacy: quiescing beats stealth */
+    ds.power_phase = MZD_POWER_PHASE_PREWAKE;
+    ds.display_power_mode = 0u;
+    dpm_tbl[2] = mzd_state_shm_display_power_mode(&ds);
+    ds.flags = MZD_FLAG_STEALTH_DARK; /* legacy prewake */
+    ds.power_phase = MZD_POWER_PHASE_PREWAKE;
+    dpm_tbl[3] = mzd_state_shm_display_power_mode(&ds);
+    ds.flags = 0u; /* legacy crank ride-through */
+    ds.power_phase = MZD_POWER_PHASE_ACC_OFF_DEBOUNCE;
+    dpm_tbl[4] = mzd_state_shm_display_power_mode(&ds);
+    ds.flags = MZD_FLAG_HAS_DISPLAY_POWER_MODE | MZD_FLAG_QUIESCING; /* invalid auth byte -> fallback */
+    ds.power_phase = MZD_POWER_PHASE_QUIESCING;
+    ds.display_power_mode = 99u;
+    dpm_tbl[5] = mzd_state_shm_display_power_mode(&ds);
+
+    struct mzd_evt_power ep;
+    memset(&ep, 0, sizeof(ep));
+    ep.flags = MZD_POWER_FLAG_HAS_DISPLAY_MODE;
+    ep.power_phase = MZD_POWER_PHASE_ACC_OFF_DEBOUNCE;
+    ep.display_power_mode = MZD_DISPLAY_POWER_AWAKE;
+    dpm_tbl[6] = mzd_evt_power_display_power_mode(&ep);
+    ep.display_power_mode = MZD_DISPLAY_POWER_QUIESCING;
+    dpm_tbl[7] = mzd_evt_power_display_power_mode(&ep);
+    ep.flags = (uint8_t)((1u << 2) | (1u << 3)); /* legacy stealth + quiescing -> quiescing */
+    ep.power_phase = MZD_POWER_PHASE_PREWAKE;
+    ep.display_power_mode = 0u;
+    dpm_tbl[8] = mzd_evt_power_display_power_mode(&ep);
+    ep.flags = (uint8_t)(1u << 2); /* legacy stealth */
+    ep.power_phase = MZD_POWER_PHASE_PREWAKE;
+    dpm_tbl[9] = mzd_evt_power_display_power_mode(&ep);
+    ep.flags = 0u; /* legacy power_hold phase */
+    ep.power_phase = MZD_POWER_PHASE_POWER_HOLD;
+    dpm_tbl[10] = mzd_evt_power_display_power_mode(&ep);
+    ep.flags = (uint8_t)(MZD_POWER_FLAG_HAS_DISPLAY_MODE | (1u << 2)); /* invalid auth byte -> stealth */
+    ep.power_phase = MZD_POWER_PHASE_PREWAKE;
+    ep.display_power_mode = 77u;
+    dpm_tbl[11] = mzd_evt_power_display_power_mode(&ep);
+    emit_record("display_power_mode_helpers", dpm_tbl, sizeof(dpm_tbl));
+
     /* 0x00FF Ack (PERSISTED + DETAIL_TEXT TLV) */
     pos = 0u;
     buf_push_tlv_str(p, sizeof(p), &pos, MZD_TLV_DETAIL_TEXT, "reverse active");
@@ -2336,6 +2385,11 @@ int main() {
     mzd_evt_vehicle_warnings vw{};
     mzd_evt_bt_device_bonded btb{};
     mzd_evt_bt_pairing_ended btpe{};
+    mzd_evt_power ep{};
+    ep.flags = MZD_POWER_FLAG_HAS_DISPLAY_MODE;
+    ep.display_power_mode = MZD_DISPLAY_POWER_STEALTH_DARK;
+    s.flags = MZD_FLAG_HAS_DISPLAY_POWER_MODE;
+    s.display_power_mode = MZD_DISPLAY_POWER_QUIESCING;
     mzd_evt_vehicle_clock vc{};
     mzd_cmd_maintenance_action ma{};
     mzd_cmd_usb_update cu{MZD_USB_UPDATE_TRY};
@@ -2347,9 +2401,11 @@ int main() {
             sizeof(kd) == 20 && sizeof(blw) == 24 && sizeof(sad) == 32 &&
             sizeof(ps) == 16 && sizeof(vd) == 24 && sizeof(eem) == 48 &&
             sizeof(hs) == 12 && sizeof(maint) == 24 && sizeof(vw) == 24 &&
-            sizeof(btb) == 4 && sizeof(btpe) == 4 &&
+            sizeof(btb) == 4 && sizeof(btpe) == 4 && sizeof(ep) == 8 &&
             sizeof(vc) == 16 && sizeof(ma) == 8 && sizeof(cu) == 1 && cu.mode == 1u && g.caps == 15u &&
-            mzd_hud_brightness_pct_to_step(50u) == 0 && mzd_hud_brightness_step_to_pct(0) == 50u) ? 0 : 1;
+            mzd_hud_brightness_pct_to_step(50u) == 0 && mzd_hud_brightness_step_to_pct(0) == 50u &&
+            mzd_state_shm_display_power_mode(&s) == MZD_DISPLAY_POWER_QUIESCING &&
+            mzd_evt_power_display_power_mode(&ep) == MZD_DISPLAY_POWER_STEALTH_DARK) ? 0 : 1;
 }
 "#;
 
@@ -4899,6 +4955,7 @@ fn c11_and_rust_v1_wire_abi_golden_parity() {
             "C11 <-> Rust hud_brightness_step_to_pct mismatch at step {step}"
         );
     }
+    assert_display_power_mode_helpers(&mut records);
 
     assert_frame_parity(
         &mut records,
@@ -5489,5 +5546,30 @@ fn c11_and_rust_v1_wire_abi_golden_parity() {
         records.is_empty(),
         "unchecked C11 golden records remained: {:?}",
         records.keys().collect::<Vec<_>>()
+    );
+}
+
+fn assert_display_power_mode_helpers(records: &mut HashMap<String, Vec<u8>>) {
+    let dpm = records
+        .remove("display_power_mode_helpers")
+        .expect("display_power_mode_helpers");
+    let expected = [
+        DisplayPowerMode::Awake as u8,
+        DisplayPowerMode::StealthDark as u8,
+        DisplayPowerMode::Quiescing as u8,
+        DisplayPowerMode::StealthDark as u8,
+        DisplayPowerMode::Awake as u8,
+        DisplayPowerMode::Quiescing as u8,
+        DisplayPowerMode::Awake as u8,
+        DisplayPowerMode::Quiescing as u8,
+        DisplayPowerMode::Quiescing as u8,
+        DisplayPowerMode::StealthDark as u8,
+        DisplayPowerMode::Quiescing as u8,
+        DisplayPowerMode::StealthDark as u8,
+    ];
+    assert_eq!(
+        dpm.as_slice(),
+        &expected,
+        "C11 <-> Rust DisplayPowerMode inline helper mismatch"
     );
 }

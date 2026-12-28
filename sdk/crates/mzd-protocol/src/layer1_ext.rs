@@ -64,7 +64,6 @@ impl DisplayPowerMode {
     /// `MzdFlags::HAS_DISPLAY_POWER_MODE`.
     #[inline]
     pub const fn derive_from_power_fields(
-        _acc_on: bool,
         stealth_dark: bool,
         quiescing: bool,
         phase: PowerPhase,

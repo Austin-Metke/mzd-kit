@@ -926,3 +926,101 @@ fn bt_pairing_ended_distinguishes_cancelled_timed_out_fault_and_sim_ssp_bond() {
         }
     )));
 }
+
+#[test]
+fn bt_new_bond_then_service_authorize_never_emits_contradictory_repaired_event() {
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Ready(true), 100);
+    let _ = eng.handle_command(HalCommand::BtStartPairing, 1_000);
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: true,
+            pairable: true,
+        },
+        1_050,
+    );
+
+    let new_phone = BluetoothDevice {
+        address: "02:00:00:00:00:dd".to_string(),
+        name: "Driver Phone".to_string(),
+        connected: true,
+        connecting: false,
+    };
+    let bond_out = eng.on_bt_backend_update(BtBackendUpdate::Devices(vec![new_phone]), 1_500);
+    let bonded_events: Vec<_> = bond_out
+        .hal_events
+        .iter()
+        .filter(|e| matches!(e, HalEvent::BtDeviceBonded { .. }))
+        .collect();
+    assert_eq!(bonded_events.len(), 1);
+    assert!(matches!(
+        bonded_events[0],
+        HalEvent::BtDeviceBonded {
+            mac,
+            repaired: false,
+            ..
+        } if mac == "02:00:00:00:00:DD"
+    ));
+
+    // Subsequent Agent1::AuthorizeService for HFP/iAP2/CarPlay during the same open session
+    // MUST NOT emit a second contradictory `repaired: true` event for the newly bonded MAC.
+    let auth_out = eng.on_bt_backend_update(
+        BtBackendUpdate::DeviceAuthorized {
+            address: "02:00:00:00:00:dd".to_string(),
+            name: "Driver Phone".to_string(),
+        },
+        1_800,
+    );
+    assert!(
+        !auth_out
+            .hal_events
+            .iter()
+            .any(|e| matches!(e, HalEvent::BtDeviceBonded { .. })),
+        "newly bonded MAC must never emit duplicate repaired=true in same session: {:?}",
+        auth_out.hal_events
+    );
+}
+
+#[test]
+fn bt_bootstrapping_hydration_stays_suppressed_even_after_early_start_pairing() {
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let persisted = BluetoothDevice {
+        address: "02:00:00:00:00:ee".to_string(),
+        name: "Persisted Phone".to_string(),
+        connected: false,
+        connecting: false,
+    };
+
+    // Guest requests pairing before BlueZ finishes initial GetManagedObjects hydration.
+    let (start_ack, _) = eng.handle_command(HalCommand::BtStartPairing, 500);
+    assert_eq!(start_ack.status, AckStatus::Ok);
+
+    // Initial persisted device list arrives while still Bootstrapping -> MUST NOT emit BtDeviceBonded
+    // and MUST NOT mark the active session as having bonded.
+    let hyd_out = eng.on_bt_backend_update(BtBackendUpdate::Devices(vec![persisted]), 600);
+    assert!(
+        !hyd_out
+            .hal_events
+            .iter()
+            .any(|e| matches!(e, HalEvent::BtDeviceBonded { .. })),
+        "Bootstrapping hydration must stay suppressed even while AwaitingConfirm: {:?}",
+        hyd_out.hal_events
+    );
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Ready(true), 650);
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: true,
+            pairable: true,
+        },
+        700,
+    );
+
+    // Cancelling without any post-bootstrap bond MUST report Cancelled (not Bonded).
+    let (_, cancel_out) = eng.handle_command(HalCommand::BtCancelPairing, 800);
+    assert!(cancel_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::BtPairingEnded {
+            reason: BtPairingEndReason::Cancelled
+        }
+    )));
+}

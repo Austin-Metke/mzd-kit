@@ -2401,7 +2401,7 @@ pub enum DisplayPowerMode {
 impl DisplayPowerMode {
     pub const fn is_awake(self) -> bool;
     /// Derive a normalized [`DisplayPowerMode`] from legacy `EvtPower` / `MzdStateShm` fields when
-    pub const fn derive_from_power_fields(_acc_on: bool, stealth_dark: bool, quiescing: bool, phase: PowerPhase) -> Self;
+    pub const fn derive_from_power_fields(stealth_dark: bool, quiescing: bool, phase: PowerPhase) -> Self;
 }
 ```
 

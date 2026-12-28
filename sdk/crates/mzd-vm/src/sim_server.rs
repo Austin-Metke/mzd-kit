@@ -991,18 +991,11 @@ impl ApiMockState {
     }
 
     fn display_power_mode(&self) -> DisplayPowerMode {
-        if self.stealth_dark {
-            DisplayPowerMode::StealthDark
-        } else if self.quiescing
-            || matches!(
-                self.power_phase,
-                PowerPhase::PowerHold | PowerPhase::Quiescing | PowerPhase::PoweringDown
-            )
-        {
-            DisplayPowerMode::Quiescing
-        } else {
-            DisplayPowerMode::Awake
-        }
+        DisplayPowerMode::derive_from_power_fields(
+            self.stealth_dark,
+            self.quiescing,
+            self.power_phase,
+        )
     }
 
     fn build_hello(&self) -> HalHello {

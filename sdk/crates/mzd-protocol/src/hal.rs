@@ -6364,12 +6364,7 @@ fn decode_event(op: HalOpcode, payload: &[u8]) -> Result<HalEvent, ProtocolError
                 DisplayPowerMode::try_from(payload[5])
                     .map_err(|_| ProtocolError::InvalidField("power.display_power_mode"))?
             } else {
-                DisplayPowerMode::derive_from_power_fields(
-                    acc_on,
-                    stealth_dark,
-                    quiescing,
-                    power_phase,
-                )
+                DisplayPowerMode::derive_from_power_fields(stealth_dark, quiescing, power_phase)
             };
             Ok(HalEvent::Power {
                 ignition: IgnitionState::try_from(payload[0])

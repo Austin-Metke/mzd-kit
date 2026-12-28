@@ -568,7 +568,7 @@
     },
     "sdk/crates/mzd-protocol/src/hal.rs": {
       "max_inline_test_loc": 3033,
-      "max_prod_loc": 8062
+      "max_prod_loc": 8057
     },
     "sdk/crates/mzd-protocol/src/input.rs": {
       "max_inline_test_loc": 200,
@@ -592,7 +592,7 @@
     },
     "sdk/crates/mzd-vm/src/sim_server.rs": {
       "max_inline_test_loc": 1468,
-      "max_prod_loc": 3145
+      "max_prod_loc": 3138
     },
     "sdk/crates/mzdctl/src/cli.rs": {
       "max_inline_test_loc": 200,

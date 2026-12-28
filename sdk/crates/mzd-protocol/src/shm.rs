@@ -228,7 +228,6 @@ impl MzdStateShm {
         }
         let phase = crate::PowerPhase::try_from(self.power_phase).unwrap_or_default();
         crate::DisplayPowerMode::derive_from_power_fields(
-            self.is_acc_on(),
             self.has_flag(MzdFlags::STEALTH_DARK),
             self.has_flag(MzdFlags::QUIESCING),
             phase,

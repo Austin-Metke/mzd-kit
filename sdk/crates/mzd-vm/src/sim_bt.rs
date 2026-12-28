@@ -11,8 +11,7 @@ pub(crate) struct SimBtState {
     pairable: bool,
     remaining_s: u16,
     pairing_deadline_ms: Option<u64>,
-    session_bonded: bool,
-    repaired_emitted: Vec<String>,
+    session_bonded_macs: Vec<String>,
     ssp_active: Option<(String, String)>,
     devices: Vec<BluetoothDevice>,
 }
@@ -25,8 +24,7 @@ impl SimBtState {
             pairable: false,
             remaining_s: 0,
             pairing_deadline_ms: None,
-            session_bonded: false,
-            repaired_emitted: Vec::new(),
+            session_bonded_macs: Vec::new(),
             ssp_active: None,
             devices: Vec::new(),
         }
@@ -35,6 +33,14 @@ impl SimBtState {
     #[inline]
     pub(crate) fn is_pairing_active(&self) -> bool {
         self.discoverable || self.pairable
+    }
+
+    fn record_session_bond_once(&mut self, norm_mac: &str) -> bool {
+        if !self.is_pairing_active() || self.session_bonded_macs.iter().any(|m| m == norm_mac) {
+            return false;
+        }
+        self.session_bonded_macs.push(norm_mac.to_string());
+        true
     }
 
     pub(crate) fn to_hal_event(&self) -> HalEvent {
@@ -54,20 +60,18 @@ impl SimBtState {
         self.pairable = true;
         self.remaining_s = 120;
         self.pairing_deadline_ms = Some(now_ms.saturating_add(120_000));
-        self.session_bonded = false;
-        self.repaired_emitted.clear();
+        self.session_bonded_macs.clear();
         out.push(self.to_hal_event());
     }
 
     pub(crate) fn cancel_pairing(&mut self, out: &mut Vec<HalEvent>) {
         let was_open = self.is_pairing_active() || self.pairing_deadline_ms.is_some();
-        let had_bonded = self.session_bonded;
+        let had_bonded = !self.session_bonded_macs.is_empty();
         self.discoverable = false;
         self.pairable = false;
         self.remaining_s = 0;
         self.pairing_deadline_ms = None;
-        self.session_bonded = false;
-        self.repaired_emitted.clear();
+        self.session_bonded_macs.clear();
         out.push(self.to_hal_event());
         if was_open {
             out.push(HalEvent::BtPairingEnded {
@@ -96,10 +100,7 @@ impl SimBtState {
                     existing.connected = true;
                     existing.connecting = false;
                     let resolved = existing.name.clone();
-                    if self.is_pairing_active() && !self.repaired_emitted.iter().any(|m| m == &norm)
-                    {
-                        self.repaired_emitted.push(norm.clone());
-                        self.session_bonded = true;
+                    if self.record_session_bond_once(&norm) {
                         bonded_ev = Some(HalEvent::BtDeviceBonded {
                             mac: norm,
                             name: resolved,
@@ -114,15 +115,14 @@ impl SimBtState {
                         connected: true,
                         connecting: false,
                     });
-                    if self.is_pairing_active() {
-                        self.session_bonded = true;
+                    if !self.is_pairing_active() || self.record_session_bond_once(&norm) {
+                        bonded_ev = Some(HalEvent::BtDeviceBonded {
+                            mac: norm,
+                            name,
+                            connected: true,
+                            repaired: false,
+                        });
                     }
-                    bonded_ev = Some(HalEvent::BtDeviceBonded {
-                        mac: norm,
-                        name,
-                        connected: true,
-                        repaired: false,
-                    });
                 }
             }
         }
@@ -164,8 +164,7 @@ impl SimBtState {
         self.pairable = false;
         self.remaining_s = 0;
         self.pairing_deadline_ms = None;
-        self.session_bonded = false;
-        self.repaired_emitted.clear();
+        self.session_bonded_macs.clear();
         self.ssp_active = None;
         out.push(self.to_hal_event());
         if was_open {
@@ -210,8 +209,8 @@ impl SimBtState {
                         .devices
                         .iter()
                         .any(|p| p.address.eq_ignore_ascii_case(&norm))
+                    && self.record_session_bond_once(&norm)
                 {
-                    self.session_bonded = true;
                     newly_bonded.push((norm, d.name.clone(), d.connected));
                 }
             }
@@ -234,13 +233,12 @@ impl SimBtState {
             return false;
         };
         if now_ms >= dl {
-            let had_bonded = self.session_bonded;
+            let had_bonded = !self.session_bonded_macs.is_empty();
             self.pairing_deadline_ms = None;
             self.discoverable = false;
             self.pairable = false;
             self.remaining_s = 0;
-            self.session_bonded = false;
-            self.repaired_emitted.clear();
+            self.session_bonded_macs.clear();
             out.push(self.to_hal_event());
             out.push(HalEvent::BtPairingEnded {
                 reason: if had_bonded {
@@ -257,5 +255,54 @@ impl SimBtState {
             out.push(self.to_hal_event());
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sim_bt_new_bond_then_ssp_accept_never_emits_contradictory_repaired() {
+        let mut bt = SimBtState::new("Mazda Sim");
+        let mut out = Vec::new();
+        bt.start_pairing(1_000, &mut out);
+        out.clear();
+
+        bt.sim_set_devices(
+            vec![BluetoothDevice {
+                address: "02:00:00:00:00:11".into(),
+                name: "Driver Phone".into(),
+                connected: true,
+                connecting: false,
+            }],
+            &mut out,
+        );
+        assert!(out.iter().any(|e| matches!(
+            e,
+            HalEvent::BtDeviceBonded {
+                mac,
+                repaired: false,
+                ..
+            } if mac == "02:00:00:00:00:11"
+        )));
+        out.clear();
+
+        // A follow-up SSP accept for the same newly bonded MAC in the same session must NOT
+        // emit a second contradictory `repaired: true` event.
+        bt.sim_inject_ssp(
+            "02:00:00:00:00:11".into(),
+            "Driver Phone".into(),
+            123_456,
+            false,
+            &mut out,
+        );
+        out.clear();
+        bt.respond_ssp("02:00:00:00:00:11", true, &mut out);
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, HalEvent::BtDeviceBonded { .. })),
+            "same-session follow-up must not emit contradictory repaired=true: {out:?}"
+        );
     }
 }

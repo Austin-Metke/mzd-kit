@@ -12,13 +12,11 @@ pub(super) enum PairingSession {
     AwaitingConfirm {
         confirm_deadline_ms: u64,
         bonded_macs: Vec<String>,
-        repaired_emitted: Vec<String>,
     },
     Active {
         deadline_ms: u64,
         remaining_s: u16,
         bonded_macs: Vec<String>,
-        repaired_emitted: Vec<String>,
     },
 }
 
@@ -47,41 +45,21 @@ impl PairingSession {
         }
     }
 
-    pub(super) fn record_bonded_mac(&mut self, norm_mac: &str) {
-        let list = match self {
+    /// Record a newly bonded or re-paired MAC strictly once per open pairing session.
+    /// Returns `false` when `Idle` or when `norm_mac` was already recorded during this session,
+    /// preventing duplicate or contradictory `EvtBtDeviceBonded` emissions across `Devices` and
+    /// subsequent `DeviceAuthorized` callbacks.
+    pub(super) fn record_bonded_once(&mut self, norm_mac: &str) -> bool {
+        let bonded_macs = match self {
             Self::AwaitingConfirm { bonded_macs, .. } | Self::Active { bonded_macs, .. } => {
                 bonded_macs
             }
-            Self::Idle => return,
-        };
-        if !list.iter().any(|m| m == norm_mac) {
-            list.push(norm_mac.to_string());
-        }
-    }
-
-    /// Record a same-phone re-pair authorization once per MAC per open pairing session.
-    /// Returns `true` strictly on the first authorization for `norm_mac` within this session.
-    pub(super) fn record_repaired_once(&mut self, norm_mac: &str) -> bool {
-        let (bonded_macs, repaired_emitted) = match self {
-            Self::AwaitingConfirm {
-                bonded_macs,
-                repaired_emitted,
-                ..
-            }
-            | Self::Active {
-                bonded_macs,
-                repaired_emitted,
-                ..
-            } => (bonded_macs, repaired_emitted),
             Self::Idle => return false,
         };
-        if repaired_emitted.iter().any(|m| m == norm_mac) {
+        if bonded_macs.iter().any(|m| m == norm_mac) {
             return false;
         }
-        repaired_emitted.push(norm_mac.to_string());
-        if !bonded_macs.iter().any(|m| m == norm_mac) {
-            bonded_macs.push(norm_mac.to_string());
-        }
+        bonded_macs.push(norm_mac.to_string());
         true
     }
 }

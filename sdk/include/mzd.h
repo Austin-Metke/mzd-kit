@@ -1693,7 +1693,7 @@ MZD_STATIC_ASSERT(offsetof(struct mzd_display_shm_hdr, active_slot) == 32, "disp
 MZD_STATIC_ASSERT(offsetof(struct mzd_display_shm_hdr, slot_stride_bytes) == 36, "display_shm slot_stride_bytes offset must be 36");
 MZD_STATIC_ASSERT(offsetof(struct mzd_display_shm_hdr, _reserved) == 40, "display_shm _reserved offset must be 40");
 
-/* ── 5b. Canonical ADD HUD Brightness Normalization Helpers ──────────────── */
+/* ── 5b. Canonical ADD HUD Brightness & DisplayPowerMode Helpers ─────────── */
 
 MZD_UNUSED static inline int32_t mzd_hud_brightness_pct_to_step(uint8_t percent) {
     uint32_t pct = (percent > 100u) ? 100u : (uint32_t)percent;
@@ -1708,6 +1708,41 @@ MZD_UNUSED static inline uint8_t mzd_hud_brightness_step_to_pct(int32_t step) {
         s = MZD_HUD_BRIGHTNESS_STEP_MAX;
     }
     return (uint8_t)(((s + 20) * 100 + 20) / 40);
+}
+
+MZD_UNUSED static inline uint8_t mzd_derive_display_power_mode(bool stealth_dark,
+                                                               bool quiescing,
+                                                               uint8_t power_phase) {
+    if (quiescing ||
+        power_phase == MZD_POWER_PHASE_POWER_HOLD ||
+        power_phase == MZD_POWER_PHASE_QUIESCING ||
+        power_phase == MZD_POWER_PHASE_POWERING_DOWN) {
+        return (uint8_t)MZD_DISPLAY_POWER_QUIESCING;
+    }
+    if (stealth_dark || power_phase == MZD_POWER_PHASE_PREWAKE) {
+        return (uint8_t)MZD_DISPLAY_POWER_STEALTH_DARK;
+    }
+    return (uint8_t)MZD_DISPLAY_POWER_AWAKE;
+}
+
+MZD_UNUSED static inline uint8_t mzd_state_shm_display_power_mode(const struct mzd_state_shm *s) {
+    if ((s->flags & MZD_FLAG_HAS_DISPLAY_POWER_MODE) != 0u &&
+        s->display_power_mode <= (uint8_t)MZD_DISPLAY_POWER_QUIESCING) {
+        return s->display_power_mode;
+    }
+    return mzd_derive_display_power_mode((s->flags & MZD_FLAG_STEALTH_DARK) != 0u,
+                                         (s->flags & MZD_FLAG_QUIESCING) != 0u,
+                                         s->power_phase);
+}
+
+MZD_UNUSED static inline uint8_t mzd_evt_power_display_power_mode(const struct mzd_evt_power *e) {
+    if ((e->flags & MZD_POWER_FLAG_HAS_DISPLAY_MODE) != 0u &&
+        e->display_power_mode <= (uint8_t)MZD_DISPLAY_POWER_QUIESCING) {
+        return e->display_power_mode;
+    }
+    return mzd_derive_display_power_mode((e->flags & (1u << 2)) != 0u,
+                                         (e->flags & (1u << 3)) != 0u,
+                                         e->power_phase);
 }
 
 /* ── 6. Inline Lock-Free Seqlock Reader (C11, < 50 ns) ───────────────────── */
