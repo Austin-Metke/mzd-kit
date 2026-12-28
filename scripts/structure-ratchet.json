@@ -10,10 +10,6 @@
     "sdk/crates/mzd-protocol/src/catalog.rs": "Canonical PROTOCOL_V1 wire/HAL event & capability catalog tables"
   },
   "max_file_lint_suppressions": {
-    "sdk/crates/mzd-conformance/tests/contract_conformance.rs": {
-      "clippy::cognitive_complexity": 2,
-      "clippy::too_many_lines": 10
-    },
     "sdk/crates/mzd-protocol/src/catalog.rs": {
       "clippy::too_many_lines": 5
     },
@@ -22,12 +18,12 @@
     }
   },
   "max_lint_suppressions": {
-    "clippy::cognitive_complexity": 2,
+    "clippy::cognitive_complexity": 0,
     "clippy::fn_params_excessive_bools": 0,
     "clippy::large_enum_variant": 0,
     "clippy::struct_excessive_bools": 1,
     "clippy::too_many_arguments": 0,
-    "clippy::too_many_lines": 15
+    "clippy::too_many_lines": 5
   },
   "rs_files": {},
   "schema_version": 1,
@@ -76,12 +72,6 @@
     },
     "scripts/test-offline-init.sh": {
       "max_loc": 7887
-    },
-    "scripts/test-verify-consumer-stick.sh": {
-      "max_loc": 1555
-    },
-    "scripts/verify-consumer-stick.sh": {
-      "max_loc": 2362
     }
   }
 }
