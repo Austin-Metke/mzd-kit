@@ -367,30 +367,42 @@ def evaluate_image_run(
             )
 
     # --- g6: Locked 60p NTSC CVBS Camera (ADV7182 Hardware Prerequisite) ---
-    if p6 is None:
+    if p5c is None or p6 is None:
         add_gate(
             "g6_cvbs_locked_60p",
             "ADV7182 Locked 60p NTSC CVBS Camera",
             "fail" if cfg.require_cvbs_locked else "skipped_prereq",
-            "phase6 missing/truncated" if cfg.require_cvbs_locked else "skipped (CVBS camera prereq not armed)",
+            "phase5c/6 missing/truncated" if cfg.require_cvbs_locked else "skipped (CVBS camera prereq not armed)",
             required=cfg.require_cvbs_locked,
         )
     else:
-        fin_st = parse_json_scalar(p6, "FINAL_STATUS_JSON")
-        cam_line = parse_scalar(p6, "CAM_LAST_FRAME") or ""
-        sig1_cnt = parse_scalar(p6, "CAM_SIG1_COUNT") or "0"
-        m_fps = re.search(r"\bfps_x10=(\d+)\b", cam_line)
-        fps_x10 = int(m_fps.group(1)) if m_fps else 0
-        locked_hw = bool(fin_st and fin_st.get("camera_locked") is True)
-        vdic_ok = "deint=vdic_60p" in cam_line and "bytes=768000" in cam_line
-        sig1_ok = sig1_cnt.isdigit() and int(sig1_cnt) > 0
-        cvbs_ok = locked_hw and vdic_ok and sig1_ok and fps_x10 >= th.min_cvbs_fps_x10
+        active = parse_json_scalar(p5c, "CAM_STATUS_JSON") or {}
+        locked_hw = active.get("reverse") is True and active.get("camera_locked") is True
+        cam_line = parse_scalar(p5c, "CAM_LAST_FRAME") or ""
+        frame = re.match(r"^\[([0-9]+\.[0-9]+)\] V4L2_CAM_FRAME: ", cam_line)
+        try:
+            start = float(parse_scalar(p5c, "CAM_SAMPLE_START") or "")
+            end = float(parse_scalar(p5c, "CAM_SAMPLE_END") or "")
+            stamp = float(frame.group(1)) if frame else -1.0
+            # /proc/uptime is truncated to 10 ms. Allow one poll and scheduling jitter.
+            fresh = 0 <= start <= stamp <= end + 0.01 and 0 <= end - start <= 10 and stamp >= end - 1.5
+        except ValueError:
+            fresh = False
+        fields = dict(re.findall(r"(\w+)=(\S+)", cam_line))
+        rate = fields.get("fps_x10", "")
+        fps_x10 = int(rate) if re.fullmatch(r"[0-9]{1,4}", rate) else 0
+        vdic_ok = (
+            parse_scalar(p6, "CAM_PIPELINE_MODE") == "vdic_60p"
+            and fields.get("deint") == "vdic_60p"
+            and fields.get("bytes") == "768000"
+        )
+        cvbs_ok = locked_hw and fresh and vdic_ok and fields.get("sig") == "2" and fps_x10 >= th.min_cvbs_fps_x10
         if cfg.require_cvbs_locked:
             add_gate(
                 "g6_cvbs_locked_60p",
                 "ADV7182 Locked 60p NTSC CVBS Camera",
                 "pass" if cvbs_ok else "fail",
-                f"camera_locked={locked_hw} vdic_60p={vdic_ok} sig1_frames={sig1_cnt} fps_x10={fps_x10}(>={th.min_cvbs_fps_x10})",
+                f"camera_locked={locked_hw} fresh={fresh} vdic_60p={vdic_ok} sig={fields.get('sig')} fps_x10={fps_x10}(>={th.min_cvbs_fps_x10})",
                 required=True,
                 extra={"camera_locked": locked_hw, "fps_x10": fps_x10},
             )
@@ -402,7 +414,7 @@ def evaluate_image_run(
                 (
                     f"locked 60p verified opportunistically (fps_x10={fps_x10})"
                     if cvbs_ok
-                    else f"prerequisite pending: no locked NTSC CVBS feed on bench ADV7182 (camera_locked={locked_hw}, fps_x10={fps_x10}; pass --require-cvbs-locked once wired)"
+                    else f"locked 60p unverified (camera_locked={locked_hw}, fresh={fresh}, vdic_60p={vdic_ok}, fps_x10={fps_x10})"
                 ),
                 required=False,
                 extra={"camera_locked": locked_hw, "fps_x10": fps_x10},

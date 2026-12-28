@@ -589,7 +589,40 @@ echo "=== HIL_PHASE5B_END ==="
 echo "=== HIL_PHASE5C_START ==="
 SUP_PID=$(head -n 1 /run/mzd-init/supervise-mzd-guest.pid 2>/dev/null | tr -d ' \\t\\r\\n')
 [ -n "$SUP_PID" ] && kill -CONT "$SUP_PID" 2>/dev/null || true
-echo 0 > /sys/class/gpio/gpio43/active_low 2>/dev/null || true
+# The producer logs a measured rate every 300 progressive frames. Observe a
+# fresh event during Reverse, before the idle cooldown can clear the lock.
+camera_event() {
+  tail -n 40 /tmp/v4l2_cam.log 2>/dev/null |
+    grep -E 'V4L2_CAM_(FRAME|START|STREAMON|IDLE_STREAMOFF|WARM_DMA|FMT|RESYNC|VDIC_FALLBACK|STOP|ERR):' |
+    tail -n 1
+}
+echo "CAM_SAMPLE_START=$(cut -d' ' -f1 /proc/uptime)"
+before=$(camera_event)
+sample=""
+if [ "$(cat /run/mzd-init/camera-pipeline-mode 2>/dev/null)" = "vdic_60p" ]; then
+  i=0
+  while [ "$i" -lt 7 ]; do
+    sleep 1
+    i=$((i + 1))
+    sample=$(camera_event)
+    if [ "$sample" = "$before" ]; then
+      sample=""
+      continue
+    fi
+    case "$sample" in
+      *" fps_x10=0") continue ;;
+      *" V4L2_CAM_FRAME: "*|*" V4L2_CAM_VDIC_FALLBACK: "*|*" V4L2_CAM_IDLE_STREAMOFF: "*) break ;;
+    esac
+  done
+fi
+echo "CAM_LAST_FRAME=$sample"
+echo "CAM_SAMPLE_END=$(cut -d' ' -f1 /proc/uptime)"
+echo "CAM_STATUS_JSON=$(/usr/bin/mzdctl status --json 2>/dev/null || echo ERR)"
+if ! echo 0 > /sys/class/gpio/gpio43/active_low ||
+   [ "$(cat /sys/class/gpio/gpio43/active_low)" != "0" ]; then
+  echo "REV_OFF_JSON=ERR"
+  exit 1
+fi
 sleep 1
 echo "REV_OFF_JSON=$(/usr/bin/mzdctl status --json 2>/dev/null || echo ERR)"
 echo "=== HIL_PHASE5C_END ==="
@@ -602,8 +635,6 @@ echo "=== HIL_PHASE5C_END ==="
 echo "=== HIL_PHASE6_START ==="
 echo "FINAL_STATUS_JSON=$(/usr/bin/mzdctl status --json 2>/dev/null || echo ERR)"
 echo "CAM_PIPELINE_MODE=$(cat /run/mzd-init/camera-pipeline-mode 2>/dev/null || echo unknown)"
-echo "CAM_LAST_FRAME=$(grep -E 'V4L2_CAM_(FRAME|WARM_DMA|FMT):' /tmp/v4l2_cam.log 2>/dev/null | tail -n 1 || true)"
-echo "CAM_SIG1_COUNT=$(grep -cE 'V4L2_CAM_FRAME:.*sig=1' /tmp/v4l2_cam.log 2>/dev/null || true)"
 echo "FINAL_DMESG_ERRORS=$(dmesg 2>/dev/null | grep -icE 'oops|BUG:|Call Trace|kernel panic' || true)"
 if [ -r /var/lib/greenlight/carplay/homekit.bin ]; then
   echo "HOMEKIT_SHA=$(sha256sum /var/lib/greenlight/carplay/homekit.bin | awk '{print $1}')"

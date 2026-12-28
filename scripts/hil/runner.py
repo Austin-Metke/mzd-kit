@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import socketserver
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -232,9 +233,16 @@ def run_live_image(
             if not cfg.allow_no_cam:
                 snapshots["reclaimed_reverse"] = adapters.cam_snap(img_snaps / "reclaimed_reverse.jpg")
 
-        _ok, phases["phase5c"] = uart.run_commands(["/tmp/hil/phase5c_rev_release.sh"], "HIL_P5C_DONE", timeout_s=15.0)
-        gpio43_touched = False
+        released, phases["phase5c"] = uart.run_commands(
+            ["/tmp/hil/phase5c_rev_release.sh"], "HIL_P5C_DONE", timeout_s=15.0
+        )
         (img_logs / "phase5c.log").write_text(sanitize_log_text(phases["phase5c"]), encoding="utf-8")
+        # A partial camera sample or an echoed command cannot prove release.
+        # Keep the finally guard armed until both the script and HAL confirm it.
+        rev_off = parse_json_scalar(phases["phase5c"], "REV_OFF_JSON")
+        if not released or not rev_off or rev_off.get("reverse") is not False:
+            raise HilError("Phase 5c did not confirm Reverse release. Retrying GPIO43 cleanup.")
+        gpio43_touched = False
 
         _ok, phases["phase6"] = uart.run_commands(["/tmp/hil/phase6_final.sh"], "HIL_P6_DONE", timeout_s=25.0)
         (img_logs / "phase6.log").write_text(sanitize_log_text(phases["phase6"]), encoding="utf-8")
@@ -254,17 +262,20 @@ def run_live_image(
     finally:
         if gpio43_touched and uart is not None:
             try:
-                uart.run_commands(
+                done, cleanup = uart.run_commands(
                     [
                         "SUP_PID=$(head -n 1 /run/mzd-init/supervise-mzd-guest.pid 2>/dev/null); "
                         "[ -n \"$SUP_PID\" ] && kill -CONT \"$SUP_PID\" 2>/dev/null || true",
-                        "echo 0 > /sys/class/gpio/gpio43/active_low 2>/dev/null || true",
+                        "echo 0 > /sys/class/gpio/gpio43/active_low && "
+                        "echo HIL_GPIO43=$(cat /sys/class/gpio/gpio43/active_low)",
                     ],
                     "HIL_SAFE_REL",
                     timeout_s=5.0,
                 )
-            except Exception:
-                pass
+                if not done or not re.search(r"^HIL_GPIO43=0\s*$", cleanup, re.MULTILINE):
+                    print("HIL warning: GPIO43 cleanup not confirmed", file=sys.stderr)
+            except Exception as exc:
+                print(f"HIL warning: GPIO43 cleanup failed ({type(exc).__name__})", file=sys.stderr)
         if uart is not None:
             uart.close()
         if not cfg.allow_no_power and not acc_trace:

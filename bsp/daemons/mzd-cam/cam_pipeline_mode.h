@@ -127,12 +127,13 @@ static inline int cam_pipeline_vdic_startup_timed_out(
     return ((now_ms - streamon_ms) >= (uint64_t)CAM_VDIC_FIRST_FRAME_TIMEOUT_MS) ? 1 : 0;
 }
 
-/* Returns 1 iff a fatal error before the first frame in VDIC 60p mode should re-wire
- * the media graph to weave_30i before exiting for supervisor restart. */
+/* Returns 1 iff a fatal capture error in VDIC 60p mode outside requested shutdown should
+ * re-wire the media graph to weave_30i before exiting for supervisor restart (including after
+ * the first frame has already been received). */
 static inline int cam_pipeline_should_vdic_fallback_on_err(
-    CamPipelineMode mode, uint64_t dma_frames)
+    CamPipelineMode mode, int stopping)
 {
-    return (mode == CAM_PIPE_VDIC_60P && dma_frames == 0u) ? 1 : 0;
+    return (mode == CAM_PIPE_VDIC_60P && !stopping) ? 1 : 0;
 }
 
 #endif /* MZD_CAM_PIPELINE_MODE_H */

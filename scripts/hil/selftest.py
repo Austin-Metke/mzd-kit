@@ -44,7 +44,7 @@ from hil.target import (
 
 def synthetic_base_phases(*, cvbs_locked: bool = False) -> Dict[str, str]:
     cam_lock_j = "true" if cvbs_locked else "false"
-    sig1_c = "120" if cvbs_locked else "0"
+    signal = 2 if cvbs_locked else 1
     fps_x10 = "600" if cvbs_locked else "510"
     return {
         "phase1": "\n".join(
@@ -113,6 +113,10 @@ def synthetic_base_phases(*, cvbs_locked: bool = False) -> Dict[str, str]:
         "phase5c": "\n".join(
             [
                 "=== HIL_PHASE5C_START ===",
+                'CAM_STATUS_JSON={"version":1,"reverse":true,"camera_locked":' + cam_lock_j + "}",
+                "CAM_SAMPLE_START=22.70",
+                "CAM_SAMPLE_END=25.00",
+                f"CAM_LAST_FRAME=[24.7] V4L2_CAM_FRAME: seq=300 bytes=768000 sig={signal} deint=vdic_60p fps_x10={fps_x10}",
                 'REV_OFF_JSON={"version":1,"reverse":false,"drm_failover":false,"acc_on":true}',
                 "=== HIL_PHASE5C_END ===",
             ]
@@ -122,8 +126,6 @@ def synthetic_base_phases(*, cvbs_locked: bool = False) -> Dict[str, str]:
                 "=== HIL_PHASE6_START ===",
                 'FINAL_STATUS_JSON={"version":1,"camera_locked":' + cam_lock_j + "}",
                 "CAM_PIPELINE_MODE=vdic_60p",
-                f"CAM_LAST_FRAME=[24.7] V4L2_CAM_FRAME: seq=146 bytes=768000 sig=1 deint=vdic_60p fps_x10={fps_x10}",
-                f"CAM_SIG1_COUNT={sig1_c}",
                 "FINAL_DMESG_ERRORS=0",
                 "HOMEKIT_SHA=" + ("a" * 64),
                 "VAULT_SHA=" + ("b" * 64),
@@ -142,7 +144,7 @@ def synthetic_base_phases(*, cvbs_locked: bool = False) -> Dict[str, str]:
 
 def synthetic_composed_phases(*, cvbs_locked: bool = True) -> Dict[str, str]:
     cam_lock_j = "true" if cvbs_locked else "false"
-    sig1_c = "300" if cvbs_locked else "0"
+    signal = 2 if cvbs_locked else 1
     fps_x10 = "600" if cvbs_locked else "417"
     return {
         "phase1": "\n".join(
@@ -252,6 +254,10 @@ def synthetic_composed_phases(*, cvbs_locked: bool = True) -> Dict[str, str]:
         "phase5c": "\n".join(
             [
                 "=== HIL_PHASE5C_START ===",
+                'CAM_STATUS_JSON={"version":1,"reverse":true,"camera_locked":' + cam_lock_j + "}",
+                "CAM_SAMPLE_START=89.34",
+                "CAM_SAMPLE_END=91.64",
+                f"CAM_LAST_FRAME=[91.340] V4L2_CAM_FRAME: seq=300 bytes=768000 sig={signal} mode=dmabuf_rg16 deint=vdic_60p fps_x10={fps_x10}",
                 'REV_OFF_JSON={"version":1,"reverse":false,"drm_failover":false,"acc_on":true}',
                 "=== HIL_PHASE5C_END ===",
             ]
@@ -261,8 +267,6 @@ def synthetic_composed_phases(*, cvbs_locked: bool = True) -> Dict[str, str]:
                 "=== HIL_PHASE6_START ===",
                 'FINAL_STATUS_JSON={"version":1,"camera_locked":' + cam_lock_j + "}",
                 "CAM_PIPELINE_MODE=vdic_60p",
-                f"CAM_LAST_FRAME=[91.340] V4L2_CAM_FRAME: seq=300 bytes=768000 sig=1 mode=dmabuf_rg16 deint=vdic_60p fps_x10={fps_x10}",
-                f"CAM_SIG1_COUNT={sig1_c}",
                 "FINAL_DMESG_ERRORS=0",
                 "HOMEKIT_SHA=" + ("a" * 64),
                 "VAULT_SHA=" + ("b" * 64),
@@ -516,6 +520,9 @@ def run_selftest() -> int:
     assert "g5_reverse_cap1_kill9_reclaim" in comp_fails({"phase5a": ph0["phase5a"].replace("KILL9_HEALTHY_PRESENT=0", "KILL9_HEALTHY_PRESENT=1")})
     assert "g5_reverse_cap1_kill9_reclaim" in comp_fails({"phase5b": ph0["phase5b"].replace("RECLAIM_PID_STABLE_3S=1", "RECLAIM_PID_STABLE_3S=0")})
     assert "g6_cvbs_locked_60p" in comp_fails(synthetic_composed_phases(cvbs_locked=False))
+    assert "g6_cvbs_locked_60p" in comp_fails({"phase5c": ph0["phase5c"].replace("sig=2", "sig=1")})
+    assert "g6_cvbs_locked_60p" in comp_fails({"phase5c": ph0["phase5c"].replace("[91.340]", "[80.000]")})
+    assert "g6_cvbs_locked_60p" in comp_fails({"phase6": ph0["phase6"].replace("CAM_PIPELINE_MODE=vdic_60p", "CAM_PIPELINE_MODE=weave_30i")})
     assert "g7_perf_and_fd_leak" in comp_fails({"phase3": ph0["phase3"].replace("tag=POST name=mzdd pid=137 fds=18", "tag=POST name=mzdd pid=137 fds=21")})
     assert "g7_perf_and_fd_leak" in comp_fails({"phase3": ph0["phase3"].replace("UI_FPS: 60.0 fps", "UI_FPS: 41.2 fps")})
     assert "g8_pair_phone_coex_hold" in comp_fails({"phase4": ph0["phase4"].replace("PAIR_COEX_HITS=10", "PAIR_COEX_HITS=8")})

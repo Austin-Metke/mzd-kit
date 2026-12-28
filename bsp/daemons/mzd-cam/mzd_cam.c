@@ -1098,6 +1098,9 @@ int main(int argc, char **argv) {
     if (fd < 0) {
         cam_log("V4L2_CAM_ERR: open %s failed: %s\n", dev, strerror(errno));
         munmap(shm, CAM_SHM_TOTAL_BYTES);
+        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, (int)g_stop)) {
+            trigger_vdic_weave_fallback("capture_open_failed");
+        }
         return 1;
     }
 
@@ -1207,7 +1210,7 @@ int main(int argc, char **argv) {
                     if (i2c_fd >= 0) close(i2c_fd);
                     close(fd);
                     munmap(shm, CAM_SHM_TOTAL_BYTES);
-                    if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, 0u)) {
+                    if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, (int)g_stop)) {
                         trigger_vdic_weave_fallback("g_fmt_failed");
                     }
                     return 1;
@@ -1227,6 +1230,18 @@ int main(int argc, char **argv) {
             (char)((pixfmt >> 16) & 0xff), (char)((pixfmt >> 24) & 0xff),
             rg16_capture, pipe_cfg.mode_name);
 
+    /* Also validate the legacy UYVY/G_FMT path before claiming progressive VDIC 60p. */
+    if (!cam_pipeline_capture_field_ok(pipe_cfg.mode, field)) {
+        cam_log("V4L2_CAM_ERR: incompatible VDIC capture field=%u\n", field);
+        if (i2c_fd >= 0) close(i2c_fd);
+        close(fd);
+        munmap(shm, CAM_SHM_TOTAL_BYTES);
+        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, (int)g_stop)) {
+            trigger_vdic_weave_fallback("incompatible_field");
+        }
+        return 1;
+    }
+
     size_t row_bytes = (size_t)src_w * 2u;
     int shm_out_w = rg16_capture ? (int)CAM_SHM_FALLBACK_W : src_w;
     size_t rgb565_row_bytes = (size_t)shm_out_w * sizeof(uint16_t);
@@ -1242,7 +1257,7 @@ int main(int argc, char **argv) {
         if (i2c_fd >= 0) close(i2c_fd);
         close(fd);
         munmap(shm, CAM_SHM_TOTAL_BYTES);
-        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, 0u)) {
+        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, (int)g_stop)) {
             trigger_vdic_weave_fallback("invalid_geometry");
         }
         return 1;
@@ -1252,7 +1267,7 @@ int main(int argc, char **argv) {
         if (i2c_fd >= 0) close(i2c_fd);
         close(fd);
         munmap(shm, CAM_SHM_TOTAL_BYTES);
-        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, 0u)) {
+        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, (int)g_stop)) {
             trigger_vdic_weave_fallback("unsupported_pixfmt");
         }
         return 1;
@@ -1355,7 +1370,7 @@ int main(int argc, char **argv) {
         if (i2c_fd >= 0) close(i2c_fd);
         close(fd);
         munmap(shm, CAM_SHM_TOTAL_BYTES);
-        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, 0u)) {
+        if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, (int)g_stop)) {
             trigger_vdic_weave_fallback("reqbufs_failed");
         }
         return 1;
@@ -1383,16 +1398,12 @@ int main(int argc, char **argv) {
         b.index = i;
         if (xioctl(fd, VIDIOC_QUERYBUF, &b) < 0) {
             cam_log("V4L2_CAM_ERR: VIDIOC_QUERYBUF[%u] failed: %s\n", i, strerror(errno));
-            if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, 0u)) {
-                vdic_fallback_reason = "buf_setup_failed";
-            }
+            vdic_fallback_reason = "buf_setup_failed";
             goto cleanup;
         }
         if (b.length < min_frame_bytes) {
             cam_log("V4L2_CAM_ERR: buffer[%u] length %u < required %zu\n", i, b.length, min_frame_bytes);
-            if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, 0u)) {
-                vdic_fallback_reason = "buf_setup_failed";
-            }
+            vdic_fallback_reason = "buf_setup_failed";
             goto cleanup;
         }
         blens[i] = b.length;
@@ -1400,9 +1411,7 @@ int main(int argc, char **argv) {
         if (bufs[i] == MAP_FAILED) {
             bufs[i] = NULL;
             cam_log("V4L2_CAM_ERR: mmap buf[%u] failed: %s\n", i, strerror(errno));
-            if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, 0u)) {
-                vdic_fallback_reason = "buf_setup_failed";
-            }
+            vdic_fallback_reason = "buf_setup_failed";
             goto cleanup;
         }
         if (all_expbuf_ok) {
@@ -1507,17 +1516,13 @@ int main(int argc, char **argv) {
                 }
             }
             if (!qbuf_ok) {
-                if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, dma_frames)) {
-                    vdic_fallback_reason = "buf_setup_failed";
-                }
+                vdic_fallback_reason = "buf_setup_failed";
                 break;
             }
             uint64_t streamon_t0_ms = mono_ms();
             if (xioctl(fd, VIDIOC_STREAMON, &type) < 0) {
                 cam_log("V4L2_CAM_ERR: VIDIOC_STREAMON failed: %s\n", strerror(errno));
-                if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, dma_frames)) {
-                    vdic_fallback_reason = "streamon_failed";
-                }
+                vdic_fallback_reason = "streamon_failed";
                 break;
             }
             stream_active = 1;
@@ -1611,6 +1616,7 @@ int main(int argc, char **argv) {
                 continue;
             }
             cam_log("V4L2_CAM_ERR: poll failed: %s\n", strerror(errno));
+            vdic_fallback_reason = "poll_failed";
             break;
         }
 
@@ -1666,9 +1672,7 @@ int main(int argc, char **argv) {
             && (pfds[v4l2_idx].revents & POLLIN) == 0) {
             cam_log("V4L2_CAM_ERR: v4l2 poll error revents=0x%x dma=%llu\n",
                     (unsigned)pfds[v4l2_idx].revents, (unsigned long long)dma_frames);
-            if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, dma_frames)) {
-                vdic_fallback_reason = "poll_err_before_first_frame";
-            }
+            vdic_fallback_reason = "poll_err";
             break;
         }
 
@@ -1690,6 +1694,7 @@ int main(int argc, char **argv) {
                 cam_ipc_reset_for_stream_restart(
                     &ipc_fd, &dmabuf_ring, &last_ipc_try_ms, "imx_fim_interval_error");
                 if (restart_stream(fd, nbufs, "imx_fim_interval_error") < 0) {
+                    vdic_fallback_reason = "resync_failed";
                     break;
                 }
                 cam_dmabuf_ring_on_stream_restart(&dmabuf_ring);
@@ -1720,17 +1725,19 @@ int main(int argc, char **argv) {
                 continue;
             }
             cam_log("V4L2_CAM_ERR: VIDIOC_DQBUF failed: %s\n", strerror(errno));
-            if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, dma_frames)) {
-                vdic_fallback_reason = "dqbuf_err_before_first_frame";
-            }
+            vdic_fallback_reason = "dqbuf_err";
             break;
         }
         if (b.index >= nbufs || bufs[b.index] == NULL) {
             cam_log("V4L2_CAM_ERR: invalid DQBUF index %u\n", b.index);
+            vdic_fallback_reason = "bad_index";
             break;
         }
         (void)cam_dmabuf_ring_on_dqbuf(&dmabuf_ring, b.index);
         dma_frames++;
+        int bad_dma = (b.flags & V4L2_BUF_FLAG_ERROR) != 0u
+            || b.bytesused < min_frame_bytes
+            || b.bytesused > blens[b.index];
 
         rev_state = cam_state_shm_sync_and_read_reverse(&state_shm, mono_ms());
         demand = cam_fuse_reverse_demand(*demand_ptr, rev_state);
@@ -1740,8 +1747,8 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Recover immediately on IPU NFB4EOF / frame-corrupt flag while Reverse is active */
-        if (demand && (b.flags & V4L2_BUF_FLAG_ERROR) != 0u) {
+        /* Recover immediately on IPU NFB4EOF / short / oversized / corrupt DMA while Reverse is active */
+        if (demand && bad_dma) {
             uint64_t now = mono_ms();
             if (cam_resync_should_buf_err(&resync, demand, now)) {
                 hdr->reserved[2] = (i2c_fd >= 0) ? CAM_SIGNAL_WARMING : CAM_SIGNAL_LEGACY;
@@ -1750,6 +1757,7 @@ int main(int argc, char **argv) {
                 cam_ipc_reset_for_stream_restart(
                     &ipc_fd, &dmabuf_ring, &last_ipc_try_ms, "v4l2_buf_flag_error");
                 if (restart_stream(fd, nbufs, "v4l2_buf_flag_error") < 0) {
+                    vdic_fallback_reason = "resync_failed";
                     break;
                 }
                 cam_dmabuf_ring_on_stream_restart(&dmabuf_ring);
@@ -1797,6 +1805,7 @@ int main(int argc, char **argv) {
                                     dmabuf_ring.held_count);
                         }
                         if (restart_stream(fd, nbufs, "adv7182_in_lock") < 0) {
+                            vdic_fallback_reason = "resync_failed";
                             break;
                         }
                         cam_dmabuf_ring_on_stream_restart(&dmabuf_ring);
@@ -1814,15 +1823,19 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Drop transient post-restart frames while keeping reserved[2]=warming_up */
-        if (post_restart_drop > 0) {
-            post_restart_drop--;
+        /* Discard corrupt/short/oversized DMA frames and transient post-restart frames
+         * while keeping reserved[2]=warming_up so damaged buffers never reach PRESENT/SHM. */
+        if (bad_dma || post_restart_drop > 0) {
+            if (!bad_dma) {
+                post_restart_drop--;
+            }
             if (i2c_fd >= 0) {
                 hdr->reserved[2] = CAM_SIGNAL_WARMING;
                 last_published_sig = CAM_SIGNAL_WARMING;
             }
-            if (xioctl(fd, VIDIOC_QBUF, &b) < 0) {
+            if (cam_qbuf_idx(fd, b.index) < 0) {
                 cam_log("V4L2_CAM_ERR: VIDIOC_QBUF[%u] failed: %s\n", b.index, strerror(errno));
+                vdic_fallback_reason = "discard_qbuf_failed";
                 break;
             }
             cam_dmabuf_ring_on_qbuf(&dmabuf_ring, b.index);
@@ -2016,8 +2029,11 @@ cleanup:
         fd = -1;
     }
     munmap(shm, CAM_SHM_TOTAL_BYTES);
-    if (vdic_fallback_reason != NULL && !g_stop) {
-        trigger_vdic_weave_fallback(vdic_fallback_reason);
+    /* All fatal VDIC capture exits outside requested shutdown share weave recovery
+     * once /dev/video6 has been closed (including errors after the first frame). */
+    if (cam_pipeline_should_vdic_fallback_on_err(pipe_cfg.mode, (int)g_stop)) {
+        trigger_vdic_weave_fallback(
+            (vdic_fallback_reason != NULL) ? vdic_fallback_reason : "capture_failed");
         return 1;
     }
     return g_stop ? 0 : 1;
