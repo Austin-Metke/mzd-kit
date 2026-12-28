@@ -345,7 +345,7 @@ impl StateShmWriter {
 ```
 
 
-### `mzd_protocol::input` (`sdk/crates/mzd-protocol/src/input.rs`)
+### `mzd_protocol::input` (`sdk/crates/mzd-protocol/src/input/`)
 
 ```rust
 pub const INPUT_FLAG_SIM: u8 = 1 << 0;
@@ -494,7 +494,7 @@ impl InputClient {
 ```
 
 
-### `mzd_protocol::hal` (`sdk/crates/mzd-protocol/src/hal.rs`)
+### `mzd_protocol::hal` (`sdk/crates/mzd-protocol/src/hal/`)
 
 ```rust
 /// Magic + protocol version word: `'M' (0x4D) << 8 | 0x01`.
@@ -1568,6 +1568,18 @@ impl GnssFixObservation {
 }
 ```
 
+#### `BluetoothDevice` (struct)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BluetoothDevice {
+    pub address: String,
+    pub name: String,
+    pub connected: bool,
+    pub connecting: bool,
+}
+```
+
 #### `FuelEconomyUnit` (enum)
 
 ```rust
@@ -2082,18 +2094,6 @@ impl MaintenanceAction {
     /// Set PCM oil monitor mode to Flexible (`0x0131 [DD 4A 02]`).
     pub const fn set_oil_monitor_flexible() -> Self;
     pub const fn set_oil_monitor_mode(mode: u8) -> Self;
-}
-```
-
-#### `BluetoothDevice` (struct)
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BluetoothDevice {
-    pub address: String,
-    pub name: String,
-    pub connected: bool,
-    pub connecting: bool,
 }
 ```
 

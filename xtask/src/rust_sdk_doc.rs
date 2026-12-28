@@ -109,25 +109,24 @@ fn render_crate_md(repo_root: &Path, spec: &CrateSpec) -> Result<String, String>
         spec.src_root, spec.crate_name
     );
 
-    let lib_path = repo_root.join(spec.src_root).join("lib.rs");
+    let src_root = repo_root.join(spec.src_root);
+    let lib_path = src_root.join("lib.rs");
     let mod_cfgs = fs::read_to_string(&lib_path)
         .map(|s| extract_mod_cfgs(&s))
         .unwrap_or_default();
 
-    for &(mod_title, rel_file) in spec.modules {
-        let full = repo_root.join(spec.src_root).join(rel_file);
-        let src = fs::read_to_string(&full)
-            .map_err(|e| format!("failed to read {}: {e}", full.display()))?;
+    for m in spec.modules {
+        let src = m.read_sources(&src_root)?;
         let api = parse_module_api(&src);
         if api.is_empty() {
             continue;
         }
         let _ = writeln!(
             out,
-            "\n### `{mod_title}` (`{}/{rel_file}`)\n",
-            spec.src_root
+            "\n### `{}` (`{}/{}`)\n",
+            m.title, spec.src_root, m.display_path
         );
-        if let Some(short_mod) = mod_title.strip_prefix(&format!("{}::", spec.crate_name)) {
+        if let Some(short_mod) = m.title.strip_prefix(&format!("{}::", spec.crate_name)) {
             if let Some(cfgs) = mod_cfgs.get(short_mod) {
                 let _ = writeln!(out, "> Gated by `{}`.\n", cfgs.join(" "));
             }
