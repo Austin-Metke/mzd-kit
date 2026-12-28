@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Path A p4 ext4 persistence, strict p4-only enforcement & Stage 1 MZB1 integration.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # =============================================================================
 # 19. Path A `mmcblk0p3:/mzd-boot/persist/` ext4 Persistence & Live-USB Zero-Write
 # =============================================================================

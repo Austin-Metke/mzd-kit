@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Mesa tmpfs cache sync, probe caching, guest-warmed, battery floor & RO wifi-channel.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 21h. Wave 8: Mesa 24.0.9 RW tmpfs shader-cache staging & zero-write steady-state sync-back,
 #      uncontested reveal quiet window (with mid-reveal FMVSS 111 Reverse preemption), and run_low_prio!
 W8_TMP="${TMP_ROOT}/w8-mesa-reveal"

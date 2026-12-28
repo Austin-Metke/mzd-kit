@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: mzd-carrier settle, supervise.sh, bt-addr wiring, cold DTS/Kconfig/vault & rescue.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # ---------------------------------------------------------------------------
 # 6. Real End-to-End settle-boot.sh + Real mzd-carrier Integration
 # ---------------------------------------------------------------------------

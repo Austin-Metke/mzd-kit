@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Syntax, static security audit, cmdline/timezone/PSK/BT-MAC parsing & USB discovery.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # ---------------------------------------------------------------------------
 # 1. Syntax & Static Production-Security Audit
 # ---------------------------------------------------------------------------

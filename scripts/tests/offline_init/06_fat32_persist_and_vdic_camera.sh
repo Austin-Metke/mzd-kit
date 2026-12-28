@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Drive #8 FAT32 Live-USB persistence helpers & IPU2 VDIC 60p camera deinterlacer.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 20: Drive #8 Track 4 — On-Demand FAT32 Live-USB Persistence & Shared Lock Helpers
 echo "[18/18] Drive #8 On-Demand FAT32 Live-USB Persistence Helpers"
 D8_ROOT="${TMP_ROOT}/d8-liveusb"

@@ -34,6 +34,59 @@ for _src in "${INIT_ALL[@]}" "${FAST_ALL[@]}" "${RT_ALL[@]}" "${DIAG_ALL[@]}" "$
 done
 unset _src
 
+OFFLINE_INIT_TESTS_DIR="${SCRIPT_DIR}/tests/offline_init"
+OFFLINE_INIT_MODULES=(
+    "01_static_syntax_and_parsing.sh"
+    "02_carrier_settle_supervise_and_bt.sh"
+    "03_drive2_and_drive3_camera_diag.sh"
+    "04_drive4_to_drive6_camera_audio.sh"
+    "05_drive7_wifi_channel_and_diag.sh"
+    "06_fat32_persist_and_vdic_camera.sh"
+    "07_dual_mode_init_and_base_bundle.sh"
+    "08_path_a_mzb1_and_reboot_intents.sh"
+    "09_driver_polish_and_cprxd_vault.sh"
+    "10_path_a_p4_persist_and_stage1.sh"
+    "11_slot_init_and_mesa_overlay.sh"
+    "12_mesa_cache_and_cold_boot_probes.sh"
+    "13_fast_boot_udhcpd_and_cprxd.sh"
+    "14_pre_reveal_and_rolling_logs.sh"
+    "15_mclk_ro_mounts_and_boot_timing.sh"
+    "16_reveal_stall_and_wifi_telemetry.sh"
+    "17_wifi_1hz_and_driver_state.sh"
+    "18_busybox_lint_gnss_diag_and_ipc.sh"
+)
+
+if [ ! -d "${OFFLINE_INIT_TESTS_DIR}" ] || [ -L "${OFFLINE_INIT_TESTS_DIR}" ]; then
+    echo "ERROR: test modules directory missing or symlinked: ${OFFLINE_INIT_TESTS_DIR}" >&2
+    exit 1
+fi
+for _mod_name in "${OFFLINE_INIT_MODULES[@]}"; do
+    _mod_path="${OFFLINE_INIT_TESTS_DIR}/${_mod_name}"
+    if [ ! -f "${_mod_path}" ] || [ -L "${_mod_path}" ]; then
+        echo "ERROR: required test module missing or symlinked: ${_mod_path}" >&2
+        exit 1
+    fi
+done
+for _disk_mod in "${OFFLINE_INIT_TESTS_DIR}"/*.sh; do
+    if [ ! -f "${_disk_mod}" ] || [ -L "${_disk_mod}" ]; then
+        echo "ERROR: unexpected non-regular or symlinked module entry: ${_disk_mod}" >&2
+        exit 1
+    fi
+    _disk_base="$(basename "${_disk_mod}")"
+    _registered=0
+    for _mod_name in "${OFFLINE_INIT_MODULES[@]}"; do
+        if [ "${_disk_base}" = "${_mod_name}" ]; then
+            _registered=1
+            break
+        fi
+    done
+    if [ "${_registered}" -ne 1 ]; then
+        echo "ERROR: unregistered test module in ${OFFLINE_INIT_TESTS_DIR}: ${_disk_base}" >&2
+        exit 1
+    fi
+done
+unset _mod_name _mod_path _disk_mod _disk_base _registered
+
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -67,7 +120,6 @@ trap cleanup_tmp_root EXIT
 
 echo "=== Greenlight OS Offline Runtime Verification (#26) ==="
 
-OFFLINE_INIT_TESTS_DIR="${SCRIPT_DIR}/tests/offline_init"
 # shellcheck source=scripts/tests/offline_init/01_static_syntax_and_parsing.sh
 source "${OFFLINE_INIT_TESTS_DIR}/01_static_syntax_and_parsing.sh"
 # shellcheck source=scripts/tests/offline_init/02_carrier_settle_supervise_and_bt.sh

@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Drive #7/#9 SSI1 reset, quiet Wi-Fi auto-channel, wlcore AP CAM & diag rotation.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # ---------------------------------------------------------------------------
 # 18. Drive #7: Patch 0013 SSI1 Reset, Full-Scan Quiet Wi-Fi Channel,
 #     3-Hour Flight-Recorder Logging, Crash Archives & v4l2-cam Timestamps

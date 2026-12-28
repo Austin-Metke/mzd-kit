@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: 1 Hz Wi-Fi spike telemetry, incremental USB append & atomic driver_state validation.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 21v-4: High-res 1 Hz `wifi-1hz.jsonl` (all rows <=120s, spike + clean-exit + 30s heartbeat >120s,
 #        exact 1 s deltas, Reverse pause/reset, incremental USB append) AND `telemetry.jsonl` `tx_bitrate` + `tx_q`!
 W26_1HZ="${W26_DIR}/wifi1hz"

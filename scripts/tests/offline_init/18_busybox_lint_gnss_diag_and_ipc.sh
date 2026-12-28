@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: BusyBox trap linter, strap-aware GNSS GPIO init, drive-diag Q3 & AF_UNIX IPC sysctl.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 21w: BusyBox 1.19 static trap linter self-test & fail-loud shell-glue verification
 W21W_DIR="${TMP_ROOT}/busybox-trap-linter"
 mkdir -p "${W21W_DIR}"

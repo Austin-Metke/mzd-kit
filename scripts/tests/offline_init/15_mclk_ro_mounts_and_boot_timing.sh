@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Codec MCLK recovery, RO-mount dmesg-spam fix, golden IRQ affinity & boot timing.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 21o-1 (Wave 18A): Live codec MCLK (CCM_CLKO2 on NANDF_CS2) verification & gated /1->/2 recovery
 # preserving CLKO1 bits [15:0] (32.768 kHz WL1285Q SLOW_CLK) and restoring NANDF_CS2 MUX.
 W18_MCLK_DIR="${TMP_ROOT}/w18-mclk"

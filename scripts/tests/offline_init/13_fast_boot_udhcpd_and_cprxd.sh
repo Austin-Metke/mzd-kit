@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: udhcpd lease sync, lib-boot-fast split, self-contained cprxd.sh & early-radio wiring.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 21l-1 (Wave 13A): `udhcpd-lease-sync.sh` + `generate_udhcpd_conf` `notify_file` persistence:
 #   - `generate_udhcpd_conf` strips stale `notify_file` and emits authoritative `notify_file`
 #   - `udhcpd-lease-sync.sh` parses BusyBox `dumpleases -f` (spaces in hostname, mixed-case MAC,

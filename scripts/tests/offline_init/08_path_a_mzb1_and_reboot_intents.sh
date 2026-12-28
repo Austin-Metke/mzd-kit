@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Early-boot menu trigger, Path A MZB1 v2 boot dispatcher, reboot intents & bench-stdin.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 20l: Early-boot Commander-only mzd-boot menu trigger (0 ms normal boot) & supervise.sh recovery menu handoff
 BM_DIR="${TMP_ROOT}/boot-menu-init"
 mkdir -p "$BM_DIR"

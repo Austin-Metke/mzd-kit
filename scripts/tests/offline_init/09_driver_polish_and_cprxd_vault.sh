@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Real-driver polish, dormant hotplug & cprxd.sh vaulted state/migration/alias hygiene.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 17. Real-Driver Polish Pass:
 #     (1) Path A Live-USB Dev Override hijack prevention
 #     (2) Immediate ~2 s Path A settle-boot.sh with NO USB stick

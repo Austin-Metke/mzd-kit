@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Post-warmed p4 promotion, cprxd zero-fork alias matrix, USB flush & quiet heavy_probe.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # ---------------------------------------------------------------------------
 # 21u (Wave 25C): Eliminate 744 ms `p4 remount,rw` Reveal Stall + Early `/tmp/mzd-wifi-ssid`
 #                 + Zero-Fork / Zero-Sleep `cprxd.sh` Name Resolution

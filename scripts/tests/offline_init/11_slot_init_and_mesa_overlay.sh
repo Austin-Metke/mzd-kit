@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Minimal Stage 1 slot-init handoff, guest-ready gating & Mesa shader-cache overlay gate.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 21f: Minimal Stage 1 `slot-init` fast handoff + `--emit-slot-initramfs` fail-closed firmware check + init fast-boot invariants
 SI_MOCK="${TMP_ROOT}/slot-init-mock"
 mkdir -p "${SI_MOCK}/run" "${SI_MOCK}/p4/mzd-boot/os/rootfs"

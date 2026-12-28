@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline init verification module: Pre-reveal VPU/camera ordering, deferred startup probes & road-trip rolling logs.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "ERROR: run scripts/test-offline-init.sh directly (do not execute individual modules)" >&2
+    exit 2
+fi
+
 # 21m-1 (Wave 14A/25): Pre-reveal `launch_vpu` + T=0 `launch_camera` + `-450 ms` `early_radio_spawned` ordering,
 #        `hostapd.conf` `ap_max_inactivity=120` + `disassoc_low_ack=0` + `max_num_sta=7`,
 #        and BlueZ `main.conf` `Class = 0x200408` + `FastConnectable = true`!
