@@ -228,18 +228,21 @@ pub fn verify_bundle_dir(
     parse_verify_bundle_json(json_text, bundle_dir, can_install)
 }
 
-struct ParsedArtifact {
+struct ParsedArtifact<B> {
     rel_path: String,
-    bytes: u32,
+    bytes: B,
     sha256: String,
 }
 
-fn parse_required_artifact(node: &JsonVal) -> Option<ParsedArtifact> {
+fn parse_artifact_with_bytes<B>(
+    node: &JsonVal,
+    parse_bytes: impl FnOnce(&JsonVal) -> Option<B>,
+) -> Option<ParsedArtifact<B>> {
     let rel_path = node.get_str("path")?.to_owned();
     if !is_safe_bundle_rel_path(&rel_path) {
         return None;
     }
-    let bytes = u32::try_from(node.get_u64("bytes")?).ok()?;
+    let bytes = parse_bytes(node)?;
     let sha256 = node.get_str("sha256")?.to_ascii_lowercase();
     if !is_valid_sha256_hex(&sha256) {
         return None;
@@ -251,17 +254,12 @@ fn parse_required_artifact(node: &JsonVal) -> Option<ParsedArtifact> {
     })
 }
 
-fn parse_dtb_artifact(node: &JsonVal) -> Option<(String, u64, String)> {
-    let rel_path = node.get_str("path")?.to_owned();
-    if !is_safe_bundle_rel_path(&rel_path) {
-        return None;
-    }
-    let bytes = node.get_u64("bytes").unwrap_or(0);
-    let sha256 = node.get_str("sha256")?.to_ascii_lowercase();
-    if !is_valid_sha256_hex(&sha256) {
-        return None;
-    }
-    Some((rel_path, bytes, sha256))
+fn parse_required_artifact(node: &JsonVal) -> Option<ParsedArtifact<u32>> {
+    parse_artifact_with_bytes(node, |n| u32::try_from(n.get_u64("bytes")?).ok())
+}
+
+fn parse_dtb_artifact(node: &JsonVal) -> Option<ParsedArtifact<u64>> {
+    parse_artifact_with_bytes(node, |n| Some(n.get_u64("bytes").unwrap_or(0)))
 }
 
 fn parse_bundle_name(root: &JsonVal) -> String {
@@ -303,7 +301,7 @@ pub fn parse_verify_bundle_json(
     }
 
     let kernel = parse_required_artifact(root.get("kernel")?)?;
-    let (dtb_rel_path, dtb_bytes, dtb_sha256) = parse_dtb_artifact(root.get("dtb")?)?;
+    let dtb = parse_dtb_artifact(root.get("dtb")?)?;
     let initramfs = match root.get("initramfs") {
         Some(v) if !v.is_null() => Some(parse_required_artifact(v)?),
         _ => None,
@@ -316,7 +314,7 @@ pub fn parse_verify_bundle_json(
     let initramfs_bytes = initramfs.as_ref().map_or(0u32, |a| a.bytes);
     let total_u64 = u64::from(kernel.bytes)
         .saturating_add(u64::from(initramfs_bytes))
-        .saturating_add(dtb_bytes)
+        .saturating_add(dtb.bytes)
         .saturating_add(kexec_mod_bytes);
 
     let info = UsbBundleInfo {
@@ -352,8 +350,8 @@ pub fn parse_verify_bundle_json(
             .filter(|s| is_valid_sha256_hex(s))
             .map(str::to_ascii_lowercase),
         kernel_rel_path: kernel.rel_path,
-        dtb_rel_path,
-        dtb_sha256,
+        dtb_rel_path: dtb.rel_path,
+        dtb_sha256: dtb.sha256,
         initramfs_rel_path: initramfs.as_ref().map(|a| a.rel_path.clone()),
         initramfs_sha256: initramfs.map(|a| a.sha256),
         cmdline: root

@@ -141,7 +141,10 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             "RequestDefaultAgent",
             vec![DbusValue::ObjectPath(BLUEZ_AGENT_PATH.into())],
         )?;
-        self.agent_registered = true;
+        #[cfg(test)]
+        {
+            self.agent_registered = true;
+        }
         Ok(())
     }
 

@@ -14,12 +14,12 @@ use super::{
     LiveUsbRestoreSummary, LiveUsbStore,
 };
 use crate::integrity::{
-    DoubleBufferLoad, IntegrityError, atomic_write_file, load_double_buffered_validated,
-    open_dir_nofollow, read_regular_bounded, zeroize_string,
+    DoubleBufferLoad, atomic_write_file, load_double_buffered_validated, open_dir_nofollow,
+    read_regular_bounded, zeroize_string,
 };
 use crate::manager::{
     CARPLAY_PAIRINGS_FILENAME, LoadStatus, MAX_PAIRINGS_BYTES, MAX_SETTINGS_BYTES,
-    SETTINGS_FILENAME,
+    SETTINGS_FILENAME, unwrap_double_buffer_load,
 };
 use crate::schema::{
     CARPLAY_PAIRINGS_SCHEMA_V1, CarPlayPairingRegistry, SETTINGS_SCHEMA_V1, UserSettings,
@@ -30,40 +30,6 @@ use crate::storage::{DATA_SUBDIR_NAME, StoragePlatform};
 use crate::vault::{VaultBinding, VaultRestoreOutcome, restore_vault_from_disk_on_dev};
 use std::fs;
 use std::path::Path;
-
-fn unwrap_load<T: Default>(
-    res: Result<DoubleBufferLoad<T>, IntegrityError>,
-) -> (T, u64, LoadStatus) {
-    match res {
-        Ok(DoubleBufferLoad::Primary { header, value }) => (
-            value,
-            header.generation,
-            LoadStatus::LoadedPrimary {
-                generation: header.generation,
-            },
-        ),
-        Ok(DoubleBufferLoad::RecoveredFromBackup {
-            header,
-            value,
-            primary_error,
-        }) => (
-            value,
-            header.generation,
-            LoadStatus::RecoveredFromBackup {
-                generation: header.generation,
-                primary_error,
-            },
-        ),
-        Ok(DoubleBufferLoad::NotFound) => (T::default(), 0, LoadStatus::FreshDefaults),
-        Err(e) => (
-            T::default(),
-            0,
-            LoadStatus::FallbackToDefaults {
-                reason: e.to_string(),
-            },
-        ),
-    }
-}
 
 fn check_data_dir_exists(data_dir: &Path, root_dev: u64) -> Result<bool, LiveUsbError> {
     match fs::symlink_metadata(data_dir) {
@@ -114,52 +80,54 @@ fn load_state_from_data_dir(
     has_vault_cache: bool,
     shader_cache: Option<(&Path, &str)>,
 ) -> (LiveUsbLoadedState, ShaderCacheOutcome) {
-    let (mut settings, settings_gen, settings_status) =
-        unwrap_load(load_double_buffered_validated::<UserSettings, _>(
+    let mut settings_loaded =
+        unwrap_double_buffer_load(load_double_buffered_validated::<UserSettings, _>(
             data_dir,
             SETTINGS_FILENAME,
             SETTINGS_SCHEMA_V1,
             MAX_SETTINGS_BYTES,
             |_| Ok(()),
         ));
-    settings.sanitize();
+    settings_loaded.value.sanitize();
 
-    let (mut pairings, pairings_gen, pairings_status) =
-        unwrap_load(load_double_buffered_validated::<CarPlayPairingRegistry, _>(
+    let mut pairings_loaded =
+        unwrap_double_buffer_load(load_double_buffered_validated::<CarPlayPairingRegistry, _>(
             data_dir,
             CARPLAY_PAIRINGS_FILENAME,
             CARPLAY_PAIRINGS_SCHEMA_V1,
             MAX_PAIRINGS_BYTES,
             |reg| reg.validate(),
         ));
-    pairings.normalize();
+    pairings_loaded.value.normalize();
 
     let plain_psk = read_small_plain_text(&data_dir.join(LIVE_USB_WIFI_PSK_FILENAME), 128)
         .filter(|p| validate_wpa2_passphrase(p).is_ok());
-    let wifi_psk = pairings
+    let wifi_psk = pairings_loaded
+        .value
         .wifi_wpa2_passphrase
         .clone()
         .filter(|p| validate_wpa2_passphrase(p).is_ok())
         .or(plain_psk);
-    if pairings.wifi_wpa2_passphrase.is_none() {
-        pairings.wifi_wpa2_passphrase = wifi_psk.clone();
+    if pairings_loaded.value.wifi_wpa2_passphrase.is_none() {
+        pairings_loaded.value.wifi_wpa2_passphrase = wifi_psk.clone();
     }
 
     let plain_tz = read_small_plain_text(&data_dir.join(LIVE_USB_TIMEZONE_FILENAME), 128)
         .and_then(|t| validate_posix_tz_for_vault(&t));
-    let timezone = if settings_gen > 0 {
-        validate_posix_tz_for_vault(&settings.display.timezone).or(plain_tz)
+    let timezone = if settings_loaded.generation > 0 {
+        validate_posix_tz_for_vault(&settings_loaded.value.display.timezone).or(plain_tz)
     } else {
         plain_tz
     };
 
     let plain_mac = read_small_plain_text(&data_dir.join(LIVE_USB_LAST_BT_MAC_FILENAME), 64)
         .and_then(|m| validate_and_normalize_bt_mac(&m));
-    let last_bt_mac = if pairings_gen > 0 && pairings.controllers.is_empty() {
-        None
-    } else {
-        most_recent_bt_mac(&pairings).or(plain_mac)
-    };
+    let last_bt_mac =
+        if pairings_loaded.generation > 0 && pairings_loaded.value.controllers.is_empty() {
+            None
+        } else {
+            most_recent_bt_mac(&pairings_loaded.value).or(plain_mac)
+        };
 
     let shader_outcome = if let Some((shader_dir, mesa_build_id)) = shader_cache {
         restore_live_usb_shader_cache(data_dir, shader_dir, mesa_build_id)
@@ -169,12 +137,12 @@ fn load_state_from_data_dir(
 
     (
         LiveUsbLoadedState {
-            settings,
-            settings_gen,
-            settings_status,
-            pairings,
-            pairings_gen,
-            pairings_status,
+            settings: settings_loaded.value,
+            settings_gen: settings_loaded.generation,
+            settings_status: settings_loaded.status,
+            pairings: pairings_loaded.value,
+            pairings_gen: pairings_loaded.generation,
+            pairings_status: pairings_loaded.status,
             wifi_psk,
             timezone,
             last_bt_mac,

@@ -6,7 +6,7 @@ use super::client::{BluezDbusClient, BluezDbusEvent};
 use super::transport::DbusTransport;
 use super::wire::DbusValue;
 use super::{
-    DbusError, BLUEZ_IFACE_ADAPTER, BLUEZ_IFACE_DEVICE, BLUEZ_SERVICE, DISCOVERABLE_MAX_RETRIES,
+    DbusError, BLUEZ_IFACE_ADAPTER, BLUEZ_IFACE_DEVICE, DISCOVERABLE_MAX_RETRIES,
     DISCOVERABLE_RETRY_BACKOFF_MS, DISCOVERABLE_STALE_SIGNAL_GRACE,
 };
 use std::time::{Duration, Instant};
@@ -72,7 +72,10 @@ impl<T: DbusTransport> BluezDbusClient<T> {
     }
 
     pub fn set_discoverable(&mut self, enabled: bool, timeout_s: u16) -> Result<(), DbusError> {
-        self.pairing_cmd_gen = self.pairing_cmd_gen.wrapping_add(1);
+        #[cfg(test)]
+        {
+            self.pairing_cmd_gen = self.pairing_cmd_gen.wrapping_add(1);
+        }
         self.desired_discoverable = enabled;
         if enabled {
             self.desired_discoverable_timeout_s = timeout_s;
@@ -223,19 +226,25 @@ impl<T: DbusTransport> BluezDbusClient<T> {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn adapter_call(&mut self, member: &str) -> Result<(), DbusError> {
         let p = self.adapter_path_or_err()?;
-        self.call_sync(BLUEZ_SERVICE, &p, BLUEZ_IFACE_ADAPTER, member, vec![])?;
+        self.call_sync(
+            super::BLUEZ_SERVICE,
+            &p,
+            BLUEZ_IFACE_ADAPTER,
+            member,
+            vec![],
+        )?;
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn start_discovery(&mut self) -> Result<(), DbusError> {
         self.adapter_call("StartDiscovery")
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn stop_discovery(&mut self) -> Result<(), DbusError> {
         self.adapter_call("StopDiscovery")
     }

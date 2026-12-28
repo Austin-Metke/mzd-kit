@@ -383,7 +383,7 @@ impl MockBluezServer {
         mut self,
         stage_tx: &Sender<&'static str>,
         go_rx: &Receiver<&'static str>,
-    ) -> (bool, u32, bool, bool) {
+    ) -> MockBluezServerSummary {
         let dev_path = "/org/bluez/hci0/dev_02_00_00_00_00_17";
         stage_tx.send("owned").unwrap();
         loop {
@@ -410,13 +410,20 @@ impl MockBluezServer {
                 }
             }
         }
-        (
-            self.trusted,
-            self.trust_calls,
-            self.discoverable,
-            self.pairable,
-        )
+        MockBluezServerSummary {
+            trusted: self.trusted,
+            trust_calls: self.trust_calls,
+            discoverable: self.discoverable,
+            pairable: self.pairable,
+        }
     }
+}
+
+struct MockBluezServerSummary {
+    trusted: bool,
+    trust_calls: u32,
+    discoverable: bool,
+    pairable: bool,
 }
 
 #[test]
@@ -507,17 +514,21 @@ fn dbus_two_client_boot_order_bonded_and_paired_handoff() {
     }
 
     go_tx.send("stop").unwrap();
-    let (trusted, trust_calls, discoverable, pairable) = server_thread.join().unwrap();
+    let summary = server_thread.join().unwrap();
 
     assert_eq!(client.paired_devices().len(), 1);
     assert_eq!(client.paired_devices()[0].address, "02:00:00:00:00:17");
     assert!(
-        trusted && trust_calls == 1,
-        "trusted={trusted} calls={trust_calls}"
+        summary.trusted && summary.trust_calls == 1,
+        "trusted={} calls={}",
+        summary.trusted,
+        summary.trust_calls
     );
     assert!(
-        discoverable && pairable,
-        "bare Bonded=true must keep pairing open until Guest cancels: discoverable={discoverable} pairable={pairable}"
+        summary.discoverable && summary.pairable,
+        "bare Bonded=true must keep pairing open until Guest cancels: discoverable={} pairable={}",
+        summary.discoverable,
+        summary.pairable
     );
     assert!(
         !all_evs.contains(&BluezDbusEvent::AdapterStateChanged {

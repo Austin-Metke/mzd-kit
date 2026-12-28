@@ -125,7 +125,10 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                 }
                 "Release" => {
                     eprintln!("mzdd: bluez agent Release");
-                    self.agent_registered = false;
+                    #[cfg(test)]
+                    {
+                        self.agent_registered = false;
+                    }
                     Some(vec![])
                 }
                 _ => None,
@@ -246,7 +249,10 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                     .and_then(DbusValue::as_str)
                     .unwrap_or("")
                     .is_empty();
-                self.agent_registered = false;
+                #[cfg(test)]
+                {
+                    self.agent_registered = false;
+                }
                 self.pending_async_calls.clear();
                 self.discoverable_grace_until = None;
                 if !online {

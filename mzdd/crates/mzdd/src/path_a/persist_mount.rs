@@ -341,9 +341,10 @@ pub(crate) fn query_p3_persist_avail_bytes() -> Option<u64> {
         if unsafe { libc::statvfs(cpath.as_ptr(), &mut st) } != 0 {
             return None;
         }
-        #[allow(clippy::unnecessary_cast)]
-        let avail = (st.f_bavail as u64).checked_mul(st.f_frsize as u64);
-        avail
+        fn widen_statvfs_u64<T: Into<u64>>(v: T) -> u64 {
+            v.into()
+        }
+        widen_statvfs_u64(st.f_bavail).checked_mul(widen_statvfs_u64(st.f_frsize))
     }
     #[cfg(not(target_os = "linux"))]
     {

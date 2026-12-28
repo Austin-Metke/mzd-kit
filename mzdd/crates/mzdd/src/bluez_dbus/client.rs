@@ -92,6 +92,7 @@ pub struct BluezDbusClient<T: DbusTransport> {
     pub(super) deferred: VecDeque<DbusMessage>,
     pub(super) adapter: Option<BluezAdapterInfo>,
     pub(super) devices: BTreeMap<String, BluezDeviceInfo>,
+    #[cfg(test)]
     pub(super) agent_registered: bool,
     pub(super) last_emitted_paired: Option<Vec<BluetoothDevice>>,
     pub(super) last_emitted_alias: Option<String>,
@@ -103,6 +104,7 @@ pub struct BluezDbusClient<T: DbusTransport> {
     pub(super) discoverable_retries_used: u8,
     pub(super) desired_discoverable: bool,
     pub(super) desired_discoverable_timeout_s: u16,
+    #[cfg(test)]
     pub(super) pairing_cmd_gen: u64,
     pub(super) discoverable_grace_until: Option<Instant>,
     pub(super) pending_clear_pairable: bool,
@@ -127,6 +129,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             deferred: VecDeque::new(),
             adapter: None,
             devices: BTreeMap::new(),
+            #[cfg(test)]
             agent_registered: false,
             last_emitted_paired: None,
             last_emitted_alias: None,
@@ -138,6 +141,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             discoverable_retries_used: 0,
             desired_discoverable: false,
             desired_discoverable_timeout_s: 120,
+            #[cfg(test)]
             pairing_cmd_gen: 0,
             discoverable_grace_until: None,
             pending_clear_pairable: false,
@@ -194,12 +198,12 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             .is_some_and(BluezDeviceInfo::is_paired_or_bonded)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn pairing_cmd_gen(&self) -> u64 {
         self.pairing_cmd_gen
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn agent_registered(&self) -> bool {
         self.agent_registered
     }
@@ -264,7 +268,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
         self.device_async_call(mac, "Connect")
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn pair_device(&mut self, mac: &str) -> Result<u32, DbusError> {
         self.device_async_call(mac, "Pair")
     }

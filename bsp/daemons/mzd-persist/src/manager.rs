@@ -19,11 +19,13 @@ pub use types::{
     QUIESCE_SYNC_REMOUNT_HEADROOM, QuiesceReport, QuiesceState, QuiesceStorageStatus,
     SETTINGS_FILENAME, WriteOutcome,
 };
-pub(crate) use types::{CARPLAY_PAIRINGS_SPEC, SETTINGS_SPEC};
+pub(crate) use types::{
+    CARPLAY_PAIRINGS_SPEC, LoadedDoubleBuffer, SETTINGS_SPEC, unwrap_double_buffer_load,
+};
 
 use crate::integrity::{
-    DoubleBufferLoad, IntegrityError, load_double_buffered, load_double_buffered_validated,
-    open_dir_nofollow, save_double_buffered_on_dev,
+    DoubleBufferLoad, load_double_buffered, load_double_buffered_validated, open_dir_nofollow,
+    save_double_buffered_on_dev,
 };
 use crate::schema::{
     CARPLAY_PAIRINGS_SCHEMA_V1, CarPlayPairingRegistry, SETTINGS_SCHEMA_V1, UserSettings,
@@ -52,40 +54,6 @@ pub struct PersistManager {
     vaults: Vec<VaultBinding>,
 }
 
-fn unwrap_double_buffer_load<T: Default>(
-    res: Result<DoubleBufferLoad<T>, IntegrityError>,
-) -> (T, u64, LoadStatus) {
-    match res {
-        Ok(DoubleBufferLoad::Primary { header, value }) => (
-            value,
-            header.generation,
-            LoadStatus::LoadedPrimary {
-                generation: header.generation,
-            },
-        ),
-        Ok(DoubleBufferLoad::RecoveredFromBackup {
-            header,
-            value,
-            primary_error,
-        }) => (
-            value,
-            header.generation,
-            LoadStatus::RecoveredFromBackup {
-                generation: header.generation,
-                primary_error,
-            },
-        ),
-        Ok(DoubleBufferLoad::NotFound) => (T::default(), 0, LoadStatus::FreshDefaults),
-        Err(e) => (
-            T::default(),
-            0,
-            LoadStatus::FallbackToDefaults {
-                reason: e.to_string(),
-            },
-        ),
-    }
-}
-
 impl PersistManager {
     /// Open the persistence manager using `cfg` and `platform`.
     ///
@@ -95,8 +63,8 @@ impl PersistManager {
     pub fn open(cfg: PersistConfig, mut platform: Box<dyn StoragePlatform>) -> Self {
         let mode = discover_storage(&cfg.discovery, platform.as_mut());
 
-        let (mut settings, settings_gen, settings_load_status) = match mode.data_dir() {
-            None => (UserSettings::default(), 0, LoadStatus::InMemoryDefaults),
+        let mut settings_loaded = match mode.data_dir() {
+            None => LoadedDoubleBuffer::in_memory_defaults(),
             Some(dir) => unwrap_double_buffer_load(load_double_buffered::<UserSettings>(
                 dir,
                 SETTINGS_FILENAME,
@@ -104,16 +72,12 @@ impl PersistManager {
                 MAX_SETTINGS_BYTES,
             )),
         };
-        settings.sanitize();
+        settings_loaded.value.sanitize();
 
         // Validate semantically inside double-buffer loader so a primary that passes CRC32
         // + JSON but fails `CarPlayPairingRegistry::validate()` cleanly recovers from `.bak`.
-        let (mut pairings, pairings_gen, pairings_load_status) = match mode.data_dir() {
-            None => (
-                CarPlayPairingRegistry::default(),
-                0,
-                LoadStatus::InMemoryDefaults,
-            ),
+        let mut pairings_loaded = match mode.data_dir() {
+            None => LoadedDoubleBuffer::in_memory_defaults(),
             Some(dir) => unwrap_double_buffer_load(load_double_buffered_validated::<
                 CarPlayPairingRegistry,
                 _,
@@ -125,20 +89,20 @@ impl PersistManager {
                 |reg| reg.validate(),
             )),
         };
-        pairings.normalize();
+        pairings_loaded.value.normalize();
 
         Self {
             platform,
             mode,
             quiesce_state: QuiesceState::Active,
-            settings,
-            settings_gen,
+            settings: settings_loaded.value,
+            settings_gen: settings_loaded.generation,
             settings_dirty: false,
-            settings_load_status,
-            pairings,
-            pairings_gen,
+            settings_load_status: settings_loaded.status,
+            pairings: pairings_loaded.value,
+            pairings_gen: pairings_loaded.generation,
             pairings_dirty: false,
-            pairings_load_status,
+            pairings_load_status: pairings_loaded.status,
             vaults: cfg.vaults,
         }
     }

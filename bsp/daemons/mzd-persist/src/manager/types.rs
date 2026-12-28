@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Types, constants, error definitions, and configuration structs for [`PersistManager`].
 
-use crate::integrity::{DoubleBufferSpec, IntegrityError};
+use crate::integrity::{DoubleBufferLoad, DoubleBufferSpec, IntegrityError};
 use crate::schema::{CARPLAY_PAIRINGS_SCHEMA_V1, SETTINGS_SCHEMA_V1};
 use crate::storage::{AccessMode, DiscoveryConfig, StorageError, StoragePolicy};
 use crate::vault::{VaultBinding, VaultError, VaultKind};
@@ -61,6 +61,61 @@ pub enum LoadStatus {
     FallbackToDefaults { reason: String },
     /// Store opened in pure InMemory mode (no removable storage mounted).
     InMemoryDefaults,
+}
+
+/// Normalized result of opening a double-buffered state file (primary, `.bak`, or safe defaults).
+pub(crate) struct LoadedDoubleBuffer<T> {
+    pub(crate) value: T,
+    pub(crate) generation: u64,
+    pub(crate) status: LoadStatus,
+}
+
+impl<T: Default> LoadedDoubleBuffer<T> {
+    pub(crate) fn in_memory_defaults() -> Self {
+        Self {
+            value: T::default(),
+            generation: 0,
+            status: LoadStatus::InMemoryDefaults,
+        }
+    }
+}
+
+pub(crate) fn unwrap_double_buffer_load<T: Default>(
+    res: Result<DoubleBufferLoad<T>, IntegrityError>,
+) -> LoadedDoubleBuffer<T> {
+    match res {
+        Ok(DoubleBufferLoad::Primary { header, value }) => LoadedDoubleBuffer {
+            value,
+            generation: header.generation,
+            status: LoadStatus::LoadedPrimary {
+                generation: header.generation,
+            },
+        },
+        Ok(DoubleBufferLoad::RecoveredFromBackup {
+            header,
+            value,
+            primary_error,
+        }) => LoadedDoubleBuffer {
+            value,
+            generation: header.generation,
+            status: LoadStatus::RecoveredFromBackup {
+                generation: header.generation,
+                primary_error,
+            },
+        },
+        Ok(DoubleBufferLoad::NotFound) => LoadedDoubleBuffer {
+            value: T::default(),
+            generation: 0,
+            status: LoadStatus::FreshDefaults,
+        },
+        Err(e) => LoadedDoubleBuffer {
+            value: T::default(),
+            generation: 0,
+            status: LoadStatus::FallbackToDefaults {
+                reason: e.to_string(),
+            },
+        },
+    }
 }
 
 /// Write lifecycle status for ACC-OFF power-cut protection.

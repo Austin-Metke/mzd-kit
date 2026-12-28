@@ -30,6 +30,21 @@ struct DumbBuf {
     map: *mut u32,
 }
 
+struct ProbedDrmCard {
+    file: File,
+    is_lvds: bool,
+    conn_id: u32,
+    crtc_id: u32,
+    mode: DrmModeModeInfo,
+}
+
+struct ConnectorMatch {
+    is_lvds: bool,
+    conn_id: u32,
+    crtc_id: u32,
+    mode: DrmModeModeInfo,
+}
+
 struct FailoverKms {
     file: File,
     crtc_id: u32,
@@ -45,33 +60,33 @@ impl FailoverKms {
         let mut fallback = None;
         for idx in 0..8usize {
             let path = format!("/dev/dri/card{idx}");
-            if let Some((f, is_lvds, conn, crtc, mode)) = Self::probe_card(&path) {
-                if is_lvds {
-                    found = Some((f, conn, crtc, mode));
+            if let Some(card) = Self::probe_card(&path) {
+                if card.is_lvds {
+                    found = Some(card);
                     break;
                 } else if fallback.is_none() {
-                    fallback = Some((f, conn, crtc, mode));
+                    fallback = Some(card);
                 }
             }
         }
-        let (file, conn_id, crtc_id, mode) = found.or(fallback)?;
-        let fd = file.as_raw_fd();
+        let card = found.or(fallback)?;
+        let fd = card.file.as_raw_fd();
         let b0 = Self::alloc_buf(fd)?;
         let Some(b1) = Self::alloc_buf(fd) else {
             Self::free_buf(fd, &b0);
             return None;
         };
         Some(Self {
-            file,
-            crtc_id,
-            conn_id,
-            mode,
+            file: card.file,
+            crtc_id: card.crtc_id,
+            conn_id: card.conn_id,
+            mode: card.mode,
             bufs: [b0, b1],
             front: 0,
         })
     }
 
-    fn probe_card(path: &str) -> Option<(File, bool, u32, u32, DrmModeModeInfo)> {
+    fn probe_card(path: &str) -> Option<ProbedDrmCard> {
         let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
         let fd = file.as_raw_fd();
         let mut res = DrmModeCardRes::default();
@@ -123,13 +138,24 @@ impl FailoverKms {
                 }
             }
             let is_lvds = c.connector_type == DRM_MODE_CONNECTOR_LVDS;
-            best = Some((is_lvds, cid, crtc_id, modes[0]));
+            best = Some(ConnectorMatch {
+                is_lvds,
+                conn_id: cid,
+                crtc_id,
+                mode: modes[0],
+            });
             if is_lvds {
                 break;
             }
         }
-        let (is_lvds, cid, crtc_id, mode) = best?;
-        Some((file, is_lvds, cid, crtc_id, mode))
+        let best = best?;
+        Some(ProbedDrmCard {
+            file,
+            is_lvds: best.is_lvds,
+            conn_id: best.conn_id,
+            crtc_id: best.crtc_id,
+            mode: best.mode,
+        })
     }
 
     fn alloc_buf(fd: RawFd) -> Option<DumbBuf> {
