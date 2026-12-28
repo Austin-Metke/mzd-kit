@@ -2180,7 +2180,7 @@ pub const VIP_MSG_CATALOG: &[VipMsgEntry] = &[
         provenance: VipProvenance::ObservedOnCarUnverified,
         car_observed: true,
         name: "RdsPsnStatus",
-        summary: "13 B (mask=0x07, MS-CAN 0x414[0..=3]+0x416[0..=7]) active radio Band (p[1]), Mode (p[2]), u16 LE 1-based channel step (p[3..=4]), & 8-char RDS PSN (p[5..=12])",
+        summary: "13 B (mask=0x07, MS-CAN 0x414[0..=3]+0x416[0..=7]) active radio Mode (p[1]: 0x01=tuned, 0x00=idle), Band (p[2]: 0x00=FM, 0xFF=idle), u16 LE 1-based channel step (p[3..=4]), & 8-char RDS PSN (p[5..=12])",
     },
     VipMsgEntry {
         msg_id: 0x0199,
@@ -2210,7 +2210,7 @@ pub const VIP_MSG_CATALOG: &[VipMsgEntry] = &[
         provenance: VipProvenance::VerifiedOnCar,
         car_observed: true,
         name: "AmpStatus2",
-        summary: "4-14 B (2B cont mask ff 1f, 12 PID slots, full-mask p[2..=13]) slot 0..=2 (p[2..=4])=Event/Soft/SysMute, slot 3..=9 (p[5..=11])=active-group booleans (TA/AUX/BTHF/Ring/Nav/TV/DVD), slot 10 (p[12])=DABTA_VOL, slot 11 (p[13])=shared active volume (0..=63)",
+        summary: "4-14 B, slot 0..=2=Event/Soft/SysMute, slot 3..=9=active-group booleans (TA/AUX/BTHF/Ring/Nav/TV/DVD). Standard 12-PID ff 1f: slot 10=DABTA_VOL, slot 11=shared active volume (0..=63). Pre-v70 11-PID 13 B ff 0f: slot 10=shared active volume (auto-detected until slot 11 is observed).",
     },
     VipMsgEntry {
         msg_id: 0x019c,
@@ -2230,7 +2230,7 @@ pub const VIP_MSG_CATALOG: &[VipMsgEntry] = &[
         provenance: VipProvenance::VerifiedOnCar,
         car_observed: true,
         name: "SoundSelectStatus",
-        summary: "4 B [0x01, active_src, interrupt_idx, ducking_state] CAN0 0x419 TAU active audio source confirmation (0x10=CMUMEDIA unlocks VIP volume/mute)",
+        summary: "3-4 B [0x01, active_src, interrupt_idx, (ducking_state)] CAN0 0x419 TAU active audio source confirmation (0x10=CMUMEDIA unlocks VIP volume/mute; pre-v70 VIP omits ducking_state)",
     },
     VipMsgEntry {
         msg_id: 0x019e,

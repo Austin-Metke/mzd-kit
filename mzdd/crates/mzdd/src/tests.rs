@@ -7,6 +7,8 @@ use crate::cli::{
     resolve_prewake_config, resolve_stock_backup_path, resolve_two_stage_lifecycle_caps,
     DEFAULT_GUEST_QUOTA_BYTES, P3_GUEST_QUOTA_CAP_BYTES, P3_GUEST_QUOTA_FALLBACK_BYTES,
 };
+use crate::inbox::{HwEvent, PriorityHwInbox, VIP_RX_QUEUE_CAP};
+use crate::lifecycle::{is_power_release, sanitize_cancelled_quiesce_outputs};
 use crate::lvds_sync::{
     clear_runtime_marker_if_regular, compute_lvds_sleep_dark, post_dispatch_lvds_sync,
     pre_dispatch_lvds_blank, write_runtime_marker_atomic, GUEST_READY_MARKER_NAME,
@@ -14,10 +16,12 @@ use crate::lvds_sync::{
 use crate::teardown::{PowerTeardownController, PowerTeardownOps};
 use mzd_hal_mazda_gen1::vip_capture::DEFAULT_VIP_CAPTURE_MAX_BYTES;
 use mzd_protocol::{
-    AckStatus, GuestStorageBacking, HalClient, HalCommand, HalFrame, ReverseSource, SimInject,
-    StateShmReader, HAL_SOCK_FILE, MAX_POWER_HOLD_MS, STATE_SHM_FILE,
+    AckStatus, DisplayPowerMode, GuestStorageBacking, HalClient, HalCommand, HalEvent, HalFrame,
+    IgnitionState, PowerPhase, ReverseSource, ShutdownReason, SimInject, StateShmReader,
+    HAL_SOCK_FILE, MAX_POWER_HOLD_MS, STATE_SHM_FILE,
 };
-use mzdd_core::engine::{EngineConfig, MzdCoreEngine};
+use mzdd_core::bus::HwBusCommand;
+use mzdd_core::engine::{EngineConfig, EngineStepOutput, MzdCoreEngine};
 use mzdd_core::power::PREWAKE_DEFAULT_HOLD_MS;
 use mzdd_core::reverse::DualSourceReverse;
 use mzdd_core::server::MzdRuntimeServer;
@@ -358,6 +362,7 @@ struct MockPowerTeardownOps {
     wlan0_was_up: bool,
     diag_pid: Option<libc::pid_t>,
     dump_ok: bool,
+    flush_pending_probes: usize,
     events: Vec<String>,
     last_recover_gen: Option<(Arc<AtomicU64>, u64)>,
     last_dump_contents: Option<String>,
@@ -405,9 +410,14 @@ impl PowerTeardownOps for MockPowerTeardownOps {
         self.diag_pid
     }
 
-    fn wait_drive_diag_flushed(&mut self, pid: Option<libc::pid_t>) -> bool {
-        self.events.push(format!("diag_wait:{pid:?}"));
-        true
+    fn drive_diag_flushed(&mut self, pid: libc::pid_t) -> bool {
+        self.events.push(format!("diag_probe:{pid}"));
+        if self.flush_pending_probes > 0 {
+            self.flush_pending_probes -= 1;
+            false
+        } else {
+            true
+        }
     }
 
     fn quiesce_p3_persist_ro(&mut self) -> bool {
@@ -466,17 +476,17 @@ fn power_teardown_controller_recovers_wifi_ap_and_keeps_diag_alive_on_cancelled_
     );
 
     // 4. Guest emits shutdown log between T=1400 and T=2400 -> powerdown_pending re-dumps real
-    //    flight recorder, triggers fresh SIGUSR1, waits, & quiesces p3 RO!
+    //    flight recorder, triggers fresh SIGUSR1, probes once, & quiesces p3 RO!
     flight.record(2_000, "guest", "guest_shutdown_ack");
     ctrl.ops.events.clear();
-    ctrl.prepare_powerdown_diag(false, &mut flight, 2_400);
+    assert!(ctrl.prepare_powerdown_diag(false, true, &mut flight, 2_400));
     ctrl.quiesce_p3_for_powerdown(false);
     assert_eq!(
         ctrl.ops.events,
         vec![
             "dump_flight:true",
             "diag_sigusr1:Some(508)",
-            "diag_wait:Some(508)",
+            "diag_probe:508",
             "p3_ro",
         ]
     );
@@ -570,4 +580,128 @@ fn lvds_sleep_dark_preserves_quiescing_and_defers_wake_until_after_dispatch() {
     assert!(!stealth.load(Ordering::Acquire));
     assert_eq!(pwm.load(Ordering::Acquire), 2_500);
     assert_eq!(wake_gen.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn power_teardown_nonblocking_poll_low_voltage_no_resignal_and_unconditional_p3_rw() {
+    let ops = MockPowerTeardownOps {
+        hostapd_pid: Some(412),
+        wlan0_was_up: true,
+        diag_pid: Some(508),
+        dump_ok: true,
+        flush_pending_probes: 2,
+        ..Default::default()
+    };
+    let mut ctrl = PowerTeardownController::with_ops(ops);
+    let mut flight = mzdd_core::flight::FlightRecorder::default();
+
+    // 1. AccOff quiesce + non-blocking 5 ms polling fires ONLY ONE fresh SIGUSR1 across ticks.
+    assert!(ctrl.enter_quiesce(&mut flight, 1_000));
+    ctrl.ops.events.clear();
+    assert!(!ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_040));
+    // Sub-5ms poll skips redundant probe.
+    assert!(!ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_044));
+    assert!(!ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_045));
+    assert!(ctrl.prepare_powerdown_diag(false, true, &mut flight, 1_050));
+    assert_eq!(
+        ctrl.ops.events,
+        vec![
+            "dump_flight:true",
+            "diag_sigusr1:Some(508)",
+            "diag_probe:508",
+            "diag_probe:508",
+            "diag_probe:508",
+        ]
+    );
+
+    // 2. Quiesce p3 RO, then ACC returns ON with `should_resume_p3 == false` (e.g. mid-barrier
+    //    retraction where hw_power_hold stayed true) -> p3 RW MUST still resume unconditionally!
+    ctrl.ops.events.clear();
+    ctrl.quiesce_p3_for_powerdown(false);
+    ctrl.recover_on_acc_on(true, false, &mut flight, 1_200);
+    assert_eq!(
+        ctrl.ops.events,
+        vec!["p3_ro", "recover_ap:prev=Some(412):gen=2", "p3_rw"]
+    );
+
+    // 3. LowVoltage (`allow_resignal = false`) never sends a redundant 2nd SIGUSR1.
+    let mut lv_ctrl = PowerTeardownController::with_ops(MockPowerTeardownOps {
+        diag_pid: Some(612),
+        dump_ok: true,
+        ..Default::default()
+    });
+    assert!(lv_ctrl.enter_quiesce(&mut flight, 2_000));
+    lv_ctrl.ops.events.clear();
+    assert!(lv_ctrl.prepare_powerdown_diag(false, false, &mut flight, 2_040));
+    assert_eq!(lv_ctrl.ops.events, vec!["diag_probe:612"]);
+}
+
+#[test]
+fn sanitize_cancelled_quiesce_outputs_and_inbox_acc_on_pending_peek() {
+    let mut agg = EngineStepOutput::default();
+    agg.hal_events.push(HalEvent::ShutdownRequested {
+        reason: ShutdownReason::AccOff,
+        deadline_ms: 250,
+    });
+    agg.hal_events.push(HalEvent::Power {
+        acc_on: false,
+        ignition: IgnitionState::Off,
+        battery_mv: Some(12_400),
+        prewake_active: false,
+        stealth_dark: false,
+        quiescing: true,
+        power_hold_active: false,
+        battery_fresh: true,
+        power_phase: PowerPhase::Quiescing,
+        display_power_mode: DisplayPowerMode::Quiescing,
+    });
+    agg.hal_events.push(HalEvent::Power {
+        acc_on: true,
+        ignition: IgnitionState::Acc,
+        battery_mv: Some(12_400),
+        prewake_active: false,
+        stealth_dark: false,
+        quiescing: false,
+        power_hold_active: true,
+        battery_fresh: true,
+        power_phase: PowerPhase::Running,
+        display_power_mode: DisplayPowerMode::Awake,
+    });
+    agg.bus_tx.push(HwBusCommand::PowerdownReady);
+    agg.bus_tx.push(HwBusCommand::PowerHold(false));
+    agg.bus_tx.push(HwBusCommand::PowerHold(true));
+
+    sanitize_cancelled_quiesce_outputs(false, &mut agg);
+    assert!(!agg.bus_tx.iter().any(is_power_release));
+    assert_eq!(agg.bus_tx, vec![HwBusCommand::PowerHold(true)]);
+    assert_eq!(agg.hal_events.len(), 1);
+    assert!(matches!(
+        agg.hal_events[0],
+        HalEvent::Power {
+            quiescing: false,
+            ..
+        }
+    ));
+
+    let inbox = PriorityHwInbox::new();
+    assert_eq!(VIP_RX_QUEUE_CAP, 512);
+    assert!(!inbox.acc_on_pending());
+    assert!(!inbox.reverse_pending());
+    inbox.push(HwEvent::Gpio43Reverse(true));
+    inbox.push(HwEvent::Gpio106Acc(true));
+    assert!(inbox.acc_on_pending(), "peek must detect queued ACC-ON");
+    assert!(inbox.reverse_pending(), "peek must detect queued Reverse");
+    assert!(
+        inbox.acc_on_pending(),
+        "peek must not consume queued ACC-ON edge"
+    );
+    let mut drained = Vec::new();
+    let drops = inbox.drain_prioritized(&mut drained);
+    assert_eq!(drops, 0);
+    assert!(!inbox.acc_on_pending());
+    assert!(!inbox.reverse_pending());
+    assert!(matches!(
+        drained.as_slice(),
+        [HwEvent::Gpio43Reverse(true), HwEvent::Gpio106Acc(true)]
+    ));
 }

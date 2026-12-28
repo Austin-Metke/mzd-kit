@@ -76,6 +76,58 @@ impl AmpStatus2 {
     }
 }
 
+/// Stateful `0x019B` (`AMP_Status_2`) layout tracker supporting both standard 12-PID (`FF 1F`,
+/// slot 11 = volume) and pre-v70 11-PID (`13 B`, `FF 0F`, slot 10 = volume) VIP MCU firmware.
+///
+/// Pre-v70 VIP firmware omits `DABTA_VOL`, shifting `AMP_VOL` from slot 11 to slot 10 in an
+/// exact 13-byte `0x07FF` frame with 10 valid `0/1` flag bytes. The moment any frame with bit 11
+/// set is ever observed in this session, slot-10 volume fallback is permanently locked out.
+#[derive(Debug, Default)]
+pub struct AmpStatus2LayoutTracker {
+    slot11_ever_seen: bool,
+    short_layout_active: bool,
+}
+
+impl AmpStatus2LayoutTracker {
+    pub fn decode(&mut self, payload: &[u8]) -> Option<AmpStatus2Snapshot> {
+        let mut snap = AmpStatus2::decode(payload)?.to_snapshot().with_raw(payload);
+        let (mask, _) = parse_continuation_pid_mask(payload)?;
+        if (mask & (1u16 << 11)) != 0 {
+            if !self.slot11_ever_seen {
+                self.slot11_ever_seen = true;
+                if self.short_layout_active {
+                    self.short_layout_active = false;
+                    eprintln!(
+                        "mzd-vip: 0x019b slot 11 observed; locking out pre-v70 slot 10 volume decode"
+                    );
+                }
+            }
+        } else if !self.slot11_ever_seen
+            && mask == 0x07ff
+            && payload.len() == 13
+            && payload[2..12].iter().all(|&b| b <= 1)
+            && payload[12] <= AMP_MAX_VOLUME
+        {
+            if !self.short_layout_active {
+                self.short_layout_active = true;
+                eprintln!(
+                    "mzd-vip: detected pre-v70 13-byte 0x019b (mask=0x07ff); decoding volume from slot 10"
+                );
+            }
+            snap.volume = Some(payload[12]);
+        }
+        Some(snap)
+    }
+
+    pub(super) fn observe(&mut self, payload: &[u8], out: &mut Vec<HwBusEvent>) {
+        if let Some(snap) = self.decode(payload) {
+            if snap.has_any_field() {
+                out.push(HwBusEvent::AmpStatus2(snap));
+            }
+        }
+    }
+}
+
 /// Decoded Mazda Gen-1 Private CAN `0x019c` (`MSG_AMP_STATUS_1`) 8-PID amp & EQ status frame:
 /// - `b0` (`0xA0B4`): AudioPilot (`0=off, 1=on`)
 /// - `b1` (`0xA0B5`): Centerpoint (`0=off, 1=on`)
@@ -187,24 +239,30 @@ pub fn decode_tau_status(payload: &[u8]) -> Option<TauStatusSnapshot> {
     )
 }
 
-/// Decode Mazda Gen-1 `0x019D` (`MSG_SOUND_SELECT_STATUS`, CAN0 `0x419`, 4 B
-/// `[0x01, active_src, interrupt_idx, ducking_state]`).
+/// Decode Mazda Gen-1 `0x019D` (`MSG_SOUND_SELECT_STATUS`, CAN0 `0x419`):
+/// - 3 B `[0x01, active_src, interrupt_idx]` on pre-v70 VIP firmware (`ducking_state: None`)
+/// - 4 B `[0x01, active_src, interrupt_idx, ducking_state]` (`ducking_state: Some(p[3])`)
 pub fn decode_sound_select_status(payload: &[u8]) -> Option<SoundSelectStatusSnapshot> {
-    if payload.len() < 4 {
+    if payload.len() < 3 {
         return None;
     }
     let mask = payload[0];
     if (mask & 0x80) != 0 || (mask & 0x01) == 0 {
         return None;
     }
+    let (ducking_state, raw_end) = if payload.len() >= 4 {
+        (Some(payload[3]), 4)
+    } else {
+        (None, 3)
+    };
     Some(
         SoundSelectStatusSnapshot {
             active_src: payload[1],
             interrupt_idx: payload[2],
-            ducking_state: payload[3],
+            ducking_state,
             ..SoundSelectStatusSnapshot::default()
         }
-        .with_raw(&payload[..4]),
+        .with_raw(&payload[..raw_end]),
     )
 }
 
@@ -227,15 +285,6 @@ pub(super) fn rx_tau_status(p: &[u8], out: &mut Vec<HwBusEvent>) {
     if let Some(snap) = decode_tau_status(p) {
         if snap.has_any_field() {
             out.push(HwBusEvent::TauStatus(snap));
-        }
-    }
-}
-
-pub(super) fn rx_amp_status_2(p: &[u8], out: &mut Vec<HwBusEvent>) {
-    if let Some(st) = AmpStatus2::decode(p) {
-        let snap = st.to_snapshot().with_raw(p);
-        if snap.has_any_field() {
-            out.push(HwBusEvent::AmpStatus2(snap));
         }
     }
 }

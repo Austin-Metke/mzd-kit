@@ -34,6 +34,8 @@ pub(crate) struct ReactorCtx {
     pub(crate) hw_inbox: Arc<PriorityHwInbox>,
     pub(crate) vip_tx_queue: Arc<Mutex<VecDeque<VipMessage>>>,
     vip_tx_drops: u64,
+    last_vip_rx_drops: u64,
+    next_vip_rx_drop_log_ms: u64,
     vip_link: VipLinkState,
     pub(crate) power_teardown: PowerTeardownController,
     pub(crate) p3_rw_ready: bool,
@@ -58,9 +60,17 @@ impl ReactorCtx {
         export_bt_alias_before_bind(&cli.bt_adapter_name);
 
         // Step 2 (< 5 ms): map state.shm (0640) + bind input.sock + hal.sock BEFORE VIP/LVDS settle!
-        let engine = init_engine_with_rtc(cfg, Arc::clone(&dual_rev));
+        let mut engine = init_engine_with_rtc(cfg, Arc::clone(&dual_rev));
         // Keep LVDS dark (0) at boot until DRM modeset completes (`CmdGuestReady` or `DRM_FAILOVER`).
         if engine.power.is_prewake_active() {
+            engine.flight.record(
+                0,
+                "power",
+                &format!(
+                    "prewake source=boot_acc_off timeout_ms={}",
+                    cli.prewake.timeout_ms
+                ),
+            );
             eprintln!(
                 "mzdd: Door-Open Stealth Pre-Wake active (GPIO106 ACC=OFF, timeout={}ms, LVDS sleep mode 6)",
                 cli.prewake.timeout_ms
@@ -128,6 +138,8 @@ impl ReactorCtx {
             hw_inbox,
             vip_tx_queue,
             vip_tx_drops: 0,
+            last_vip_rx_drops: 0,
+            next_vip_rx_drop_log_ms: 0,
             vip_link: VipLinkState::new(),
             power_teardown: PowerTeardownController::new(),
             p3_rw_ready,
@@ -180,6 +192,17 @@ impl ReactorCtx {
         }
 
         let vip_direct_tx = self.drain_hw_inbox(&mut agg, now_ms);
+        // Socket commands are polled before Lane 0. Only advance optional diagnostic flush
+        // polling after this batch's ACC and Reverse edges have been applied.
+        if self.server.engine.power.awaiting_quiesce_flush() {
+            let done = self.power_teardown.prepare_powerdown_diag(
+                false,
+                true,
+                &mut self.server.engine.flight,
+                now_ms,
+            );
+            self.server.engine.power.poll_quiesce_flush(done);
+        }
         let tick_out = self.server.engine.tick(now_ms);
         merge_step(&mut agg, tick_out);
 
@@ -229,7 +252,20 @@ impl ReactorCtx {
 
     fn drain_hw_inbox(&mut self, agg: &mut EngineStepOutput, now_ms: u64) -> Vec<VipMessage> {
         let mut batch = Vec::new();
-        self.hw_inbox.drain_prioritized(&mut batch);
+        let vip_rx_drops = self.hw_inbox.drain_prioritized(&mut batch);
+        if vip_rx_drops != self.last_vip_rx_drops && now_ms >= self.next_vip_rx_drop_log_ms {
+            self.server.engine.flight.record(
+                now_ms,
+                "vip",
+                &format!(
+                    "vip_rx_total_drops={vip_rx_drops} batch={} power_before={:?}",
+                    batch.len(),
+                    self.server.engine.power.power_phase()
+                ),
+            );
+            self.last_vip_rx_drops = vip_rx_drops;
+            self.next_vip_rx_drop_log_ms = now_ms.saturating_add(1_000);
+        }
         let mut vip_direct_tx = Vec::new();
         for ev in batch {
             match ev {

@@ -110,10 +110,18 @@ pub enum PowerLifecycle {
         reason: ShutdownReason,
         started_ms: u64,
         guest_acked: bool,
+        flush_pending: bool,
         stealth_dark: bool,
     },
     /// `PowerdownReady` already sent to VIP and hardware power hold released.
-    PoweringDown { stealth_dark: bool },
+    /// Retains the originating quiesce metadata so a mid-storage-barrier GPIO wake or Reverse
+    /// edge can retract an unqueued release back into `Quiescing` with its exact deadline.
+    PoweringDown {
+        reason: ShutdownReason,
+        started_ms: u64,
+        guest_acked: bool,
+        stealth_dark: bool,
+    },
 }
 
 impl PowerLifecycle {
@@ -164,7 +172,7 @@ impl PowerLifecycle {
             Self::Running | Self::PowerHold { .. } => false,
             Self::AccOffDebounce { stealth_dark, .. }
             | Self::Quiescing { stealth_dark, .. }
-            | Self::PoweringDown { stealth_dark } => stealth_dark,
+            | Self::PoweringDown { stealth_dark, .. } => stealth_dark,
         }
     }
 

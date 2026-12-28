@@ -36,6 +36,7 @@ fn stealth_prewake_honors_45s_ceiling_and_quiesce_deadline() {
             reason: ShutdownReason::AccOff,
             started_ms: 45_000,
             guest_acked: false,
+            flush_pending: false,
             stealth_dark: true,
         }
     );
@@ -49,7 +50,12 @@ fn stealth_prewake_honors_45s_ceiling_and_quiesce_deadline() {
     );
     assert_eq!(
         p.lifecycle(),
-        PowerLifecycle::PoweringDown { stealth_dark: true }
+        PowerLifecycle::PoweringDown {
+            reason: ShutdownReason::AccOff,
+            started_ms: 45_000,
+            guest_acked: false,
+            stealth_dark: true,
+        }
     );
     assert!(p.is_stealth_dark());
     assert!(p.is_quiescing());
@@ -557,7 +563,12 @@ fn power_lifecycle_preserves_stealth_dark_across_reverse_pause_and_guest_ack() {
     );
     assert_eq!(
         p.lifecycle(),
-        PowerLifecycle::PoweringDown { stealth_dark: true }
+        PowerLifecycle::PoweringDown {
+            reason: ShutdownReason::AccOff,
+            started_ms: 45_100,
+            guest_acked: true,
+            stealth_dark: true,
+        }
     );
 
     // Reverse exit after expired pending 0x00E1 with healthy ACC-ON cancels cleanly via SSOT helper.
@@ -579,4 +590,127 @@ fn power_lifecycle_preserves_stealth_dark_across_reverse_pause_and_guest_ack() {
     assert!(!alt.acc_on());
     assert!(alt.is_quiescing());
     assert_eq!(alt.power_phase(), PowerPhase::Quiescing);
+}
+
+#[test]
+fn door_unlock_blocked_in_prewake_power_hold_quiescing_powering_down_and_safe_shutdown() {
+    // 1. Active PreWake: duplicate unlock cannot extend the original 45 s timer.
+    let mut pw = PowerSupervisor::new(PowerConfig {
+        prewake_enabled: true,
+        prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
+        init_acc_on: false,
+    });
+    assert!(pw.on_door_unlock(30_000).is_empty());
+    assert_eq!(pw.lifecycle(), PowerLifecycle::PreWake { started_ms: 0 });
+    assert_eq!(pw.prewake_elapsed_ms(30_000), Some(30_000));
+    assert!(!pw.tick(45_000, false).is_empty());
+    assert!(pw.is_quiescing());
+
+    // 2. Quiescing & PoweringDown: door unlock cannot cancel shutdown.
+    assert!(pw.on_door_unlock(45_050).is_empty());
+    assert_eq!(pw.power_phase(), PowerPhase::Quiescing);
+    assert!(!pw.tick(45_250, false).is_empty());
+    assert_eq!(pw.power_phase(), PowerPhase::PoweringDown);
+    assert!(pw.on_door_unlock(45_300).is_empty());
+    assert_eq!(pw.power_phase(), PowerPhase::PoweringDown);
+
+    // 3. Post-drive PowerHold: door unlock cannot supersede PowerHold or enter StealthDark.
+    let mut ph = PowerSupervisor::new(PowerConfig {
+        prewake_enabled: true,
+        prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
+        init_acc_on: true,
+    });
+    let _ = ph.set_client_power_hold(true, 1_000);
+    let _ = ph.on_gpio106_acc(false, 2_000, false);
+    assert_eq!(ph.power_phase(), PowerPhase::PowerHold);
+    assert!(ph.on_door_unlock(3_000).is_empty());
+    assert_eq!(ph.power_phase(), PowerPhase::PowerHold);
+    assert!(!ph.is_stealth_dark());
+
+    // 4. Pending SafeShutdown or deferred shutdown blocks door unlock in AccOffDebounce.
+    let mut ss = PowerSupervisor::new(PowerConfig {
+        prewake_enabled: true,
+        prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
+        init_acc_on: true,
+    });
+    let _ = ss.on_safe_shutdown(1_000);
+    let _ = ss.on_gpio106_acc(false, 1_500, false);
+    assert!(ss.on_door_unlock(1_600).is_empty());
+    assert_eq!(ss.power_phase(), PowerPhase::AccOffDebounce);
+
+    // 5. Clean AccOffDebounce (no safe shutdown / deferred / client hold) permits PreWake.
+    let mut clean = PowerSupervisor::new(PowerConfig {
+        prewake_enabled: true,
+        prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
+        init_acc_on: true,
+    });
+    let _ = clean.on_gpio106_acc(false, 5_000, false);
+    let wake = clean.on_door_unlock(5_200);
+    assert!(!wake.is_empty());
+    assert_eq!(
+        clean.lifecycle(),
+        PowerLifecycle::PreWake { started_ms: 5_200 }
+    );
+}
+
+#[test]
+fn quiesce_flush_only_arms_on_acc_off_and_retract_preserves_original_deadline() {
+    // 1. AccOff quiesce: begin_quiesce_flush defers PowerdownReady until poll_quiesce_flush(true)
+    //    or hard GUEST_QUIESCE_BUDGET_MS deadline.
+    let mut p = PowerSupervisor::new(PowerConfig::default());
+    let _ = p.on_gpio106_acc(false, 1_000, false);
+    assert!(!p.tick(1_000 + ACC_OFF_DEBOUNCE_MS, false).is_empty());
+    p.begin_quiesce_flush();
+    assert_eq!(
+        p.quiesce_deadline_ms(),
+        Some(1_000 + ACC_OFF_DEBOUNCE_MS + u64::from(GUEST_QUIESCE_BUDGET_MS))
+    );
+    assert!(p
+        .on_guest_powerdown_ready_checked(false)
+        .unwrap()
+        .is_empty());
+    assert!(p.awaiting_quiesce_flush());
+    assert!(p.guest_powerdown_acked());
+    assert!(p.tick(1_000 + ACC_OFF_DEBOUNCE_MS + 100, false).is_empty());
+
+    p.poll_quiesce_flush(true);
+    assert!(!p.awaiting_quiesce_flush());
+    let rel = p.tick(1_000 + ACC_OFF_DEBOUNCE_MS + 105, false);
+    assert_eq!(
+        rel,
+        vec![
+            PowerAction::SignalPowerdownReady,
+            PowerAction::SetPowerHold(false),
+        ]
+    );
+    assert_eq!(p.power_phase(), PowerPhase::PoweringDown);
+
+    // Retracting an unqueued release restores exact Quiescing reason, deadline, and power hold.
+    p.retract_unqueued_powerdown(true);
+    assert_eq!(p.power_phase(), PowerPhase::Quiescing);
+    assert!(p.is_power_hold_active());
+    assert_eq!(p.quiesce_reason(), Some(ShutdownReason::AccOff));
+    assert_eq!(
+        p.quiesce_deadline_ms(),
+        Some(1_000 + ACC_OFF_DEBOUNCE_MS + u64::from(GUEST_QUIESCE_BUDGET_MS))
+    );
+
+    // 2. LowVoltage quiesce: begin_quiesce_flush MUST NOT arm flush_pending; guest ack releases
+    //    immediately on the same tick.
+    let mut lv = PowerSupervisor::new(PowerConfig {
+        prewake_enabled: true,
+        prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
+        init_acc_on: false,
+    });
+    assert!(!lv.on_safe_shutdown(1_000).is_empty());
+    lv.begin_quiesce_flush();
+    let lv_rel = lv.on_guest_powerdown_ready_checked(false).unwrap();
+    assert_eq!(
+        lv_rel,
+        vec![
+            PowerAction::SignalPowerdownReady,
+            PowerAction::SetPowerHold(false),
+        ]
+    );
+    assert!(!lv.awaiting_quiesce_flush());
 }

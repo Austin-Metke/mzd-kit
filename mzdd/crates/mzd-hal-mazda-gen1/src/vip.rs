@@ -26,7 +26,7 @@ mod tests;
 
 pub use audio_tau::{
     decode_amp_status_1_bose, decode_sound_select_status, decode_tau_status, decode_vol_mgr_status,
-    AmpStatus1, AmpStatus2,
+    AmpStatus1, AmpStatus2, AmpStatus2LayoutTracker,
 };
 pub use body_safety::{
     decode_bsm_blind_spot_status, decode_ccm_information, decode_dsc_control_status,

@@ -56,6 +56,9 @@ impl TauRouteGate {
                         0
                     };
                     if let Some(w) = self.acc_wake {
+                        if let Some(probe) = w.probe_at_ms() {
+                            consider(probe);
+                        }
                         consider(w.route_ready_at_ms().max(lm_ready_at));
                     } else if need_lm_or_tau_wait {
                         consider(lm_ready_at);
@@ -98,7 +101,9 @@ impl TauRouteGate {
     pub fn in_post_acc_settle(&self, now_ms: u64) -> bool {
         let in_pre_route_acc_wake = !self.is_routed()
             && self.acc_wake.is_some_and(|w| {
-                now_ms.saturating_sub(w.started_ms) < TAU_BOSE_TRANSIENT_SUPPRESS_MS
+                now_ms
+                    < w.route_ready_at_ms()
+                        .max(w.started_ms.saturating_add(TAU_BOSE_TRANSIENT_SUPPRESS_MS))
             });
         let in_active_sequence = matches!(self.phase, TauRoutePhase::TransmittingSequence(_));
         let in_post_tx_settle = self
@@ -155,7 +160,9 @@ impl TauRouteGate {
                         reason: TauRouteReason::ClosedLoopRetry { attempt },
                         attempt,
                         include_last_mode: false,
-                        include_status_query: !self.is_tau_connected(),
+                        include_status_query: !self.is_tau_connected()
+                            && !(attempt == 2
+                                && self.acc_wake.is_some_and(|w| w.tau.status_rechecked())),
                         source_select_sent: true,
                         first_attempt_started_ms: *first_attempt_started_ms,
                         next_retry_idx: new_retry_idx,

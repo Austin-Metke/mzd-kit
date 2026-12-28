@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 pub(crate) const BT_UPDATE_QUEUE_CAP: usize = 64;
 pub(crate) const HW_FAULT_QUEUE_CAP: usize = 32;
-pub(crate) const VIP_RX_QUEUE_CAP: usize = 256;
+// 512-frame bounded FIFO (~10 KiB) absorbs transient VIP bursts across synchronous storage work
+// while GPIO106 ACC and GPIO43 Reverse stay on the independent Lane-0 priority path.
+pub(crate) const VIP_RX_QUEUE_CAP: usize = 512;
 pub(crate) const LVDS_TOUCH_QUEUE_CAP: usize = 128;
 pub(crate) const RDS_GROUP_QUEUE_CAP: usize = 64;
 pub(crate) const GNSS_EPOCH_QUEUE_CAP: usize = 8;
@@ -85,6 +87,25 @@ impl PriorityHwInbox {
         Self::default()
     }
 
+    /// Peek whether a rising `GPIO106` ACC-ON edge arrived in Lane 0 during a synchronous
+    /// storage barrier, leaving the edge queued so the next prioritized drain still applies it.
+    pub(crate) fn acc_on_pending(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gpio106_acc
+            == Some(true)
+    }
+
+    /// Peek whether a rising `GPIO43` Reverse edge is still queued in Lane 0 awaiting drain.
+    pub(crate) fn reverse_pending(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gpio43_reverse
+            == Some(true)
+    }
+
     pub(crate) fn push(&self, ev: HwEvent) {
         let mut g = match self.inner.lock() {
             Ok(g) => g,
@@ -130,12 +151,12 @@ impl PriorityHwInbox {
             }
             HwEvent::VipRx(msg) => {
                 if g.vip_rx.len() >= VIP_RX_QUEUE_CAP {
-                    g.vip_rx.pop_front();
+                    let dropped = g.vip_rx.pop_front().expect("full VIP queue");
                     g.vip_rx_drops = g.vip_rx_drops.saturating_add(1);
                     if should_log_drop(g.vip_rx_drops) {
                         eprintln!(
-                            "mzdd: Lane-1 VipRx queue overflow (cap={VIP_RX_QUEUE_CAP}, drops={})",
-                            g.vip_rx_drops
+                            "mzdd: Lane-1 VipRx queue overflow (cap={VIP_RX_QUEUE_CAP}, drops={}, evicted=0x{:04x})",
+                            g.vip_rx_drops, dropped.msg_id
                         );
                     }
                 }
@@ -203,7 +224,9 @@ impl PriorityHwInbox {
         }
     }
 
-    pub(crate) fn drain_prioritized(&self, out: &mut Vec<HwEvent>) {
+    /// Drain queued events in strict Lane-0 -> Lane-1 -> Lane-2 order and return the cumulative
+    /// VIP RX drop count at the exact same lock boundary.
+    pub(crate) fn drain_prioritized(&self, out: &mut Vec<HwEvent>) -> u64 {
         let mut g = match self.inner.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -250,6 +273,7 @@ impl PriorityHwInbox {
         while let Some(ep) = g.gnss_epochs.pop_front() {
             out.push(HwEvent::GnssEpoch(ep));
         }
+        g.vip_rx_drops
     }
 }
 
@@ -292,7 +316,7 @@ mod tests {
                 i,
             )));
         }
-        for i in 0..300u16 {
+        for i in 0..(VIP_RX_QUEUE_CAP as u16 + 44) {
             inbox.push(HwEvent::VipRx(VipMessage::empty(0x0100 + (i % 16))));
         }
         // Push critical finger-lift Up event into the already-saturated Lane 2!
@@ -320,7 +344,8 @@ mod tests {
         inbox.push(HwEvent::HwFault("vip", "test fault".to_owned()));
 
         let mut drained = Vec::new();
-        inbox.drain_prioritized(&mut drained);
+        let vip_drops = inbox.drain_prioritized(&mut drained);
+        assert_eq!(vip_drops, 44);
 
         // Verify Lane 0 drained FIRST with coalesced latest state.
         assert!(matches!(drained[0], HwEvent::Gpio43Reverse(true)));

@@ -39,6 +39,15 @@ Under Two-Stage `mzd-boot`, tiny bare-metal Stage 1 (`~77 KiB`, `MZB1 v2`) lives
   - Never demand-page executables or shared libraries from USB/SD after ACC-OFF—when the rail drops, demand-paging triggers `SIGBUS`. Keep anything that must run during post-ACC power-hold staged in RAM (`tmpfs`/`initramfs`).
 - **Avoid unnecessary metadata writes:** Mount bulk removable storage with `noatime` where applicable, cap log rotation size, and avoid fsync-per-line logging.
 
+### Reading a cancelled ACC shutdown
+
+When ACC drops briefly and recovers during quiesce, diagnostic and persistence milestones are recorded independently in the flight recorder:
+
+- The daemon polls the optional USB diagnostic flush marker inside the `250 ms` guest shutdown budget without blocking ACC or Reverse handling; a slow USB stick can miss the tail of a diagnostic dump while persistent settings and the storage barrier still complete before power release. Check `powerdown_ready`, `acc_off_diag_flush done`, and `powerdown_storage_barrier_ms` separately.
+- `vip_rx_total_drops` in the flight recorder indicates a bounded VIP receive queue overflow since the last report (evicted message IDs are logged to stderr without payloads; GPIO/Reverse edges remain on an independent priority lane).
+- After ACC returns, a fresh TAU `Standby` or `Disconnected` report postpones `CMUMEDIA` routing and triggers a read-only status probe (`tau_wake waiting_for_connected status_probe=true`) before falling back on a bounded deadline; `tau_final_tx confirmed=false` describes the moment of the final retry transmission (a later reply can still confirm it).
+- Compare `prewake source=boot_acc_off`, `prewake source=vip_unlock`, and `shutdown_requested` across boots; duplicate door-unlock events within one boot cannot extend an active pre-wake hold or supersede shutdown.
+
 ---
 
 ## 2. Wall-Clock Time & TLS (`1970-01-01` Cold-Boot Trap)

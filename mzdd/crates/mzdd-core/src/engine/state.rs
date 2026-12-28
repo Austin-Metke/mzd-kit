@@ -278,11 +278,16 @@ impl MzdCoreEngine {
     /// `<= 20 ms` while a cooperative `EvtYieldDrmMaster` / post-ACC TAU wake / deadline is armed
     /// (clamped to the shorter of ramp cadence and earliest deadline), `100 ms` when idle.
     pub fn next_poll_timeout_ms(&self, now_ms: u64) -> i32 {
-        let base: i32 = if self.backlight.has_active_ramp() {
+        let mut base: i32 = if self.power.awaiting_quiesce_flush() {
+            5
+        } else if self.backlight.has_active_ramp() {
             10
         } else {
             100
         };
+        if let Some(deadline) = self.power.quiesce_deadline_ms() {
+            base = base.min(deadline.saturating_sub(now_ms).clamp(1, 100) as i32);
+        }
         let audio_allowed = self.is_tau_audio_allowed();
         let [drm_rev, drm_prompt, drm_menu] = self.drm.yield_deadlines();
         let mut earliest: Option<u64> = None;

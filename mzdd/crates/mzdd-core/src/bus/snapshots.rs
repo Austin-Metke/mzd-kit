@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Board-neutral hardware bus snapshot and partial-delta types for [`crate::bus`].
 
-/// Decoded external-amp status frame (`0x019b` `AMP_Status_2` on Mazda Gen-1 Bose).
+/// Decoded external-amp status frame (`0x019b` `AMP_Status_2` on Mazda Gen-1 TAU/Bose).
 ///
 /// Bits 5/6/7 (`bthf_vol_active`, `ringtone_vol_active`, `navi_vol_active`) are 1-byte
-/// boolean active-group flags (`0 = inactive`, `1 = active`), while bit 11 (`volume`)
-/// carries the single shared `0..=63` volume of whichever group is active
-/// (`Nav > Call > Voice > Media`).
+/// boolean active-group flags (`0 = inactive`, `1 = active`), while `volume` carries the
+/// single shared `0..=63` level of whichever group is active (`Nav > Call > Voice > Media`)
+/// — decoded from bit 11 on standard 12-PID (`FF 1F`) firmware or auto-detected from bit 10
+/// on pre-v70 11-PID (`13 B`, `FF 0F`) firmware until bit 11 is observed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AmpStatus2Snapshot {
     pub event_mute: Option<bool>,
@@ -144,12 +145,14 @@ impl TauStatusSnapshot {
     }
 }
 
-/// Decoded Mazda Gen-1 `0x019D` (`SoundSelect_Status`, CAN0 `0x419`, 4 B `[0x01, active_src, interrupt_idx, ducking_state]`).
+/// Decoded Mazda Gen-1 `0x019D` (`SoundSelect_Status`, CAN0 `0x419`, 3 B
+/// `[0x01, active_src, interrupt_idx]` on pre-v70 VIP firmware or 4 B
+/// `[0x01, active_src, interrupt_idx, ducking_state]`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SoundSelectStatusSnapshot {
     pub active_src: u8,
     pub interrupt_idx: u8,
-    pub ducking_state: u8,
+    pub ducking_state: Option<u8>,
     pub raw_len: u8,
     pub raw_payload: [u8; 4],
 }

@@ -6,7 +6,7 @@ use super::{
     DisplayPowerMode, PowerAction, PowerConfig, PowerLifecycle, PowerPhase, SafeShutdownLatch,
     CRITICAL_BATTERY_MV,
 };
-use mzd_protocol::{HalEvent, IgnitionState, ShutdownReason};
+use mzd_protocol::{HalEvent, IgnitionState, ShutdownReason, GUEST_QUIESCE_BUDGET_MS};
 
 #[derive(Debug, Clone)]
 pub struct PowerSupervisor {
@@ -150,6 +150,68 @@ impl PowerSupervisor {
     #[inline]
     pub const fn has_deferred_shutdown(&self) -> bool {
         self.deferred_shutdown_reason.is_some()
+    }
+
+    #[inline]
+    pub const fn quiesce_reason(&self) -> Option<ShutdownReason> {
+        match self.lifecycle {
+            PowerLifecycle::Quiescing { reason, .. }
+            | PowerLifecycle::PoweringDown { reason, .. } => Some(reason),
+            PowerLifecycle::PreWake { .. }
+            | PowerLifecycle::Running
+            | PowerLifecycle::AccOffDebounce { .. }
+            | PowerLifecycle::PowerHold { .. } => None,
+        }
+    }
+
+    #[inline]
+    pub const fn guest_powerdown_acked(&self) -> bool {
+        match self.lifecycle {
+            PowerLifecycle::Quiescing { guest_acked, .. }
+            | PowerLifecycle::PoweringDown { guest_acked, .. } => guest_acked,
+            PowerLifecycle::PreWake { .. }
+            | PowerLifecycle::Running
+            | PowerLifecycle::AccOffDebounce { .. }
+            | PowerLifecycle::PowerHold { .. } => false,
+        }
+    }
+
+    #[inline]
+    pub const fn awaiting_quiesce_flush(&self) -> bool {
+        matches!(
+            self.lifecycle,
+            PowerLifecycle::Quiescing {
+                guest_acked: true,
+                flush_pending: true,
+                ..
+            }
+        )
+    }
+
+    #[inline]
+    pub const fn quiesce_deadline_ms(&self) -> Option<u64> {
+        match self.lifecycle {
+            PowerLifecycle::Quiescing { started_ms, .. } => {
+                Some(started_ms.saturating_add(GUEST_QUIESCE_BUDGET_MS as u64))
+            }
+            PowerLifecycle::PreWake { .. }
+            | PowerLifecycle::Running
+            | PowerLifecycle::AccOffDebounce { .. }
+            | PowerLifecycle::PowerHold { .. }
+            | PowerLifecycle::PoweringDown { .. } => None,
+        }
+    }
+
+    #[inline]
+    pub const fn prewake_elapsed_ms(&self, now_ms: u64) -> Option<u64> {
+        match self.lifecycle {
+            PowerLifecycle::PreWake { started_ms } => Some(now_ms.saturating_sub(started_ms)),
+            PowerLifecycle::Running
+            | PowerLifecycle::AccOffDebounce { .. }
+            | PowerLifecycle::PowerHold { .. }
+            | PowerLifecycle::Quiescing { .. }
+            | PowerLifecycle::PoweringDown { .. } => None,
+        }
     }
 
     #[inline]
@@ -369,7 +431,17 @@ impl PowerSupervisor {
     }
 
     pub fn on_door_unlock(&mut self, now_ms: u64) -> Vec<PowerAction> {
-        if self.acc_on || !self.cfg.prewake_enabled || self.battery.is_below_low_cutoff() {
+        // A repeated unlock report must not extend an active PreWake hold, supersede post-drive
+        // PowerHold, restart PreWake after timeout/shutdown, or cancel a VIP/battery shutdown.
+        // Only a genuine ACC edge can resume an interrupted powerdown.
+        if self.acc_on
+            || !self.cfg.prewake_enabled
+            || self.client_hold_requested
+            || !matches!(self.lifecycle, PowerLifecycle::AccOffDebounce { .. })
+            || self.safe_shutdown.is_seen()
+            || self.has_deferred_shutdown()
+            || self.battery.is_below_low_cutoff()
+        {
             return Vec::new();
         }
         self.lifecycle = PowerLifecycle::PreWake { started_ms: now_ms };

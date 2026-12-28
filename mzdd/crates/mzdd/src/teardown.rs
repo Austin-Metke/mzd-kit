@@ -7,7 +7,7 @@ use crate::path_a::{
     read_pid_file_safe, resume_p3_persist_rw_after_cancelled_powerdown,
     signal_drive_diag_for_quiesce, spawn_wifi_ap_recovery_after_cancelled_acc_off,
     stop_hostapd_for_acc_off, wait_drive_diag_flushed, DRIVE_DIAG_FLUSHED_PATH,
-    DRIVE_DIAG_FLUSH_WAIT_MS, DRIVE_DIAG_PID_PATH, FLIGHT_RECORDER_TMP_PATH,
+    DRIVE_DIAG_PID_PATH, FLIGHT_RECORDER_TMP_PATH,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +27,7 @@ pub(crate) trait PowerTeardownOps {
     fn has_drive_diag_pid(&mut self) -> bool;
     fn dump_flight_recorder(&mut self, flight: &mzdd_core::flight::FlightRecorder) -> bool;
     fn signal_drive_diag_quiesce(&mut self) -> Option<libc::pid_t>;
-    fn wait_drive_diag_flushed(&mut self, pid: Option<libc::pid_t>) -> bool;
+    fn drive_diag_flushed(&mut self, pid: libc::pid_t) -> bool;
     fn quiesce_p3_persist_ro(&mut self) -> bool;
     fn resume_p3_persist_rw(&mut self) -> bool;
 }
@@ -67,12 +67,10 @@ impl PowerTeardownOps for RealPowerTeardownOps {
         )
     }
 
-    fn wait_drive_diag_flushed(&mut self, pid: Option<libc::pid_t>) -> bool {
-        wait_drive_diag_flushed(
-            pid,
-            Path::new(DRIVE_DIAG_FLUSHED_PATH),
-            DRIVE_DIAG_FLUSH_WAIT_MS,
-        )
+    fn drive_diag_flushed(&mut self, pid: libc::pid_t) -> bool {
+        // Strictly non-blocking check inside the reactor shutdown path; only explicit reboot
+        // handoffs (`path_a/reboot.rs`) wait synchronously up to `DRIVE_DIAG_FLUSH_WAIT_MS`.
+        wait_drive_diag_flushed(Some(pid), Path::new(DRIVE_DIAG_FLUSHED_PATH), 0)
     }
 
     fn quiesce_p3_persist_ro(&mut self) -> bool {
@@ -94,6 +92,7 @@ pub(crate) struct PowerTeardownController<O: PowerTeardownOps = RealPowerTeardow
     ap_torn_down: bool,
     stopped_hostapd_pid: Option<libc::pid_t>,
     pending_diag_pid: Option<libc::pid_t>,
+    next_diag_probe_ms: Option<u64>,
     p3_quiesced_ro: bool,
     ap_recover_gen: Arc<AtomicU64>,
 }
@@ -112,6 +111,7 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
             ap_torn_down: false,
             stopped_hostapd_pid: None,
             pending_diag_pid: None,
+            next_diag_probe_ms: None,
             p3_quiesced_ro: false,
             ap_recover_gen: Arc::new(AtomicU64::new(0)),
         }
@@ -129,6 +129,7 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
             return false;
         }
         self.quiesced = true;
+        self.next_diag_probe_ms = None;
         // Invalidate any in-flight `mzd-ap-recover` thread from a prior OFF->ON bounce!
         self.ap_recover_gen.fetch_add(1, Ordering::AcqRel);
 
@@ -179,6 +180,7 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
         if acc_active && self.quiesced {
             self.quiesced = false;
             self.pending_diag_pid = None;
+            self.next_diag_probe_ms = None;
             let prev_pid = self.stopped_hostapd_pid.take();
             let need_ap = self.ap_torn_down;
             self.ap_torn_down = false;
@@ -196,46 +198,58 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
                 );
             }
         }
-        if self.p3_quiesced_ro && should_resume_p3 && self.ops.resume_p3_persist_rw() {
+        // Unconditionally resume `p3` RW whenever ACC is active and `p3` was quiesced RO (even
+        // after a mid-barrier retraction where `power_hold_resumed` was false).
+        if self.p3_quiesced_ro
+            && (acc_active || should_resume_p3)
+            && self.ops.resume_p3_persist_rw()
+        {
             self.p3_quiesced_ro = false;
             flight.record(now_ms, "power", "acc_off_p3_rw_resumed");
         }
     }
 
-    /// Step 1 of final pre-powerdown durability barrier: ensures AP teardown ran, dumps the real
-    /// flight recorder & flushes final Guest/cprxd logs to USB (`<= 800 ms` via non-exiting
-    /// `SIGUSR1` so even late ACC-ON after `PowerHold(false)` keeps logging alive!).
+    /// Non-blocking pre-powerdown USB diagnostic flush trigger & marker probe.
+    ///
+    /// On `ShutdownReason::AccOff` (`allow_resignal == true`), re-dumps the flight recorder and
+    /// issues one fresh non-exiting `SIGUSR1` after guest ack, then probes the flushed marker
+    /// every `5 ms` without ever sleeping through ACC or Reverse edges. On `LowVoltage`
+    /// (`allow_resignal == false`), checks any in-flight flush without sending a redundant second
+    /// `SIGUSR1`.
     pub(crate) fn prepare_powerdown_diag(
         &mut self,
         quiesced_this_tick: bool,
+        allow_resignal: bool,
         flight: &mut mzdd_core::flight::FlightRecorder,
         now_ms: u64,
-    ) {
+    ) -> bool {
         let just_quiesced = self.enter_quiesce(flight, now_ms) || quiesced_this_tick;
-        let wait_pid = if just_quiesced {
-            self.pending_diag_pid.take()
-        } else if self.ops.has_drive_diag_pid() {
+        if allow_resignal
+            && self.next_diag_probe_ms.is_none()
+            && !just_quiesced
+            && self.ops.has_drive_diag_pid()
+        {
             // Re-dump flight recorder & send fresh SIGUSR1 to capture final Guest/cprxd shutdown
-            // logs emitted between `T=500 ms` quiesce and `PowerdownReady`!
+            // logs emitted between quiesce start and `PowerdownReady`.
             if !self.ops.dump_flight_recorder(flight) {
                 eprintln!(
                     "mzdd: WARNING: failed to dump flight recorder to {FLIGHT_RECORDER_TMP_PATH} before powerdown"
                 );
             }
-            self.pending_diag_pid = None;
-            self.ops.signal_drive_diag_quiesce()
-        } else {
-            self.pending_diag_pid.take()
-        };
-
-        if let Some(dpid) = wait_pid {
-            let flushed = self.ops.wait_drive_diag_flushed(Some(dpid));
-            flight.record(
-                now_ms,
-                "power",
-                &format!("acc_off_diag_flush done={flushed} pid={dpid}"),
-            );
+            self.pending_diag_pid = self.ops.signal_drive_diag_quiesce();
         }
+        let Some(pid) = self.pending_diag_pid else {
+            return true;
+        };
+        if self.next_diag_probe_ms.is_some_and(|due| now_ms < due) {
+            return false;
+        }
+        self.next_diag_probe_ms = Some(now_ms.saturating_add(5));
+        if !self.ops.drive_diag_flushed(pid) {
+            return false;
+        }
+        self.pending_diag_pid = None;
+        true
     }
 
     /// Step 2 of final pre-powerdown durability barrier (strictly after `flush_persistence()` and

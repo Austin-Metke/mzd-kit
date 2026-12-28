@@ -176,6 +176,10 @@ impl MzdCoreEngine {
 
     fn handle_bus_door_unlock_wake(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
         let acts = self.power.on_door_unlock(now_ms);
+        if !acts.is_empty() {
+            self.flight
+                .record(now_ms, "power", "prewake source=vip_unlock");
+        }
         self.apply_power_actions(acts, now_ms, out);
         out.hal_events.push(HalEvent::DoorUnlockWake);
         out.hal_events.push(self.power.to_hal_event(now_ms));

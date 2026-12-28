@@ -3,6 +3,7 @@
 
 use super::{
     TAU_POST_BOSE_WAKE_SETTLE_MS, TAU_PREWAKE_BOSE_FALLBACK_MS, TAU_PREWAKE_NONBOSE_SETTLE_MS,
+    TAU_ROUTE_RETRY_OFFSETS_MS,
 };
 use crate::bus::HwBusCommand;
 use std::collections::VecDeque;
@@ -75,6 +76,52 @@ pub(crate) struct ActiveRouteMeta {
     pub(crate) soft_unmute: bool,
 }
 
+/// Post-ACC `0x0195` (`TAU_Status`) readiness state tracked inside [`AccWakeWindow`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TauWakeReadiness {
+    /// No qualifying post-ACC `0x0195` transition observed yet.
+    #[default]
+    Unknown,
+    /// Explicit post-ACC `Standby`/`Disconnected` observed; awaiting `Connected`.
+    NotReady { status_rechecked: bool },
+    /// Qualifying post-ACC `Connected` observed at `at_ms`.
+    Ready {
+        at_ms: u64,
+        saw_not_ready: bool,
+        status_rechecked: bool,
+    },
+}
+
+impl TauWakeReadiness {
+    #[inline]
+    pub(crate) const fn saw_not_ready(self) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::NotReady { .. } => true,
+            Self::Ready { saw_not_ready, .. } => saw_not_ready,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn ready_at_ms(self) -> Option<u64> {
+        match self {
+            Self::Ready { at_ms, .. } => Some(at_ms),
+            Self::Unknown | Self::NotReady { .. } => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn status_rechecked(self) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::NotReady { status_rechecked }
+            | Self::Ready {
+                status_rechecked, ..
+            } => status_rechecked,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AccWakeWindow {
     pub(crate) started_ms: u64,
@@ -82,42 +129,54 @@ pub(crate) struct AccWakeWindow {
     pub(crate) saw_bose_boot_transient: bool,
     pub(crate) pending_bose_false_drop: bool,
     pub(crate) bose_ready_at_ms: Option<u64>,
-    pub(crate) saw_tau_not_ready: bool,
-    pub(crate) tau_ready_at_ms: Option<u64>,
+    pub(crate) tau: TauWakeReadiness,
 }
 
 impl AccWakeWindow {
-    pub(crate) const fn route_ready_at_ms(self) -> u64 {
-        if self.bose_expected {
-            let fallback = self.started_ms.saturating_add(TAU_PREWAKE_BOSE_FALLBACK_MS);
-            if let Some(bose_ms) = self.bose_ready_at_ms {
-                if self.saw_tau_not_ready && self.tau_ready_at_ms.is_none() {
-                    fallback
-                } else {
-                    let ready_ms = match self.tau_ready_at_ms {
-                        Some(t) if t > bose_ms => t,
-                        _ => bose_ms,
-                    };
-                    ready_ms.saturating_add(TAU_POST_BOSE_WAKE_SETTLE_MS)
-                }
-            } else {
-                fallback
-            }
+    pub(crate) const fn fallback_ms(self) -> u64 {
+        self.started_ms.saturating_add(if self.bose_expected {
+            TAU_PREWAKE_BOSE_FALLBACK_MS
         } else {
-            let fallback = self
-                .started_ms
-                .saturating_add(TAU_PREWAKE_NONBOSE_SETTLE_MS);
-            if let Some(tau_ms) = self.tau_ready_at_ms {
-                let candidate = tau_ms.saturating_add(TAU_POST_BOSE_WAKE_SETTLE_MS);
-                if candidate < fallback {
-                    candidate
-                } else {
-                    fallback
-                }
-            } else {
-                fallback
-            }
+            TAU_PREWAKE_NONBOSE_SETTLE_MS
+        })
+    }
+
+    pub(crate) fn route_ready_at_ms(self) -> u64 {
+        let fallback = self.fallback_ms();
+        let settle = |t: u64| t.saturating_add(TAU_POST_BOSE_WAKE_SETTLE_MS);
+        let tau_ready_at = self.tau.ready_at_ms();
+        let ready = if self.bose_expected {
+            self.bose_ready_at_ms
+                .map(|bose| settle(bose.max(tau_ready_at.unwrap_or(0))))
+                .unwrap_or(fallback)
+        } else {
+            tau_ready_at.map(settle).unwrap_or(fallback).min(fallback)
+        };
+        if self.tau.saw_not_ready() {
+            // Explicit Standby / Disconnected is stronger evidence than a missing report.
+            // Reserve the first retry slot (+600 ms) for a read-only status probe, with a hard
+            // fallback cap at the second retry slot (+1,400 ms) even if no reply arrives.
+            let deadline = fallback.saturating_add(TAU_ROUTE_RETRY_OFFSETS_MS[1]);
+            return tau_ready_at
+                .map(settle)
+                .unwrap_or(deadline)
+                .max(ready)
+                .min(deadline);
         }
+        ready
+    }
+
+    pub(crate) fn probe_at_ms(self) -> Option<u64> {
+        matches!(
+            self.tau,
+            TauWakeReadiness::NotReady {
+                status_rechecked: false
+            }
+        )
+        .then(|| {
+            self.fallback_ms()
+                .saturating_add(TAU_ROUTE_RETRY_OFFSETS_MS[0])
+        })
     }
 }
 

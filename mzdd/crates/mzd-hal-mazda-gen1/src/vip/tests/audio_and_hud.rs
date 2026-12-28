@@ -1366,7 +1366,7 @@ fn wave25b_tau_status_0195_sound_select_019d_and_query_01d5_wire_codec() {
         SoundSelectStatusSnapshot {
             active_src: 0x10,
             interrupt_idx: 0x00,
-            ducking_state: 0x00,
+            ducking_state: Some(0x00),
             raw_len: 4,
             raw_payload: [0x01, 0x10, 0x00, 0x00],
         }
@@ -1378,9 +1378,31 @@ fn wave25b_tau_status_0195_sound_select_019d_and_query_01d5_wire_codec() {
             navi_duck.interrupt_idx,
             navi_duck.ducking_state
         ),
-        (0x10, 0x01, 0x03)
+        (0x10, 0x01, Some(0x03))
     );
-    assert_eq!(decode_sound_select_status(&[0x01, 0x10, 0x00]), None);
+    // Pre-v70 3-byte 0x019D omits `ducking_state` while preserving `interrupt_idx` (incl. NAVI 0x01).
+    let pre_v70_cmu = decode_sound_select_status(&[0x01, 0x10, 0x00]).unwrap();
+    assert_eq!(
+        pre_v70_cmu,
+        SoundSelectStatusSnapshot {
+            active_src: 0x10,
+            interrupt_idx: 0x00,
+            ducking_state: None,
+            raw_len: 3,
+            raw_payload: [0x01, 0x10, 0x00, 0x00],
+        }
+    );
+    let pre_v70_navi = decode_sound_select_status(&[0x01, 0x10, 0x01]).unwrap();
+    assert_eq!(
+        (
+            pre_v70_navi.active_src,
+            pre_v70_navi.interrupt_idx,
+            pre_v70_navi.ducking_state,
+            pre_v70_navi.raw_len
+        ),
+        (0x10, 0x01, None, 3)
+    );
+    assert_eq!(decode_sound_select_status(&[0x01, 0x10]), None);
     assert_eq!(decode_sound_select_status(&[0x00, 0x10, 0x00, 0x00]), None);
     assert_eq!(decode_sound_select_status(&[0x81, 0x10, 0x00, 0x00]), None);
 
@@ -1523,4 +1545,73 @@ fn wave27_hud_0124_0134_rx_and_0132_0145_0156_tx_wire_codecs() {
         format_hw_command_wire_hex(HwBusCommand::HudClearLanes),
         "0156:fe620000000000000000"
     );
+}
+
+#[test]
+fn pre_v70_short_019b_auto_detect_and_slot11_permanent_lockout() {
+    let mut link = VipLinkState::new();
+
+    // 1. Pre-v70 13-byte `FF 0F` (`mask=0x07FF`): 10 valid `0/1` flags + slot 10 active volume.
+    let short_media = [0xff, 0x0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5];
+    let evs = link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &short_media), 100);
+    assert_eq!(evs.len(), 1);
+    let HwBusEvent::AmpStatus2(snap) = evs[0] else {
+        panic!("expected AmpStatus2, got {evs:?}");
+    };
+    assert_eq!(snap.volume, Some(5));
+    assert_eq!(snap.bthf_vol_active, Some(false));
+    assert_eq!(snap.raw_slice(), &short_media);
+
+    // 2. Active-group switch (`Media 2 -> BTHF 30 -> Media 2`) tracks slot 10 cleanly.
+    let short_call = [0xff, 0x0f, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 30];
+    let call_evs = link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &short_call), 200);
+    let HwBusEvent::AmpStatus2(call_snap) = call_evs[0] else {
+        panic!("expected AmpStatus2");
+    };
+    assert_eq!(call_snap.bthf_vol_active, Some(true));
+    assert_eq!(call_snap.volume, Some(30));
+
+    // 3. Fail closed when any of the 10 flag slots is SNA (`> 1`), volume > 63, or len != 13.
+    let bad_flag = [0xff, 0x0f, 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 12];
+    let HwBusEvent::AmpStatus2(bad_flag_snap) =
+        link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &bad_flag), 250)[0]
+    else {
+        panic!("expected AmpStatus2");
+    };
+    assert_eq!(bad_flag_snap.volume, None);
+
+    let bad_vol = [0xff, 0x0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64];
+    let HwBusEvent::AmpStatus2(bad_vol_snap) =
+        link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &bad_vol), 260)[0]
+    else {
+        panic!("expected AmpStatus2");
+    };
+    assert_eq!(bad_vol_snap.volume, None);
+
+    let wrong_len = [0xff, 0x0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0];
+    let HwBusEvent::AmpStatus2(wrong_len_snap) =
+        link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &wrong_len), 270)[0]
+    else {
+        panic!("expected AmpStatus2");
+    };
+    assert_eq!(wrong_len_snap.volume, None);
+
+    // 4. Observing ANY frame with bit 11 set (even sparse `[0x80, 0x10, 0xff]` SNA) permanently
+    //    locks out slot-10 volume decode for the rest of the session!
+    let _ = link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &[0x80, 0x10, 0xff]), 300);
+    let after_lockout = link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &short_media), 400);
+    let HwBusEvent::AmpStatus2(locked_snap) = after_lockout[0] else {
+        panic!("expected AmpStatus2");
+    };
+    assert_eq!(locked_snap.volume, None);
+    assert_eq!(locked_snap.sw_mute, Some(false));
+
+    // Standard 14-byte `FF 1F` continues decoding slot 11 volume normally after lockout.
+    let full_v74 = [0xff, 0x1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21];
+    let HwBusEvent::AmpStatus2(v74_snap) =
+        link.handle_rx(roundtrip_wire(MSG_AMP_STATUS_2, &full_v74), 500)[0]
+    else {
+        panic!("expected AmpStatus2");
+    };
+    assert_eq!(v74_snap.volume, Some(21));
 }

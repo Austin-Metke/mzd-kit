@@ -9,10 +9,39 @@ use crate::path_a::{
 };
 use crate::reactor::ReactorCtx;
 use crate::runtime_workers::WorkerSpawnContext;
+use mzd_protocol::ShutdownReason;
+use mzdd_core::bus::HwBusCommand;
 use mzdd_core::engine::{BootPromptOutcome, DrmFailoverMode, EngineStepOutput, LifecycleRequest};
+use mzdd_core::power::PowerAction;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const P3_DEFERRED_HW_PREFS_TIMEOUT_MS: u64 = 10_000;
+
+pub(crate) fn is_power_release(cmd: &HwBusCommand) -> bool {
+    matches!(
+        cmd,
+        HwBusCommand::PowerdownReady | HwBusCommand::PowerHold(false)
+    )
+}
+
+/// Discard stale shutdown/release outputs produced earlier in the same reactor tick once a
+/// subsequent Lane-0 ACC-ON or Reverse edge in the same batch has already exited `Quiescing`.
+pub(crate) fn sanitize_cancelled_quiesce_outputs(is_quiescing: bool, agg: &mut EngineStepOutput) {
+    if is_quiescing {
+        return;
+    }
+    agg.hal_events.retain(|e| {
+        !matches!(
+            e,
+            mzd_protocol::HalEvent::ShutdownRequested { .. }
+                | mzd_protocol::HalEvent::Power {
+                    quiescing: true,
+                    ..
+                }
+        )
+    });
+    agg.bus_tx.retain(|c| !is_power_release(c));
+}
 
 impl ReactorCtx {
     pub(crate) fn handle_power_and_persistence(&mut self, agg: &mut EngineStepOutput, now_ms: u64) {
@@ -33,21 +62,17 @@ impl ReactorCtx {
             self.server.engine.effective_lvds_pwm(),
         );
 
+        sanitize_cancelled_quiesce_outputs(self.server.engine.power.is_quiescing(), agg);
+
         let shutdown_requested = agg
             .hal_events
             .iter()
             .any(|e| matches!(e, mzd_protocol::HalEvent::ShutdownRequested { .. }));
-        let powerdown_pending = agg.bus_tx.iter().any(|c| {
-            matches!(
-                c,
-                mzdd_core::bus::HwBusCommand::PowerdownReady
-                    | mzdd_core::bus::HwBusCommand::PowerHold(false)
-            )
-        });
+        let mut powerdown_pending = agg.bus_tx.iter().any(is_power_release);
         let power_hold_resumed = agg
             .bus_tx
             .iter()
-            .any(|c| matches!(c, mzdd_core::bus::HwBusCommand::PowerHold(true)));
+            .any(|c| matches!(c, HwBusCommand::PowerHold(true)));
         let acc_active =
             !self.server.engine.power.is_quiescing() && self.server.engine.power.acc_on();
         if !powerdown_pending {
@@ -59,6 +84,7 @@ impl ReactorCtx {
             );
         }
         let quiesced_this_tick = if shutdown_requested {
+            self.server.engine.power.begin_quiesce_flush();
             self.power_teardown
                 .enter_quiesce(&mut self.server.engine.flight, now_ms)
         } else {
@@ -66,20 +92,91 @@ impl ReactorCtx {
         };
         self.poll_p3_rw_ready(agg, powerdown_pending, now_ms);
 
+        if powerdown_pending
+            && (self.server.engine.dual_rev.is_effective_reverse()
+                || self.hw_inbox.acc_on_pending())
+        {
+            self.retract_pending_powerdown(agg, "release_deferred gpio_edge_before_storage=true");
+            powerdown_pending = false;
+        }
+
         if powerdown_pending {
-            self.power_teardown.prepare_powerdown_diag(
-                quiesced_this_tick,
-                &mut self.server.engine.flight,
-                now_ms,
-            );
-            self.server.flush_persistence(agg);
-            self.power_teardown
-                .quiesce_p3_for_powerdown(self.mode.live_usb);
+            self.run_powerdown_storage_barrier(quiesced_this_tick, agg, now_ms);
         } else if agg.persistence.guest_storage_sync {
             self.server.flush_persistence(agg);
         } else if agg.persistence.hw_prefs {
             self.server.submit_hw_prefs_async(agg);
         }
+    }
+
+    fn run_powerdown_storage_barrier(
+        &mut self,
+        quiesced_this_tick: bool,
+        agg: &mut EngineStepOutput,
+        now_ms: u64,
+    ) {
+        let allow_resignal =
+            self.server.engine.power.quiesce_reason() == Some(ShutdownReason::AccOff);
+        let flushed = self.power_teardown.prepare_powerdown_diag(
+            quiesced_this_tick,
+            allow_resignal,
+            &mut self.server.engine.flight,
+            now_ms,
+        );
+        self.server.engine.flight.record(
+            now_ms,
+            "power",
+            &format!("acc_off_diag_flush done={flushed}"),
+        );
+        if !flushed {
+            eprintln!(
+                "mzdd: USB diagnostic flush still pending at powerdown, continuing storage barrier"
+            );
+        }
+        let started = self.server.monotonic_ms();
+        self.server.flush_persistence(agg);
+        // Check BEFORE `quiesce_p3_for_powerdown()` so an ACC-ON or Reverse edge arriving
+        // during `flush_persistence()` skips remounting `p3` RO altogether.
+        if self.server.engine.dual_rev.is_effective_reverse() || self.hw_inbox.acc_on_pending() {
+            self.retract_pending_powerdown(agg, "release_deferred gpio_edge_before_p3_ro=true");
+            return;
+        }
+        self.power_teardown
+            .quiesce_p3_for_powerdown(self.mode.live_usb);
+        let finished = self.server.monotonic_ms();
+        self.server.engine.flight.record(
+            finished,
+            "power",
+            &format!(
+                "powerdown_storage_barrier_ms={}",
+                finished.saturating_sub(started)
+            ),
+        );
+        // Re-check AFTER `quiesce_p3_for_powerdown()` before release frames enter `vip_tx_queue`
+        // so a mid-remount GPIO wake or Reverse edge never races behind `PowerdownReady` / `PowerHold(0)`.
+        if self.server.engine.dual_rev.is_effective_reverse() || self.hw_inbox.acc_on_pending() {
+            self.retract_pending_powerdown(agg, "release_deferred gpio_edge_during_storage=true");
+        }
+    }
+
+    fn retract_pending_powerdown(&mut self, agg: &mut EngineStepOutput, log_msg: &str) {
+        let held = self.server.engine.power.is_power_hold_active()
+            || agg.bus_tx.contains(&HwBusCommand::PowerHold(false));
+        self.server.engine.power.retract_unqueued_powerdown(held);
+        agg.bus_tx.retain(|c| !is_power_release(c));
+        let now = self.server.monotonic_ms();
+        if self.server.engine.dual_rev.is_effective_reverse() && !self.hw_inbox.reverse_pending() {
+            for act in self.server.engine.power.on_reverse_changed(true, now) {
+                if let PowerAction::SetPowerHold(h) = act {
+                    agg.bus_tx.push(HwBusCommand::PowerHold(h));
+                }
+            }
+        }
+        agg.hal_events
+            .retain(|e| !matches!(e, mzd_protocol::HalEvent::Power { .. }));
+        agg.hal_events
+            .push(self.server.engine.power.to_hal_event(now));
+        self.server.engine.flight.record(now, "power", log_msg);
     }
 
     fn poll_p3_rw_ready(&mut self, agg: &EngineStepOutput, powerdown_pending: bool, now_ms: u64) {

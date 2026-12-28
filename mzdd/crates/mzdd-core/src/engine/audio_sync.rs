@@ -326,12 +326,16 @@ impl MzdCoreEngine {
             } else {
                 String::new()
             };
+            let duck_str = match snap.ducking_state {
+                Some(d) => d.to_string(),
+                None => "none".to_owned(),
+            };
             self.flight.record(
                 now_ms,
                 "audio",
                 &format!(
-                    "sound_select active_src=0x{:02x} int={} duck={} confirmed={confirmed}{raw_suffix}",
-                    snap.active_src, snap.interrupt_idx, snap.ducking_state,
+                    "sound_select active_src=0x{:02x} int={} duck={duck_str} confirmed={confirmed}{raw_suffix}",
+                    snap.active_src, snap.interrupt_idx,
                 ),
             );
         }
@@ -417,6 +421,16 @@ impl MzdCoreEngine {
 
     pub(super) fn tick_tau_audio(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
         let audio_allowed = self.is_tau_audio_allowed();
+        if audio_allowed {
+            if let Some(probe) = self.audio.tau_gate.wake_status_probe(now_ms) {
+                out.bus_tx.push(probe);
+                self.flight.record(
+                    now_ms,
+                    "audio",
+                    "tau_wake waiting_for_connected status_probe=true",
+                );
+            }
+        }
         if self
             .audio
             .tau_gate
@@ -497,6 +511,23 @@ impl MzdCoreEngine {
             }
             out.bus_tx.extend(em.cmds);
             if em.seq_completed {
+                if matches!(em.reason, TauRouteReason::ClosedLoopRetry { .. })
+                    && usize::from(em.attempt) == 1 + crate::audio::TAU_ROUTE_RETRY_OFFSETS_MS.len()
+                    && !self.audio.tau_gate.is_route_confirmed()
+                {
+                    self.flight.record(
+                        now_ms,
+                        "audio",
+                        &format!(
+                            "tau_final_tx confirmed=false connected={} last_source={:?}",
+                            self.audio.tau_gate.is_tau_connected(),
+                            self.audio
+                                .tau_gate
+                                .last_sound_select()
+                                .map(|s| s.active_src),
+                        ),
+                    );
+                }
                 let force_resync = matches!(
                     em.reason,
                     TauRouteReason::LateBoseReroute | TauRouteReason::ClosedLoopRetry { .. }

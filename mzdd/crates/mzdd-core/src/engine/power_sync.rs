@@ -80,9 +80,11 @@ impl MzdCoreEngine {
                     self.record_power_diag(
                         now_ms,
                         format!(
-                            "shutdown_requested reason={reason:?} deadline_ms={deadline_ms} acc={} batt_mv={:?}",
+                            "shutdown_requested reason={reason:?} deadline_ms={deadline_ms} acc={} safe_shutdown={} batt_mv={:?} batt_fresh={}",
                             self.power.acc_on(),
-                            self.power.battery_mv()
+                            self.power.is_safe_shutdown_seen(),
+                            self.power.battery_mv(),
+                            self.power.is_battery_fresh(now_ms),
                         ),
                         out,
                     );
@@ -95,8 +97,9 @@ impl MzdCoreEngine {
                     self.record_power_diag(
                         now_ms,
                         format!(
-                            "powerdown_ready vip_tx=0x0051:1,0x0043:{} batt_mv={:?}",
+                            "powerdown_ready vip_tx=0x0051:1,0x0043:{} guest_ack={} batt_mv={:?}",
                             u8::from(self.power.is_power_hold_active()),
+                            self.power.guest_powerdown_acked(),
                             self.power.battery_mv()
                         ),
                         out,
@@ -204,10 +207,18 @@ impl MzdCoreEngine {
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) {
-        if self.power.acc_on() && (!was_acc || was_stealth_dark || was_quiescing) {
-            if was_quiescing {
-                self.audio.set_stealth_muted(false);
+        if self.is_tau_audio_allowed() && (!was_acc || was_stealth_dark || was_quiescing) {
+            // Reverse can pause Quiescing back to AccOffDebounce before the rising ACC edge.
+            // Clear shutdown stealth-mute on a genuine wake even when `was_quiescing` is
+            // already false; the driver's own entertainment mute remains independent.
+            let prev_hw = self.audio.hw_target();
+            self.audio.set_stealth_muted(false);
+            if was_quiescing || self.audio.hw_target() != prev_hw {
                 out.audio_hw = Some(self.audio.hw_target());
+            }
+            if was_quiescing {
+                self.flight
+                    .record(now_ms, "power", "acc_on cancelled_shutdown rearm_tau=true");
                 out.desired_pwm = Some(self.effective_lvds_pwm());
                 if self.is_display_modeset_ready() {
                     out.lvds_wake_requested = true;
@@ -220,15 +231,8 @@ impl MzdCoreEngine {
             self.hud_tx.on_power_sleep();
             self.oem.settings.clear_pending_tx();
             self.audio_sync.reset_on_acc_wake();
-            if self.is_tau_audio_allowed() {
-                out.bus_tx.push(HwBusCommand::TauQueryStatus);
-                out.bus_tx.push(HwBusCommand::TauGetPromptVolumes);
-            }
-            if !was_acc && self.backlight.on_acc_on(now_ms) {
-                out.desired_pwm = Some(self.effective_lvds_pwm());
-                out.hal_events
-                    .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
-            }
+            out.bus_tx.push(HwBusCommand::TauQueryStatus);
+            out.bus_tx.push(HwBusCommand::TauGetPromptVolumes);
         } else if was_acc && !self.power.acc_on() {
             self.audio.tau_gate.on_acc_off();
             self.audio_sync.clear_deferred();
@@ -242,6 +246,13 @@ impl MzdCoreEngine {
                 out,
             );
             self.hud_tx.on_power_sleep();
+        }
+        // Keep backlight wake tied strictly to physical ACC-ON (`self.power.acc_on()`), not
+        // `is_tau_audio_allowed()`.
+        if !was_acc && self.power.acc_on() && self.backlight.on_acc_on(now_ms) {
+            out.desired_pwm = Some(self.effective_lvds_pwm());
+            out.hal_events
+                .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
         }
     }
 

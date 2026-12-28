@@ -107,6 +107,57 @@ impl PowerSupervisor {
         Ok(actions)
     }
 
+    /// Arm non-blocking board-side diagnostic flush polling inside the existing
+    /// `GUEST_QUIESCE_BUDGET_MS` window. Strictly armed for `ShutdownReason::AccOff` so
+    /// `LowVoltage` shutdowns proceed immediately on `CmdPowerdownReady` without firing a
+    /// redundant second diagnostic flush.
+    pub fn begin_quiesce_flush(&mut self) {
+        if let PowerLifecycle::Quiescing {
+            reason: ShutdownReason::AccOff,
+            ref mut flush_pending,
+            ..
+        } = self.lifecycle
+        {
+            *flush_pending = true;
+        }
+    }
+
+    /// Update board-side diagnostic flush completion inside the existing guest quiesce budget.
+    pub fn poll_quiesce_flush(&mut self, done: bool) {
+        if let PowerLifecycle::Quiescing {
+            reason,
+            ref mut flush_pending,
+            ..
+        } = self.lifecycle
+        {
+            if done || reason != ShutdownReason::AccOff {
+                *flush_pending = false;
+            }
+        }
+    }
+
+    /// Retract a `PowerdownReady` / `PowerHold(false)` transition that never entered the VIP TX
+    /// FIFO because a GPIO ACC-ON or Reverse edge intervened during the synchronous storage
+    /// barrier, preserving the original quiesce reason and deadline for the next hardware drain.
+    pub fn retract_unqueued_powerdown(&mut self, held: bool) {
+        if let PowerLifecycle::PoweringDown {
+            reason,
+            started_ms,
+            guest_acked,
+            stealth_dark,
+        } = self.lifecycle
+        {
+            self.lifecycle = PowerLifecycle::Quiescing {
+                reason,
+                started_ms,
+                guest_acked,
+                flush_pending: false,
+                stealth_dark,
+            };
+            self.hw_power_hold = held;
+        }
+    }
+
     pub fn on_guest_powerdown_ready(&mut self) -> Vec<PowerAction> {
         self.on_guest_powerdown_ready_checked(false)
             .unwrap_or_default()
@@ -122,14 +173,16 @@ impl PowerSupervisor {
         }
         if let PowerLifecycle::Quiescing {
             ref mut guest_acked,
+            flush_pending,
             ..
         } = self.lifecycle
         {
             *guest_acked = true;
-            Ok(self.finish_powerdown())
-        } else {
-            Ok(Vec::new())
+            if !flush_pending {
+                return Ok(self.finish_powerdown());
+            }
         }
+        Ok(Vec::new())
     }
 
     /// Synchronize power safety state on hardware Reverse engage / release transitions.
@@ -193,11 +246,12 @@ impl PowerSupervisor {
         if let PowerLifecycle::Quiescing {
             started_ms,
             guest_acked,
+            flush_pending,
             ..
         } = self.lifecycle
         {
             let timed_out = now_ms.saturating_sub(started_ms) >= u64::from(GUEST_QUIESCE_BUDGET_MS);
-            if guest_acked || timed_out {
+            if (guest_acked && !flush_pending) || timed_out {
                 actions.extend(self.finish_powerdown());
             }
         }
@@ -364,6 +418,7 @@ impl PowerSupervisor {
             reason,
             started_ms: now_ms,
             guest_acked: false,
+            flush_pending: false,
             stealth_dark,
         };
         vec![PowerAction::EmitShutdown {
@@ -373,8 +428,28 @@ impl PowerSupervisor {
     }
 
     pub(super) fn finish_powerdown(&mut self) -> Vec<PowerAction> {
-        let stealth_dark = self.lifecycle.is_stealth_dark();
-        self.lifecycle = PowerLifecycle::PoweringDown { stealth_dark };
+        let (reason, started_ms, guest_acked, stealth_dark) = match self.lifecycle {
+            PowerLifecycle::Quiescing {
+                reason,
+                started_ms,
+                guest_acked,
+                stealth_dark,
+                ..
+            } => (reason, started_ms, guest_acked, stealth_dark),
+            PowerLifecycle::PoweringDown {
+                reason,
+                started_ms,
+                guest_acked,
+                stealth_dark,
+            } => (reason, started_ms, guest_acked, stealth_dark),
+            other => (ShutdownReason::AccOff, 0, false, other.is_stealth_dark()),
+        };
+        self.lifecycle = PowerLifecycle::PoweringDown {
+            reason,
+            started_ms,
+            guest_acked,
+            stealth_dark,
+        };
         self.release_client_hold_state();
         let mut actions = vec![PowerAction::SignalPowerdownReady];
         if self.hw_power_hold {

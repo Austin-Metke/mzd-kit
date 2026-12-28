@@ -913,3 +913,73 @@ fn eq_pending_tx_settle_guard_ignores_stale_echo_and_accepts_confirm_or_expiry()
     assert!(audio.apply_amp_status1_eq(&authoritative, 2_500));
     assert_eq!(audio.eq_values().get(&AudioEqParam::Bass), Some(&1));
 }
+
+#[test]
+fn tau_wake_clears_stale_status_probes_sleeping_tau_and_extends_post_acc_settle() {
+    let mut gate = TauRouteGate::default();
+    gate.on_vbs_ready(500);
+    gate.on_last_mode(default_last_mode(false));
+
+    // Pre-shutdown Connected + 0x019D CMUMEDIA must be wiped cleanly by on_acc_wake().
+    let _ = gate.on_tau_status(
+        TauStatusSnapshot {
+            connect_standby: Some(TAU_CONNECT_CONNECTED),
+            ..TauStatusSnapshot::default()
+        },
+        1_000,
+    );
+    let _ = gate.on_sound_select_status(SoundSelectStatusSnapshot {
+        active_src: AUDIO_SRC_CMUMEDIA,
+        ..SoundSelectStatusSnapshot::default()
+    });
+    assert!(gate.last_tau_status().is_some());
+    assert!(gate.last_sound_select().is_some());
+
+    gate.on_acc_wake(10_000, true);
+    assert!(gate.last_tau_status().is_none());
+    assert!(gate.last_sound_select().is_none());
+
+    // Early Connected followed by explicit Standby clears tau_ready_at_ms and postpones routing
+    // up to fallback (11_200) + 1_400 = 12_600, with read-only probe at 11_200 + 600 = 11_800.
+    let _ = gate.on_tau_status(
+        TauStatusSnapshot {
+            connect_standby: Some(TAU_CONNECT_CONNECTED),
+            ..TauStatusSnapshot::default()
+        },
+        10_250,
+    );
+    let _ = gate.on_tau_status(
+        TauStatusSnapshot {
+            connect_standby: Some(TAU_CONNECT_STANDBY),
+            ..TauStatusSnapshot::default()
+        },
+        10_300,
+    );
+    assert_eq!(gate.next_deadline_ms(true), Some(11_800));
+    assert_eq!(gate.wake_status_probe(11_799), None);
+    assert_eq!(
+        gate.wake_status_probe(11_800),
+        Some(HwBusCommand::TauQueryStatus)
+    );
+    assert_eq!(gate.wake_status_probe(11_850), None);
+    assert_eq!(gate.next_deadline_ms(true), Some(12_600));
+
+    // Post-ACC settle MUST stay true across the 12_000..12_599 gap so no unsolicited Volume HUD
+    // pops up while waiting for the sleeping TAU!
+    assert!(gate.in_post_acc_settle(12_000));
+    assert!(gate.in_post_acc_settle(12_599));
+    assert!(gate.poll_route_detailed(12_599, true).is_none());
+
+    // At 12_600 fallback cap Attempt #1 starts; Attempt #2 skips duplicating TauQueryStatus since
+    // wake_status_probe already queried while waking.
+    let _ = drain_spaced_route(&mut gate, 12_600);
+    let retry2 = gate.poll_route_detailed(12_600 + 600, true).unwrap();
+    assert_eq!(
+        retry2.cmds,
+        vec![HwBusCommand::TauMute {
+            muted: true,
+            mute_type: MUTE_TYPE_EVENT,
+        }],
+        "attempt 2 must not duplicate TauQueryStatus after wake status probe"
+    );
+}

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Observe-only boot & post-ACC closed-loop wake gate state & observation intake.
 
-use super::tau_types::{AccWakeWindow, AmpTrimDecision, CachedLastMode, TauRoutePhase};
+use super::tau_types::{
+    AccWakeWindow, AmpTrimDecision, CachedLastMode, TauRoutePhase, TauWakeReadiness,
+};
 use super::{
     AUDIO_SRC_CMUMEDIA, TAU_BOSE_TRANSIENT_SUPPRESS_MS, TAU_POST_BOSE_WAKE_SETTLE_MS,
     TAU_PREWAKE_BOSE_MIN_ELAPSED_MS, TAU_PREWAKE_MIN_CONNECT_ELAPSED_MS,
 };
 use crate::bus::{
-    AmpStatus2Snapshot, SoundSelectStatusSnapshot, TauStatusSnapshot, TAU_CONNECT_CONNECTED,
-    TAU_CONNECT_DISCONNECTED, TAU_CONNECT_STANDBY,
+    AmpStatus2Snapshot, HwBusCommand, SoundSelectStatusSnapshot, TauStatusSnapshot,
+    TAU_CONNECT_CONNECTED, TAU_CONNECT_DISCONNECTED, TAU_CONNECT_STANDBY,
 };
 
 /// Observe-only boot & post-ACC closed-loop wake gate for external amp `CMUMEDIA` routing.
@@ -107,22 +109,48 @@ impl TauRouteGate {
         if let Some(w) = self.acc_wake.as_mut() {
             match snap.connect_standby {
                 Some(TAU_CONNECT_STANDBY | TAU_CONNECT_DISCONNECTED) => {
-                    w.saw_tau_not_ready = true;
+                    w.tau = TauWakeReadiness::NotReady {
+                        status_rechecked: w.tau.status_rechecked(),
+                    };
                 }
                 Some(TAU_CONNECT_CONNECTED) => {
-                    let qualifies = w.saw_tau_not_ready
+                    let qualifies = w.tau.saw_not_ready()
                         || w.saw_bose_boot_transient
                         || now_ms
                             >= w.started_ms
                                 .saturating_add(TAU_PREWAKE_MIN_CONNECT_ELAPSED_MS);
-                    if qualifies {
-                        w.tau_ready_at_ms.get_or_insert(now_ms);
+                    if qualifies && !matches!(w.tau, TauWakeReadiness::Ready { .. }) {
+                        w.tau = TauWakeReadiness::Ready {
+                            at_ms: now_ms,
+                            saw_not_ready: w.tau.saw_not_ready(),
+                            status_rechecked: w.tau.status_rechecked(),
+                        };
                     }
                 }
                 _ => {}
             }
         }
         changed
+    }
+
+    /// Emit a one-shot read-only TAU status query (`0x01D5 [0x95, 0x01]`) while an explicitly
+    /// sleeping (`Standby`/`Disconnected`) TAU is waking post-ACC. Never opens a mute bracket.
+    pub fn wake_status_probe(&mut self, now_ms: u64) -> Option<HwBusCommand> {
+        if !matches!(self.phase, TauRoutePhase::AwaitingReady) || self.wait_started_ms.is_none() {
+            return None;
+        }
+        let wake = self.acc_wake.as_mut()?;
+        if now_ms < wake.probe_at_ms()? || now_ms >= wake.route_ready_at_ms() {
+            return None;
+        }
+        if let TauWakeReadiness::NotReady {
+            ref mut status_rechecked,
+        } = wake.tau
+        {
+            *status_rechecked = true;
+            return Some(HwBusCommand::TauQueryStatus);
+        }
+        None
     }
 
     /// Ingest a decoded `0x019D` (`SoundSelect_Status`, CAN0 `0x419`) frame.
@@ -156,6 +184,10 @@ impl TauRouteGate {
     /// may have been powered off and are now cold-booting on MS-CAN.
     pub fn on_acc_wake(&mut self, now_ms: u64, bose_expected: bool) {
         self.phase = TauRoutePhase::AwaitingReady;
+        // A pre-shutdown source or connection snapshot does not describe the newly powered
+        // radio. Keep `cached_last_mode` and `wait_started_ms` (VBS readiness) across ACC.
+        self.last_tau_status = None;
+        self.last_sound_select = None;
         self.late_bose_reroute_used = false;
         self.last_route_tx_ms = None;
         self.acc_wake = Some(AccWakeWindow {
@@ -164,8 +196,7 @@ impl TauRouteGate {
             saw_bose_boot_transient: false,
             pending_bose_false_drop: false,
             bose_ready_at_ms: None,
-            saw_tau_not_ready: false,
-            tau_ready_at_ms: None,
+            tau: TauWakeReadiness::Unknown,
         });
     }
 

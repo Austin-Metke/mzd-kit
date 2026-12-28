@@ -4,8 +4,8 @@
 //! ([`VipSwitchTracker`], [`Hud0134CapsTracker`]).
 
 use super::audio_tau::{
-    rx_amp_status_1, rx_amp_status_2, rx_entertainment_mute, rx_last_mode, rx_sound_select_status,
-    rx_tau_status, rx_vol_mgr_status,
+    rx_amp_status_1, rx_entertainment_mute, rx_last_mode, rx_sound_select_status, rx_tau_status,
+    rx_vol_mgr_status, AmpStatus2LayoutTracker,
 };
 use super::body_safety::{
     rx_bsm_blind_spot_status, rx_ccm_information, rx_dsc_control_status, rx_fbcm_info_group,
@@ -286,10 +286,6 @@ const STATELESS_RX_HANDLERS: &[RxHandler] = &[
         decode: rx_tau_status,
     },
     RxHandler {
-        msg_id: MSG_AMP_STATUS_2,
-        decode: rx_amp_status_2,
-    },
-    RxHandler {
         msg_id: MSG_AMP_STATUS_1,
         decode: rx_amp_status_1,
     },
@@ -329,6 +325,7 @@ const _: () = {
                     | MSG_HEC_ILLUMINATION_STATUS
                     | MSG_GCC_TELEMETRY
                     | MSG_HEC_DISP_STATUS
+                    | MSG_AMP_STATUS_2
                     | MSG_VOLUME_ROTARY_CW
                     | MSG_VOLUME_ROTARY_CCW
                     | MSG_COMMANDER_ROTARY_CW
@@ -350,6 +347,7 @@ pub struct VipLinkState {
     atod_cal: AtodCalibration,
     last_dimmer_level: u8,
     hud_0134: Hud0134CapsTracker,
+    amp_status2: AmpStatus2LayoutTracker,
 }
 
 impl Default for VipLinkState {
@@ -366,6 +364,7 @@ impl VipLinkState {
             atod_cal: AtodCalibration::default(),
             last_dimmer_level: 0,
             hud_0134: Hud0134CapsTracker::default(),
+            amp_status2: AmpStatus2LayoutTracker::default(),
         }
     }
 
@@ -451,6 +450,7 @@ impl VipLinkState {
             MSG_HEC_ILLUMINATION_STATUS => self.handle_hec_illumination(p, &mut out),
             MSG_GCC_TELEMETRY => push_gcc_events(p, now_ms, &mut out),
             MSG_HEC_DISP_STATUS => self.hud_0134.observe(p, &mut out),
+            MSG_AMP_STATUS_2 => self.amp_status2.observe(p, &mut out),
             MSG_VOLUME_ROTARY_CW => {
                 self.switches
                     .handle_rotary(RotaryId::Volume, true, p, now_ms, &mut out);

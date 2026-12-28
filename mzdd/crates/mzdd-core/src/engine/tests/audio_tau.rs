@@ -1333,7 +1333,7 @@ fn assert_dropped_01b4_retry_1(eng: &mut MzdCoreEngine) {
             SoundSelectStatusSnapshot {
                 active_src: 0x00,
                 interrupt_idx: 0,
-                ducking_state: 0,
+                ducking_state: Some(0),
                 ..SoundSelectStatusSnapshot::default()
             }
             .with_raw(&[0x01, 0x00, 0x00, 0x00]),
@@ -1390,7 +1390,7 @@ fn assert_dropped_01b4_retry_2_confirm_and_logs(eng: &mut MzdCoreEngine) {
             SoundSelectStatusSnapshot {
                 active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
                 interrupt_idx: 0,
-                ducking_state: 0,
+                ducking_state: Some(0),
                 ..SoundSelectStatusSnapshot::default()
             }
             .with_raw(&[0x01, 0x10, 0x00, 0x00]),
@@ -1516,4 +1516,217 @@ fn eq_pending_tx_settle_and_flight_recorder_logs() {
     let log = dump_flight_log(&mut eng, 1_600);
     assert!(log.contains("amp_eq_tx param=Bass val=4"), "{log}");
     assert!(log.contains("amp_eq_rx bose=true bass=Some(3)"), "{log}");
+}
+
+#[test]
+fn pre_v70_vip_13b_019b_ui_suppression_prompt_sync_and_3b_019d_confirm() {
+    use crate::bus::{AmpStatus2Snapshot, SoundSelectStatusSnapshot};
+
+    for bose in [true, false] {
+        let mut eng = MzdCoreEngine::new(
+            EngineConfig {
+                bose_amp: bose,
+                ..EngineConfig::default()
+            },
+            Arc::new(DualSourceReverse::new()),
+        );
+        let _ = eng.on_bus_events(&[HwBusEvent::VbsReady], 500);
+        let _ = eng.on_bus_events(
+            &[HwBusEvent::LastMode {
+                ent_muted: false,
+                active_src: 0x23,
+                prev_src: 0x03,
+                broadcast_src: 0x03,
+                current_src: 0x00,
+            }],
+            510,
+        );
+        let _ = eng.on_bus_events(
+            &[HwBusEvent::PromptVolumes {
+                bthf_vol: 20,
+                ringtone_vol: 14,
+                navi_vol: 18,
+            }],
+            520,
+        );
+
+        // Boot-burst 13 B 0x019B (slot 10 vol=5) updates state silently (`ui=0`).
+        let raw_13 = [0xff, 0x0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5];
+        let boot_out = eng.on_bus_events(
+            &[HwBusEvent::AmpStatus2(
+                AmpStatus2Snapshot {
+                    event_mute: Some(false),
+                    sw_mute: Some(false),
+                    system_mute: Some(false),
+                    bthf_vol_active: Some(false),
+                    ringtone_vol_active: Some(false),
+                    navi_vol_active: Some(false),
+                    volume: Some(5),
+                    ..AmpStatus2Snapshot::default()
+                }
+                .with_raw(&raw_13),
+            )],
+            600,
+        );
+        assert!(boot_out
+            .hal_events
+            .iter()
+            .any(|e| matches!(e, HalEvent::VolumeUi(ui) if !ui.user_initiated && ui.level == 5)));
+
+        // Route CMUMEDIA and confirm via pre-v70 3-byte 0x019D (preserving NAVI int=1, duck=None).
+        let _ = eng.tick(600);
+        let _ = eng.tick(660);
+        let _ = eng.on_bus_events(
+            &[HwBusEvent::SoundSelectStatus(
+                SoundSelectStatusSnapshot {
+                    active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+                    interrupt_idx: 1,
+                    ducking_state: None,
+                    ..SoundSelectStatusSnapshot::default()
+                }
+                .with_raw(&[0x01, 0x10, 0x01]),
+            )],
+            690,
+        );
+        assert!(eng.audio.tau_gate.is_route_confirmed());
+        let _ = eng.tick(720);
+
+        // Steady-state knob turn pops Volume HUD (`ui=1`), and BTHF prompt change emits 0x0243.
+        let knob_out = eng.on_bus_events(
+            &[HwBusEvent::AmpStatus2(
+                AmpStatus2Snapshot {
+                    bthf_vol_active: Some(false),
+                    volume: Some(9),
+                    ..AmpStatus2Snapshot::default()
+                }
+                .with_raw(&raw_13),
+            )],
+            5_000,
+        );
+        assert!(knob_out
+            .hal_events
+            .iter()
+            .any(|e| matches!(e, HalEvent::VolumeUi(ui) if ui.user_initiated && ui.level == 9)));
+
+        let call_out = eng.on_bus_events(
+            &[HwBusEvent::AmpStatus2(
+                AmpStatus2Snapshot {
+                    bthf_vol_active: Some(true),
+                    volume: Some(30),
+                    ..AmpStatus2Snapshot::default()
+                }
+                .with_raw(&[0xff, 0x0f, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 30]),
+            )],
+            5_200,
+        );
+        assert!(call_out
+            .bus_tx
+            .contains(&HwBusCommand::TauSetPromptVolumes {
+                bthf_vol: 30,
+                ringtone_vol: 14,
+                navi_vol: 18,
+            }));
+
+        let log = dump_flight_log(&mut eng, 5_300);
+        assert!(
+            log.contains("sound_select active_src=0x10 int=1 duck=none confirmed=true raw=011001"),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn reverse_paused_quiesce_acc_on_unmutes_stealth_and_logs_wake_probe_and_final_tx() {
+    use crate::bus::{TauStatusSnapshot, TAU_CONNECT_STANDBY};
+
+    let mut eng = MzdCoreEngine::new(
+        EngineConfig {
+            bose_amp: true,
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = eng.on_bus_events(&[HwBusEvent::VbsReady], 100);
+    let _ = eng.on_bus_events(
+        &[HwBusEvent::LastMode {
+            ent_muted: false,
+            active_src: 0x23,
+            prev_src: 0x03,
+            broadcast_src: 0x03,
+            current_src: 0x00,
+        }],
+        110,
+    );
+
+    // 1. Enter AccOff Quiescing -> audio becomes stealth-muted (driver music_muted stays false).
+    let _ = eng.on_gpio106_acc(false, 1_000);
+    let _ = eng.tick(1_000 + crate::power::ACC_OFF_DEBOUNCE_MS);
+    assert!(eng.power.is_quiescing());
+    assert!(eng.audio.hw_target().muted);
+
+    // Arm quiesce flush & verify next_poll_timeout_ms drops to 5 ms while awaiting flush.
+    eng.power.begin_quiesce_flush();
+    let _ = eng.power.on_guest_powerdown_ready_checked(false);
+    assert_eq!(eng.next_poll_timeout_ms(4_050), 5);
+
+    // 2. Reverse pauses Quiescing back to AccOffDebounce (`is_quiescing()` becomes false while
+    //    `stealth_muted` is STILL true), then ACC returns ON -> stealth mute MUST clear while
+    //    preserving the driver's own entertainment mute independently!
+    let _ = eng.audio.set_mute(true);
+    let _ = eng.on_gpio43_edge(true, 4_060);
+    assert!(!eng.power.is_quiescing());
+    assert!(eng.audio.hw_target().muted);
+    let wake = eng.on_gpio106_acc(true, 4_100);
+    assert!(!eng.audio.hw_target().muted);
+    assert!(eng.audio.is_music_muted());
+    assert!(wake.audio_hw.is_some());
+    let _ = eng.on_gpio43_edge(false, 4_200);
+
+    // 3. Explicit Standby postpones route to 4_100 + 1_200 + 1_400 = 6_700, fires read-only
+    //    wake probe at 4_100 + 1_200 + 600 = 5_900, and logs tau_final_tx when all retries miss.
+    let _ = eng.on_bus_events(
+        &[HwBusEvent::TauStatus(TauStatusSnapshot {
+            connect_standby: Some(TAU_CONNECT_STANDBY),
+            ..TauStatusSnapshot::default()
+        })],
+        4_300,
+    );
+    let probe_out = eng.tick(5_900);
+    assert_eq!(probe_out.bus_tx, vec![HwBusCommand::TauQueryStatus]);
+
+    for start in [6_700u64, 7_300, 8_100, 9_300, 10_900] {
+        let _ = eng.tick(start);
+        let _ = eng.tick(start + 60);
+        let _ = eng.tick(start + 120);
+    }
+    let log = dump_flight_log(&mut eng, 11_100);
+    assert!(
+        log.contains("tau_wake waiting_for_connected status_probe=true"),
+        "{log}"
+    );
+    assert!(log.contains("tau_final_tx confirmed=false"), "{log}");
+
+    // 4. Dying-alternator Quiescing(LowVoltage) while acc_on == true: an ignored CAN Ignition(Run)
+    //    frame MUST NOT clear stealth mute or request LVDS wake.
+    let mut alt = MzdCoreEngine::new(
+        EngineConfig {
+            bose_amp: true,
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = alt.on_bus_events(&[HwBusEvent::BatteryMv(11_200)], 1_000);
+    let _ = alt.on_bus_events(&[HwBusEvent::SafeShutdown], 2_000);
+    let _ = alt.tick(5_000);
+    assert!(alt.power.is_quiescing());
+    assert!(alt.audio.hw_target().muted);
+    let ign_out = alt.on_bus_events(
+        &[HwBusEvent::IgnitionChanged(
+            mzd_protocol::IgnitionState::Run,
+        )],
+        5_050,
+    );
+    assert!(alt.power.is_quiescing());
+    assert!(alt.audio.hw_target().muted);
+    assert!(!ign_out.lvds_wake_requested);
 }
