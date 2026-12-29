@@ -15,7 +15,8 @@ _is_allowlisted_shutdown_tail_file() {
 
 # Stage any bounded post-ACC-OFF shutdown diagnostic tail saved on internal `p4`
 # (`/mnt/p3-persist/diag-tail/last-shutdown/`) into `$STAGE_DIR/prev-shutdown/` for next-boot USB
-# export. Strictly allowlisted filenames, strictly non-symlink checks (directory, parent, & files).
+# export. Strictly allowlisted filenames, strictly non-symlink checks (directory, parent, & files),
+# and exact byte-size verification before marking any file eligible for post-sync cleanup.
 stage_prev_shutdown_tail() {
     [ -n "$SHUTDOWN_TAIL_DIR" ] && [ -d "$SHUTDOWN_TAIL_DIR" ] && [ ! -L "$SHUTDOWN_TAIL_DIR" ] || return 0
     _ps_parent=$(dirname "$SHUTDOWN_TAIL_DIR")
@@ -24,14 +25,22 @@ stage_prev_shutdown_tail() {
     for _ps_name in $SHUTDOWN_TAIL_ALLOWLIST; do
         _ps_src="${SHUTDOWN_TAIL_DIR}/${_ps_name}"
         [ -f "$_ps_src" ] && [ ! -L "$_ps_src" ] && [ -r "$_ps_src" ] || continue
+        _ps_src_sz=$(_file_size "$_ps_src")
+        _ps_want_sz="$_ps_src_sz"
+        if [ "$_ps_want_sz" -gt "$SHUTDOWN_TAIL_MAX_BYTES" ]; then
+            _ps_want_sz="$SHUTDOWN_TAIL_MAX_BYTES"
+        fi
         if [ "$_ps_staged" -eq 0 ]; then
             mkdir -p "$STAGE_DIR/prev-shutdown" 2>/dev/null || return 0
             : > "$STAGE_DIR/.prev-shutdown-list" 2>/dev/null || return 0
         fi
-        copy_bounded_log "$_ps_src" "$STAGE_DIR/prev-shutdown/${_ps_name}" "$SHUTDOWN_TAIL_MAX_BYTES"
-        if [ -f "$STAGE_DIR/prev-shutdown/${_ps_name}" ] && [ ! -L "$STAGE_DIR/prev-shutdown/${_ps_name}" ]; then
+        _ps_dst="$STAGE_DIR/prev-shutdown/${_ps_name}"
+        copy_bounded_log "$_ps_src" "$_ps_dst" "$SHUTDOWN_TAIL_MAX_BYTES"
+        if [ -f "$_ps_dst" ] && [ ! -L "$_ps_dst" ] && [ "$(_file_size "$_ps_dst")" -eq "$_ps_want_sz" ]; then
             printf '%s\n' "$_ps_name" >> "$STAGE_DIR/.prev-shutdown-list" 2>/dev/null || true
             _ps_staged=$((_ps_staged + 1))
+        else
+            rm -f "$_ps_dst" 2>/dev/null || true
         fi
     done
     return 0
@@ -39,8 +48,10 @@ stage_prev_shutdown_tail() {
 
 # Unlink ONLY the exact allowlisted regular non-symlink files exported to USB from
 # `$SHUTDOWN_TAIL_DIR` (called strictly AFTER USB flush returns 0!) and prune the empty directory.
+# Enforces Live-USB zero-write guard so Try mode can never touch internal eMMC.
 cleanup_prev_shutdown_tail() {
     _cp_list="$1"
+    [ "${MZD_LIVE_USB_BOOT:-0}" != "1" ] && [ ! -f "${MZD_DIAG_LIVE_USB_MARKER:-/run/mzd-init/live-usb-zero-write}" ] || return 0
     [ -f "$_cp_list" ] && [ ! -L "$_cp_list" ] && [ -r "$_cp_list" ] || return 0
     [ -n "$SHUTDOWN_TAIL_DIR" ] && [ -d "$SHUTDOWN_TAIL_DIR" ] && [ ! -L "$SHUTDOWN_TAIL_DIR" ] || return 0
     _cp_parent=$(dirname "$SHUTDOWN_TAIL_DIR")

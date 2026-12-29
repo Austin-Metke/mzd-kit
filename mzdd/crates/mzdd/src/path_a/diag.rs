@@ -394,37 +394,34 @@ fn swap_shutdown_tail_dir_atomic(
     if had_final {
         let _ = std::fs::remove_dir_all(&old_dir);
     }
-    commit_non_symlink_dir(diag_dir);
     Ok(())
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn extract_shutdown_reason(flight_text: &str) -> &'static str {
-    for line in flight_text.lines().rev() {
-        if line.contains("low_voltage") {
-            return "low_voltage";
-        }
-        if line.contains("prewake_timeout") {
-            return "prewake_timeout";
-        }
-        if line.contains("guest_shutdown_ack") {
-            return "acc_off_guest_acked";
-        }
-        if line.contains("acc_off") {
-            return "acc_off";
-        }
+fn format_shutdown_reason(reason: Option<mzd_protocol::ShutdownReason>) -> &'static str {
+    match reason {
+        Some(mzd_protocol::ShutdownReason::AccOff) => "acc_off",
+        Some(mzd_protocol::ShutdownReason::LowVoltage) => "low_voltage",
+        Some(mzd_protocol::ShutdownReason::Thermal) => "thermal",
+        Some(mzd_protocol::ShutdownReason::User) => "user",
+        None => "unknown",
     }
-    "powerdown"
 }
 
 /// Atomically stage a bounded (`<= 256 KiB` total, strictly zero secrets, `O_NOFOLLOW`-guarded)
 /// post-ACC-OFF shutdown diagnostic tail into `<persist_root>/diag-tail/last-shutdown/`.
+///
+/// Commits staged files + temp directory via `commit_non_symlink_dir(&tmp_dir)` BEFORE the atomic
+/// directory swap; the caller's immediately following `quiesce_p3_persist_ro_for_powerdown()`
+/// commits the renamed directory entry and remounts `/mnt/p3-persist` RO in one final barrier.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn stage_shutdown_diag_tail_into(
     persist_root: &Path,
     log_dir: &Path,
     flight: &mzdd_core::flight::FlightRecorder,
     now_ms: u64,
+    reason: Option<mzd_protocol::ShutdownReason>,
+    guest_acked: bool,
     dmesg_override: Option<&[u8]>,
 ) -> Result<usize, String> {
     let root_meta = std::fs::symlink_metadata(persist_root)
@@ -448,7 +445,7 @@ pub(crate) fn stage_shutdown_diag_tail_into(
         let mut summary = String::new();
 
         let flight_text = flight.dump_text();
-        let reason = extract_shutdown_reason(&flight_text);
+        let reason_str = format_shutdown_reason(reason);
         let flight_cap = SHUTDOWN_TAIL_FLIGHT_CAP.min(remaining);
         let flight_slice = tail_slice_bounded(flight_text.as_bytes(), flight_cap);
         if !flight_slice.is_empty() {
@@ -492,7 +489,7 @@ pub(crate) fn stage_shutdown_diag_tail_into(
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let mut meta_txt = format!(
-            "schema=1\nepoch_s={epoch_s}\nmono_ms={now_ms}\nreason={reason}\npayload_bytes={payload_bytes}\n{summary}"
+            "schema=1\nepoch_s={epoch_s}\nmono_ms={now_ms}\nreason={reason_str}\nguest_acked={guest_acked}\npayload_bytes={payload_bytes}\n{summary}"
         );
         if meta_txt.len() > SHUTDOWN_TAIL_META_CAP {
             meta_txt.truncate(SHUTDOWN_TAIL_META_CAP);
@@ -514,21 +511,21 @@ pub(crate) fn stage_shutdown_diag_tail_into(
 }
 
 /// Production ACC-OFF shutdown tail stager targeting `/mnt/p3-persist/diag-tail/last-shutdown/`.
-/// Skips silently with ZERO writes in RAM-only Live-USB Try mode or when `/mnt/p3-persist` is not
-/// mounted RW ext4.
+/// Skips immediately with ZERO writes in RAM-only Live-USB Try mode (`live_usb == true` or
+/// `live-usb-zero-write` marker) or when `/mnt/p3-persist` is not mounted RW ext4.
 pub(crate) fn stage_p4_shutdown_tail(
+    live_usb: bool,
     flight: &mzdd_core::flight::FlightRecorder,
     now_ms: u64,
+    reason: Option<mzd_protocol::ShutdownReason>,
+    guest_acked: bool,
 ) -> bool {
+    if live_usb {
+        return false;
+    }
     #[cfg(target_os = "linux")]
     {
-        if Path::new(LIVE_USB_ZERO_WRITE_MARKER).exists()
-            || std::fs::read_to_string("/proc/cmdline")
-                .is_ok_and(|raw| super::cmdline_has_live_usb(&raw))
-        {
-            return false;
-        }
-        if !super::is_p3_persist_mounted_rw() {
+        if Path::new(LIVE_USB_ZERO_WRITE_MARKER).exists() || !super::is_p3_persist_mounted_rw() {
             return false;
         }
         match stage_shutdown_diag_tail_into(
@@ -536,6 +533,8 @@ pub(crate) fn stage_p4_shutdown_tail(
             Path::new("/tmp"),
             flight,
             now_ms,
+            reason,
+            guest_acked,
             None,
         ) {
             Ok(bytes) => {
@@ -554,7 +553,7 @@ pub(crate) fn stage_p4_shutdown_tail(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (flight, now_ms);
+        let _ = (flight, now_ms, reason, guest_acked);
         false
     }
 }
@@ -599,15 +598,20 @@ mod tests {
         std::fs::write(logs.join("cprxd.log"), &big_cprxd).unwrap();
         std::fs::write(logs.join("wifi-psk"), "TOP_SECRET_PSK").unwrap();
 
+        // Include realistic trailing `acc_off_*` quiesce entries after a `LowVoltage` trip to prove
+        // typed `ShutdownReason::LowVoltage` + `guest_acked=false` is never misclassified as acc_off!
         let mut flight = mzdd_core::flight::FlightRecorder::default();
+        flight.record(9_400, "power", "shutdown_requested reason=LowVoltage");
         flight.record(9_500, "power", "acc_off_hostapd_stop pid=Some(412)");
-        flight.record(9_800, "guest", "guest_shutdown_ack");
+        flight.record(9_600, "power", "acc_off_diag_flush done=false");
 
         let total = stage_shutdown_diag_tail_into(
             &persist,
             &logs,
             &flight,
             9_900,
+            Some(mzd_protocol::ShutdownReason::LowVoltage),
+            false,
             Some(big_dmesg.as_bytes()),
         )
         .expect("stage shutdown tail");
@@ -630,9 +634,9 @@ mod tests {
         }
         assert_eq!(disk_total, total);
         assert!(!out.join("wifi-psk").exists());
-        assert!(std::fs::read_to_string(out.join("meta.txt"))
-            .unwrap()
-            .contains("reason=acc_off_guest_acked"));
+        let meta1 = std::fs::read_to_string(out.join("meta.txt")).unwrap();
+        assert!(meta1.contains("reason=low_voltage\n"), "meta1={meta1}");
+        assert!(meta1.contains("guest_acked=false\n"), "meta1={meta1}");
         assert!(std::fs::read_to_string(out.join("mzdd.log"))
             .unwrap()
             .ends_with("FINAL_MZDD_ACC_OFF_TAIL\n"));
@@ -646,11 +650,31 @@ mod tests {
             .unwrap()
             .ends_with("FINAL_DMESG_USB_DISCONNECT_TAIL\n"));
 
-        // Second shutdown atomically replaces previous dir with zero leftover tmp/old dirs.
-        let total2 =
-            stage_shutdown_diag_tail_into(&persist, &logs, &flight, 12_345, Some(b"boot2_dmesg\n"))
-                .expect("second stage");
+        // Second shutdown atomically replaces previous dir with AccOff + guest_acked=true and zero
+        // leftover tmp/old dirs.
+        let total2 = stage_shutdown_diag_tail_into(
+            &persist,
+            &logs,
+            &flight,
+            12_345,
+            Some(mzd_protocol::ShutdownReason::AccOff),
+            true,
+            Some(b"boot2_dmesg\n"),
+        )
+        .expect("second stage");
         assert!(total2 <= SHUTDOWN_TAIL_MAX_TOTAL_BYTES);
+        let meta2 = std::fs::read_to_string(out.join("meta.txt")).unwrap();
+        assert!(meta2.contains("reason=acc_off\n"), "meta2={meta2}");
+        assert!(meta2.contains("guest_acked=true\n"), "meta2={meta2}");
+        assert_eq!(
+            format_shutdown_reason(Some(mzd_protocol::ShutdownReason::Thermal)),
+            "thermal"
+        );
+        assert_eq!(
+            format_shutdown_reason(Some(mzd_protocol::ShutdownReason::User)),
+            "user"
+        );
+        assert_eq!(format_shutdown_reason(None), "unknown");
         assert_eq!(
             std::fs::read_to_string(out.join("dmesg.txt")).unwrap(),
             "boot2_dmesg\n"
@@ -673,12 +697,37 @@ mod tests {
         std::os::unix::fs::symlink(&real_persist, &sym_persist).unwrap();
 
         let flight = mzdd_core::flight::FlightRecorder::default();
-        assert!(stage_shutdown_diag_tail_into(&sym_persist, &logs, &flight, 100, None).is_err());
+        assert!(!stage_p4_shutdown_tail(
+            true,
+            &flight,
+            50,
+            Some(mzd_protocol::ShutdownReason::AccOff),
+            true
+        ));
+        assert!(stage_shutdown_diag_tail_into(
+            &sym_persist,
+            &logs,
+            &flight,
+            100,
+            Some(mzd_protocol::ShutdownReason::AccOff),
+            false,
+            None,
+        )
+        .is_err());
 
         // Symlinked source `/tmp/mzdd.log` pointing to secret must NEVER be copied!
         std::os::unix::fs::symlink(&secret, logs.join("mzdd.log")).unwrap();
         std::fs::write(logs.join("cprxd.log"), b"clean_cprxd_line\n").unwrap();
-        stage_shutdown_diag_tail_into(&real_persist, &logs, &flight, 200, None).unwrap();
+        stage_shutdown_diag_tail_into(
+            &real_persist,
+            &logs,
+            &flight,
+            200,
+            Some(mzd_protocol::ShutdownReason::AccOff),
+            false,
+            None,
+        )
+        .unwrap();
         let out = real_persist.join(P4_LAST_SHUTDOWN_DIR_REL);
         assert!(!out.join("mzdd.log").exists());
         assert_eq!(
@@ -691,7 +740,16 @@ mod tests {
         std::fs::create_dir_all(&decoy).unwrap();
         std::fs::remove_dir_all(&out).unwrap();
         std::os::unix::fs::symlink(&decoy, &out).unwrap();
-        assert!(stage_shutdown_diag_tail_into(&real_persist, &logs, &flight, 300, None).is_err());
+        assert!(stage_shutdown_diag_tail_into(
+            &real_persist,
+            &logs,
+            &flight,
+            300,
+            Some(mzd_protocol::ShutdownReason::AccOff),
+            false,
+            None,
+        )
+        .is_err());
         assert!(std::fs::read_dir(&decoy).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&base);
     }

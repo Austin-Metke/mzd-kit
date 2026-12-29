@@ -300,7 +300,9 @@ flush_snapshot_to_dir() {
             _sync_snapshot_file_pair "$psf" "prev-shutdown/${_ps_bn}" "$boot_dst" "$latest_dst"
             _ps_want_sz=$(_file_size "$psf")
             if [ ! -f "$boot_dst/prev-shutdown/${_ps_bn}" ] || [ -L "$boot_dst/prev-shutdown/${_ps_bn}" ] \
-                || [ "$(_file_size "$boot_dst/prev-shutdown/${_ps_bn}")" -ne "$_ps_want_sz" ]; then
+                || [ "$(_file_size "$boot_dst/prev-shutdown/${_ps_bn}")" -ne "$_ps_want_sz" ] \
+                || [ ! -f "$latest_dst/prev-shutdown/${_ps_bn}" ] || [ -L "$latest_dst/prev-shutdown/${_ps_bn}" ] \
+                || [ "$(_file_size "$latest_dst/prev-shutdown/${_ps_bn}")" -ne "$_ps_want_sz" ]; then
                 return 1
             fi
         done

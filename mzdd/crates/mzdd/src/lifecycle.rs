@@ -111,6 +111,7 @@ impl ReactorCtx {
     }
 
     fn run_powerdown_storage_barrier(&mut self, agg: &mut EngineStepOutput, now_ms: u64) {
+        let started = self.server.monotonic_ms();
         let flushed = self
             .power_teardown
             .finish_powerdown_diag(&mut self.server.engine.flight, now_ms);
@@ -124,14 +125,23 @@ impl ReactorCtx {
                 "mzdd: USB diagnostic flush still pending at powerdown, continuing storage barrier"
             );
         }
-        let started = self.server.monotonic_ms();
+        // Flush critical user/guest storage + hw-prefs.cfg FIRST (user durability beats diag logs).
         self.server.flush_persistence(agg);
-        // Check BEFORE `quiesce_p3_for_powerdown()` so an ACC-ON or Reverse edge arriving
-        // during `flush_persistence()` skips remounting `p3` RO altogether.
+        // Check BEFORE staging p4 diag tail or remounting RO so an ACC-ON or Reverse edge arriving
+        // during `flush_persistence()` skips diagnostic I/O and RO remount altogether.
         if self.hw_wake_or_reverse_pending() {
             self.retract_pending_powerdown(agg, "release_deferred gpio_edge_before_p3_ro=true");
             return;
         }
+        let reason = self.server.engine.power.quiesce_reason();
+        let guest_acked = self.server.engine.power.guest_powerdown_acked();
+        self.power_teardown.stage_p4_shutdown_tail_for_powerdown(
+            self.mode.live_usb,
+            &mut self.server.engine.flight,
+            now_ms,
+            reason,
+            guest_acked,
+        );
         self.power_teardown
             .quiesce_p3_for_powerdown(self.mode.live_usb);
         let finished = self.server.monotonic_ms();
@@ -151,6 +161,7 @@ impl ReactorCtx {
     }
 
     fn retract_pending_powerdown(&mut self, agg: &mut EngineStepOutput, log_msg: &str) {
+        self.power_teardown.reset_shutdown_tail_staged();
         let held = self.server.engine.power.is_power_hold_active()
             || agg.bus_tx.contains(&HwBusCommand::PowerHold(false));
         self.server.engine.power.retract_unqueued_powerdown(held);

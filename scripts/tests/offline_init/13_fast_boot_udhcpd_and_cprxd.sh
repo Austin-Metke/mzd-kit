@@ -390,7 +390,7 @@ else
     fail "Wave 13A lease flush trigger (21l-5): failed (log='$(cat "$W13_TRIG_LOG" 2>/dev/null || true)')"
 fi
 
-# 21l-6 (Wave 1 M1): Unified JSON `homekit.bin` (`cprxd v0.4.4+`, no `bt-last.txt`) -> `MZD_EARLY_RADIO=1`,
+# 21l-6: Unified JSON `homekit.bin` (`cprxd v0.4.4+`, no `bt-last.txt`) -> `MZD_EARLY_RADIO=1`,
 #        empty/unpaired JSON -> `MZD_EARLY_RADIO=0`, legacy binary + `bt-last.txt` -> `MZD_EARLY_RADIO=1`,
 #        and `cprxd.sh` performs 0 `bt-last.txt` writes when `homekit.bin` is already unified JSON!
 W13_JSON_ROOT="${W13_DIR}/unified-json-early-radio"
@@ -458,9 +458,9 @@ sh "$CPRXD_HOOK" >/dev/null 2>&1 || W13_CP_JSON_RC=$?
 
 if [ "$W13_JSON_OK" -eq 1 ] && [ "$W13_CP_JSON_RC" -eq 0 ] \
     && [ ! -e "${W13_CP_JSON}/var/lib/greenlight/carplay/bt-last.txt" ]; then
-    pass "Wave 1 M1 unified JSON homekit.bin (21l-6): paired JSON without bt-last.txt -> MZD_EARLY_RADIO=1, empty/null/zero/symlink JSON -> 0, legacy binary+bt-last -> 1, and cprxd.sh performs 0 bt-last.txt writes on JSON store"
+    pass "Unified JSON homekit.bin early-radio (21l-6): paired JSON without bt-last.txt -> MZD_EARLY_RADIO=1, empty/null/zero/symlink JSON -> 0, legacy binary+bt-last -> 1, and cprxd.sh performs 0 bt-last.txt writes on JSON store"
 else
-    fail "Wave 1 M1 unified JSON homekit.bin (21l-6): failed (json_ok=${W13_JSON_OK} cprx_rc=${W13_CP_JSON_RC} bt_last_exists=$([ -e "${W13_CP_JSON}/var/lib/greenlight/carplay/bt-last.txt" ] && echo 1 || echo 0))"
+    fail "Unified JSON homekit.bin early-radio (21l-6): failed (json_ok=${W13_JSON_OK} cprx_rc=${W13_CP_JSON_RC} bt_last_exists=$([ -e "${W13_CP_JSON}/var/lib/greenlight/carplay/bt-last.txt" ] && echo 1 || echo 0))"
 fi
 
 

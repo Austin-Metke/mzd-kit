@@ -355,9 +355,9 @@ fi
 chmod 644 "${IPC_MOCK_ROOT}/ro/sys/net/unix/max_dgram_qlen" "${IPC_MOCK_ROOT}/ro/sys/net/ipv4/tcp_slow_start_after_idle" 2>/dev/null || true
 
 # ==============================================================================
-# TEST 21aa (Wave 1 M1): Next-boot USB export & post-sync cleanup of internal p4
-#           ACC-OFF shutdown diagnostic tail (`diag-tail/last-shutdown/` ->
-#           `boot-<NNN>/prev-shutdown/` & `latest/prev-shutdown/`)
+# TEST 21aa: Next-boot USB export & post-sync cleanup of internal p4
+#            ACC-OFF shutdown diagnostic tail (`diag-tail/last-shutdown/` ->
+#            `boot-<NNN>/prev-shutdown/` & `latest/prev-shutdown/`)
 # ==============================================================================
 echo "[21aa] Testing drive-diag.sh p4 shutdown-tail export, symlink/secret guards, and post-sync unlink..."
 TAIL_ROOT="${TMP_ROOT}/p4-shutdown-tail"
@@ -487,5 +487,60 @@ if grep -Fxq 'keep-me-until-usb-succeeds' "$TAIL_P4_KEEP/meta.txt" \
     pass "p4 shutdown tail export (21aa-3): failed USB flush preserves p4 tail and symlinked p4 tail dir fails closed"
 else
     fail "p4 shutdown tail export (21aa-3): failed-flush preservation or symlinked-dir rejection failed"
+fi
+
+# Live-USB zero-write guard & partial-RAM-stage protection MUST NEVER unlink p4 tail!
+TAIL_LIVE_USB="${TAIL_ROOT}/usb-live"
+TAIL_LIVE_P4="${TAIL_ROOT}/p4-live/diag-tail/last-shutdown"
+mkdir -p "$TAIL_LIVE_USB" "$TAIL_LIVE_P4"
+: > "$TAIL_LIVE_USB/MZD_DRIVE_DIAG"
+printf 'keep-on-live-usb\n' > "$TAIL_LIVE_P4/meta.txt"
+: > "${TAIL_ROOT}/live-usb-zero-write"
+MZD_LIVE_USB_BOOT=1 \
+    MZD_DIAG_SHUTDOWN_TAIL_DIR="$TAIL_LIVE_P4" \
+    MZD_DIAG_LOG_SRC_DIR="$TAIL_LOGS" \
+    MZD_DIAG_RUN_DIR="${TAIL_RUN}-5" \
+    MZD_DIAG_STAGE_DIR="${TAIL_STAGE}-5" \
+    MZD_DIAG_ADV_LOG="${TAIL_ROOT}/adv.log" \
+    MZD_DIAG_HEAVY_CAM="${TAIL_ROOT}/cam.txt" \
+    MZD_DIAG_HEAVY_HW="${TAIL_ROOT}/hw.txt" \
+    MZD_DIAG_TELEM_LOG="${TAIL_ROOT}/telem.jsonl" \
+    MZD_DIAG_REVERSE_FILE="${TAIL_RUN}/reverse-active" \
+    MZD_DIAG_GPIO43_FILE="${TAIL_RUN}/gpio43" \
+    MZD_CMUBOOT_LOCK_DIR="${TAIL_RUN}-5.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$TAIL_LIVE_USB" --once > "${TAIL_ROOT}/run5.log" 2>&1
+MZD_LIVE_USB_BOOT=0 \
+    MZD_DIAG_LIVE_USB_MARKER="${TAIL_ROOT}/live-usb-zero-write" \
+    MZD_DIAG_SHUTDOWN_TAIL_DIR="$TAIL_LIVE_P4" \
+    MZD_DIAG_LOG_SRC_DIR="$TAIL_LOGS" \
+    MZD_DIAG_RUN_DIR="${TAIL_RUN}-6" \
+    MZD_DIAG_STAGE_DIR="${TAIL_STAGE}-6" \
+    MZD_DIAG_ADV_LOG="${TAIL_ROOT}/adv.log" \
+    MZD_DIAG_HEAVY_CAM="${TAIL_ROOT}/cam.txt" \
+    MZD_DIAG_HEAVY_HW="${TAIL_ROOT}/hw.txt" \
+    MZD_DIAG_TELEM_LOG="${TAIL_ROOT}/telem.jsonl" \
+    MZD_DIAG_REVERSE_FILE="${TAIL_RUN}/reverse-active" \
+    MZD_DIAG_GPIO43_FILE="${TAIL_RUN}/gpio43" \
+    MZD_CMUBOOT_LOCK_DIR="${TAIL_RUN}-6.lock" \
+    MZD_USB_FAT32_LOCK="" \
+    sh "${INIT_DIR}/drive-diag.sh" --dir "$TAIL_LIVE_USB" --once > "${TAIL_ROOT}/run6.log" 2>&1
+
+# Partial/truncated copy_bounded_log must discard partial staged file and NOT add to .prev-shutdown-list!
+TAIL_PART_STAGE="${TAIL_ROOT}/stage-partial"
+mkdir -p "$TAIL_PART_STAGE"
+sh -c "
+  STAGE_DIR='${TAIL_PART_STAGE}'
+  MZD_DIAG_SHUTDOWN_TAIL_DIR='${TAIL_LIVE_P4}'
+  copy_bounded_log() { printf 'x' > \"\$2\"; }
+  . '${INIT_DIR}/lib-diag-stage.sh'
+  stage_prev_shutdown_tail
+"
+if grep -Fxq 'keep-on-live-usb' "$TAIL_LIVE_P4/meta.txt" \
+    && [ ! -e "${TAIL_PART_STAGE}/prev-shutdown/meta.txt" ] \
+    && [ ! -s "${TAIL_PART_STAGE}/.prev-shutdown-list" ]; then
+    pass "p4 shutdown tail export (21aa-4): Live-USB zero-write guard preserves p4 tail and partial RAM staging rejects truncated files before cleanup"
+else
+    fail "p4 shutdown tail export (21aa-4): Live-USB guard or partial-staging byte-size check failed"
 fi
 

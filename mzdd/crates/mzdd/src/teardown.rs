@@ -30,8 +30,11 @@ pub(crate) trait PowerTeardownOps {
     fn drive_diag_flushed(&mut self, pid: libc::pid_t) -> bool;
     fn stage_p4_shutdown_tail(
         &mut self,
+        _live_usb: bool,
         _flight: &mzdd_core::flight::FlightRecorder,
         _now_ms: u64,
+        _reason: Option<mzd_protocol::ShutdownReason>,
+        _guest_acked: bool,
     ) -> bool {
         false
     }
@@ -82,10 +85,13 @@ impl PowerTeardownOps for RealPowerTeardownOps {
 
     fn stage_p4_shutdown_tail(
         &mut self,
+        live_usb: bool,
         flight: &mzdd_core::flight::FlightRecorder,
         now_ms: u64,
+        reason: Option<mzd_protocol::ShutdownReason>,
+        guest_acked: bool,
     ) -> bool {
-        stage_p4_shutdown_tail(flight, now_ms)
+        stage_p4_shutdown_tail(live_usb, flight, now_ms, reason, guest_acked)
     }
 
     fn quiesce_p3_persist_ro(&mut self) -> bool {
@@ -223,8 +229,15 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
             && self.ops.resume_p3_persist_rw()
         {
             self.p3_quiesced_ro = false;
+            self.shutdown_tail_staged = false;
             flight.record(now_ms, "power", "acc_off_p3_rw_resumed");
         }
+    }
+
+    /// Clear the one-shot shutdown-tail latch whenever a pending powerdown is retracted (e.g.
+    /// Reverse engaged while `acc_on == false`) so the subsequent real shutdown stages cleanly.
+    pub(crate) fn reset_shutdown_tail_staged(&mut self) {
+        self.shutdown_tail_staged = false;
     }
 
     /// Non-blocking guest-acked `ShutdownReason::AccOff` diagnostic flush poller.
@@ -275,30 +288,40 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
         now_ms: u64,
     ) -> bool {
         let _ = self.enter_quiesce(flight, now_ms);
-        let flushed = match self.pending_diag_pid {
-            None => true,
-            Some(pid) => {
-                if self.ops.drive_diag_flushed(pid) {
-                    self.pending_diag_pid = None;
-                    true
-                } else {
-                    false
-                }
-            }
+        let Some(pid) = self.pending_diag_pid else {
+            return true;
         };
-        // Stage bounded (<= 256 KiB) post-ACC-OFF diagnostic tail onto internal `mmcblk0p4`
-        // strictly BEFORE `quiesce_p3_for_powerdown()` remounts `/mnt/p3-persist` RO (because
-        // the center-console USB hub cuts 5 V within ~0.2-0.4 s of ACC-OFF).
-        if !self.shutdown_tail_staged {
-            self.shutdown_tail_staged = true;
-            let staged = self.ops.stage_p4_shutdown_tail(flight, now_ms);
-            flight.record(
-                now_ms,
-                "power",
-                &format!("acc_off_p4_diag_tail staged={staged}"),
-            );
+        if !self.ops.drive_diag_flushed(pid) {
+            return false;
         }
-        flushed
+        self.pending_diag_pid = None;
+        true
+    }
+
+    /// Stage bounded (`<= 256 KiB`) post-ACC-OFF diagnostic tail onto internal `mmcblk0p4`
+    /// strictly AFTER critical user/guest persistence (`flush_persistence()`) and strictly BEFORE
+    /// `quiesce_p3_for_powerdown()` remounts `/mnt/p3-persist` RO (skipped with 0 writes when
+    /// `live_usb == true`).
+    pub(crate) fn stage_p4_shutdown_tail_for_powerdown(
+        &mut self,
+        live_usb: bool,
+        flight: &mut mzdd_core::flight::FlightRecorder,
+        now_ms: u64,
+        reason: Option<mzd_protocol::ShutdownReason>,
+        guest_acked: bool,
+    ) {
+        if live_usb || self.shutdown_tail_staged {
+            return;
+        }
+        self.shutdown_tail_staged = true;
+        let staged = self
+            .ops
+            .stage_p4_shutdown_tail(live_usb, flight, now_ms, reason, guest_acked);
+        flight.record(
+            now_ms,
+            "power",
+            &format!("acc_off_p4_diag_tail staged={staged} reason={reason:?} ack={guest_acked}"),
+        );
     }
 
     /// Step 2 of final pre-powerdown durability barrier (strictly after `flush_persistence()` and
@@ -313,10 +336,11 @@ impl<O: PowerTeardownOps> PowerTeardownController<O> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mzd_protocol::ShutdownReason;
 
     #[derive(Default)]
     struct TailOrderMockOps {
-        events: Vec<&'static str>,
+        events: Vec<String>,
     }
 
     impl PowerTeardownOps for TailOrderMockOps {
@@ -348,42 +372,80 @@ mod tests {
         }
         fn stage_p4_shutdown_tail(
             &mut self,
+            live_usb: bool,
             _: &mzdd_core::flight::FlightRecorder,
             _: u64,
+            reason: Option<ShutdownReason>,
+            guest_acked: bool,
         ) -> bool {
-            self.events.push("stage_p4_tail");
+            self.events
+                .push(format!("stage_p4_tail:{live_usb}:{reason:?}:{guest_acked}"));
             true
         }
         fn quiesce_p3_persist_ro(&mut self) -> bool {
-            self.events.push("p3_ro");
+            self.events.push("p3_ro".to_owned());
             true
         }
         fn resume_p3_persist_rw(&mut self) -> bool {
-            self.events.push("p3_rw");
+            self.events.push("p3_rw".to_owned());
             true
         }
     }
 
     #[test]
-    fn shutdown_tail_stages_strictly_before_p3_ro_and_resets_on_acc_recovery() {
+    fn shutdown_tail_stages_strictly_before_p3_ro_skips_live_usb_and_resets_on_retraction() {
         let mut ctrl = PowerTeardownController::with_ops(TailOrderMockOps::default());
         let mut flight = mzdd_core::flight::FlightRecorder::default();
 
-        // Cancelled crank-sag (`enter_quiesce` only) must NOT write to p4.
+        // Cancelled crank-sag (`enter_quiesce` only) and Live-USB Try must NEVER write to p4.
         assert!(ctrl.enter_quiesce(&mut flight, 100));
+        ctrl.stage_p4_shutdown_tail_for_powerdown(
+            true,
+            &mut flight,
+            200,
+            Some(ShutdownReason::AccOff),
+            true,
+        );
         assert!(ctrl.ops.events.is_empty());
 
-        // Real powerdown stages p4 shutdown tail strictly BEFORE `p3_ro`, and is idempotent.
+        // Real powerdown stages typed LowVoltage tail strictly BEFORE `p3_ro`, and is idempotent.
         assert!(ctrl.finish_powerdown_diag(&mut flight, 300));
-        assert!(ctrl.finish_powerdown_diag(&mut flight, 310));
+        ctrl.stage_p4_shutdown_tail_for_powerdown(
+            false,
+            &mut flight,
+            300,
+            Some(ShutdownReason::LowVoltage),
+            false,
+        );
+        ctrl.stage_p4_shutdown_tail_for_powerdown(
+            false,
+            &mut flight,
+            310,
+            Some(ShutdownReason::AccOff),
+            true,
+        );
         ctrl.quiesce_p3_for_powerdown(false);
-        assert_eq!(ctrl.ops.events, vec!["stage_p4_tail", "p3_ro"]);
+        assert_eq!(
+            ctrl.ops.events,
+            vec!["stage_p4_tail:false:Some(LowVoltage):false", "p3_ro"]
+        );
 
-        // Cancelled powerdown -> ACC-ON recovery re-arms staging for the next real shutdown.
+        // Retraction while `acc_on == false` (e.g. Reverse wake during storage barrier) MUST reset
+        // `shutdown_tail_staged` AND resume `p3_rw` so the post-Reverse shutdown stages cleanly!
         ctrl.ops.events.clear();
-        ctrl.recover_on_acc_on(true, true, &mut flight, 500);
-        assert!(ctrl.finish_powerdown_diag(&mut flight, 900));
+        ctrl.reset_shutdown_tail_staged();
+        ctrl.recover_on_acc_on(false, true, &mut flight, 500);
+        ctrl.stage_p4_shutdown_tail_for_powerdown(
+            false,
+            &mut flight,
+            900,
+            Some(ShutdownReason::AccOff),
+            true,
+        );
         ctrl.quiesce_p3_for_powerdown(false);
-        assert_eq!(ctrl.ops.events, vec!["p3_rw", "stage_p4_tail", "p3_ro"]);
+        assert_eq!(
+            ctrl.ops.events,
+            vec!["p3_rw", "stage_p4_tail:false:Some(AccOff):true", "p3_ro"]
+        );
     }
 }
