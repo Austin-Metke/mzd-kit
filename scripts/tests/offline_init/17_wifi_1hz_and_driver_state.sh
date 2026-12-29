@@ -278,3 +278,223 @@ else
     fail "Wave 27 atomic driver_state validation (21v-5): failed (rc=${W27_DS_RC} json=${W27_DS_JSON_OK})"
 fi
 
+# 21ab: Per-unit Wi-Fi SoftAP MAC suffix (`-XXXX`), 32-byte truncation, explicit override verbatim,
+#       invalid/zero/symlink MAC fail-safe fallback, BT alias stability, zero-fork lowercase hex,
+#       and end-to-end parity between `lib-init-radio.sh` (`hostapd.conf` + `/tmp/mzd-wifi-ssid`)
+#       and `cprxd.sh` (`CPRX_SSID`) even when `/tmp/mzd-wifi-ssid` is absent.
+SSID_MAC_DIR="${TMP_ROOT}/ssid-mac-suffix"
+mkdir -p "${SSID_MAC_DIR}/etc-gl" "${SSID_MAC_DIR}/etc-ovr" "${SSID_MAC_DIR}/etc-ovr32" \
+    "${SSID_MAC_DIR}/etc-ovr-sym" "${SSID_MAC_DIR}/etc-long" "${SSID_MAC_DIR}/etc-space27" \
+    "${SSID_MAC_DIR}/etc-exact27" "${SSID_MAC_DIR}/etc-empty" "${SSID_MAC_DIR}/macs" \
+    "${SSID_MAC_DIR}/real-sysfs/net/wlan0" "${SSID_MAC_DIR}/sys-class-net"
+
+printf '[guest]\nname = "Greenlight 2.0.0"\n' > "${SSID_MAC_DIR}/etc-gl/guest.toml"
+printf '  Custom Bench AP\r\nIgnored\n' > "${SSID_MAC_DIR}/etc-ovr/wifi-ssid"
+printf '[guest]\nname = "Greenlight 2.0.0"\n' > "${SSID_MAC_DIR}/etc-ovr/guest.toml"
+printf '12345678901234567890123456789012\n' > "${SSID_MAC_DIR}/etc-ovr32/wifi-ssid"
+printf '[guest]\nname = "Greenlight 2.0.0"\n' > "${SSID_MAC_DIR}/etc-ovr32/guest.toml"
+printf 'Symlink-Override-SSID\n' > "${SSID_MAC_DIR}/ovr-sym-target"
+ln -s "${SSID_MAC_DIR}/ovr-sym-target" "${SSID_MAC_DIR}/etc-ovr-sym/wifi-ssid"
+printf '[guest]\nname = "Greenlight 2.0.0"\n' > "${SSID_MAC_DIR}/etc-ovr-sym/guest.toml"
+printf '[guest]\nname = "Supercalifragilisticexpialidocious Dashboard"\n' > "${SSID_MAC_DIR}/etc-long/guest.toml"
+printf '[guest]\nname = "Alpha Beta Gamma Tes One"\n' > "${SSID_MAC_DIR}/etc-space27/guest.toml"
+printf '[guest]\nname = "123456789012345678901"\n' > "${SSID_MAC_DIR}/etc-exact27/guest.toml"
+
+printf '7c:ec:79:7b:8b:77\n' > "${SSID_MAC_DIR}/macs/unit1"
+printf '7c:66:9d:b1:08:c9\n' > "${SSID_MAC_DIR}/macs/unit2"
+printf '7C:66:9D:B1:0A:0F' > "${SSID_MAC_DIR}/macs/upper-nonl"
+printf '00:00:00:00:00:00\n' > "${SSID_MAC_DIR}/macs/zero"
+printf 'ff:ff:ff:ff:ff:ff\n' > "${SSID_MAC_DIR}/macs/bcast"
+printf 'not-a-valid-mac\n' > "${SSID_MAC_DIR}/macs/invalid"
+: > "${SSID_MAC_DIR}/macs/empty"
+ln -s "${SSID_MAC_DIR}/macs/unit1" "${SSID_MAC_DIR}/macs/symlink"
+
+# Real-Linux sysfs layout: `/sys/class/net/wlan0` is a symlink to device dir, `address` is regular.
+printf '7c:ec:79:7b:8b:77\n' > "${SSID_MAC_DIR}/real-sysfs/net/wlan0/address"
+ln -s "${SSID_MAC_DIR}/real-sysfs/net/wlan0" "${SSID_MAC_DIR}/sys-class-net/wlan0"
+
+assert_eq "$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-gl' '${SSID_MAC_DIR}/macs/unit1'")" \
+    "Mazda Greenlight-8B77" "Wi-Fi SSID MAC suffix (21ab-1): unit1 7c:ec:79:7b:8b:77 -> Mazda Greenlight-8B77"
+assert_eq "$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-gl' '${SSID_MAC_DIR}/macs/unit2'")" \
+    "Mazda Greenlight-08C9" "Wi-Fi SSID MAC suffix (21ab-1): unit2 7c:66:9d:b1:08:c9 -> Mazda Greenlight-08C9 (leading zero + uppercase)"
+assert_eq "$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-empty' '${SSID_MAC_DIR}/macs/upper-nonl'")" \
+    "Mazda Connect-0A0F" "Wi-Fi SSID MAC suffix (21ab-1): default fallback + no-newline MAC -> Mazda Connect-0A0F"
+assert_eq "$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-gl' '${SSID_MAC_DIR}/sys-class-net/wlan0/address'")" \
+    "Mazda Greenlight-8B77" "Wi-Fi SSID MAC suffix (21ab-1): sysfs symlinked wlan0 dir with regular address file resolves cleanly"
+assert_eq "$(MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" sh -c ". '${INIT_DIR}/lib-identity.sh'; mzd_resolve_bt_alias '${SSID_MAC_DIR}/no-run' '${SSID_MAC_DIR}/etc-gl'")" \
+    "Mazda Greenlight" "Wi-Fi SSID MAC suffix (21ab-1): Bluetooth friendly name stays unsuffixed Mazda Greenlight"
+
+# Explicit override honored verbatim without MAC suffix; symlinked override rejected fail-closed.
+assert_eq "$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-ovr' '${SSID_MAC_DIR}/macs/unit1'")" \
+    "Custom Bench AP" "Wi-Fi SSID MAC suffix (21ab-2): explicit /etc/mzd/wifi-ssid override honored verbatim without suffix"
+assert_eq "$(CPRXD_SOURCE_ONLY=1 MZD_INIT_DIR="$INIT_DIR" sh -c ". '$CPRXD_HOOK'; _cprx_resolve_wifi_ssid '${SSID_MAC_DIR}/no-tmp' '${SSID_MAC_DIR}/etc-ovr' '${SSID_MAC_DIR}/macs/unit1'")" \
+    "Custom Bench AP" "Wi-Fi SSID MAC suffix (21ab-2): cprxd.sh honors explicit /etc/mzd/wifi-ssid override verbatim without suffix"
+assert_eq "$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-ovr32' '${SSID_MAC_DIR}/macs/unit1'")" \
+    "12345678901234567890123456789012" "Wi-Fi SSID MAC suffix (21ab-2): 32-byte explicit /etc/mzd/wifi-ssid preserved verbatim"
+assert_eq "$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-ovr-sym' '${SSID_MAC_DIR}/macs/unit1'")" \
+    "Mazda Greenlight-8B77" "Wi-Fi SSID MAC suffix (21ab-2): symlinked /etc/mzd/wifi-ssid rejected, falls through to guest.toml + suffix"
+
+# IEEE 802.11 32-byte cap: long base trimmed to <= 27 bytes (trailing space stripped) + '-XXXX'.
+SSID_LONG_VAL=$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-long' '${SSID_MAC_DIR}/macs/unit1'")
+SSID_LONG_CP=$(CPRXD_SOURCE_ONLY=1 MZD_INIT_DIR="$INIT_DIR" sh -c ". '$CPRXD_HOOK'; _cprx_resolve_wifi_ssid '${SSID_MAC_DIR}/no-tmp' '${SSID_MAC_DIR}/etc-long' '${SSID_MAC_DIR}/macs/unit1'")
+SSID_SP27_VAL=$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-space27' '${SSID_MAC_DIR}/macs/unit1'")
+SSID_SP27_CP=$(CPRXD_SOURCE_ONLY=1 MZD_INIT_DIR="$INIT_DIR" sh -c ". '$CPRXD_HOOK'; _cprx_resolve_wifi_ssid '${SSID_MAC_DIR}/no-tmp' '${SSID_MAC_DIR}/etc-space27' '${SSID_MAC_DIR}/macs/unit1'")
+SSID_EX27_VAL=$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-exact27' '${SSID_MAC_DIR}/macs/unit2'")
+if [ "$SSID_LONG_VAL" = "Mazda Supercalifragilistice-8B77" ] && [ "${#SSID_LONG_VAL}" -eq 32 ] && [ "$SSID_LONG_CP" = "$SSID_LONG_VAL" ] \
+    && [ "$SSID_SP27_VAL" = "Mazda Alpha Beta Gamma Tes-8B77" ] && [ "${#SSID_SP27_VAL}" -le 32 ] && [ "$SSID_SP27_CP" = "$SSID_SP27_VAL" ] \
+    && [ "$SSID_EX27_VAL" = "Mazda 123456789012345678901-08C9" ] && [ "${#SSID_EX27_VAL}" -eq 32 ]; then
+    pass "Wi-Fi SSID MAC suffix (21ab-3): >27B truncation, trailing-space strip before '-', exact 27B+5B=32B boundary, and cprxd.sh parity verified"
+else
+    fail "Wi-Fi SSID MAC suffix (21ab-3): length/trim mismatch (long='${SSID_LONG_VAL}/${SSID_LONG_CP}' sp27='${SSID_SP27_VAL}/${SSID_SP27_CP}' ex27='${SSID_EX27_VAL}')"
+fi
+
+# Missing / invalid / zero / broadcast / empty / symlink wlan0 address -> clean unsuffixed fallback (never '-0000' or garbage).
+SSID_BAD_OK=1
+for _bad_mac in "${SSID_MAC_DIR}/macs/missing" "${SSID_MAC_DIR}/macs/zero" "${SSID_MAC_DIR}/macs/bcast" \
+    "${SSID_MAC_DIR}/macs/invalid" "${SSID_MAC_DIR}/macs/empty" "${SSID_MAC_DIR}/macs/symlink" ""; do
+    _got_gl=$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-gl' '${_bad_mac}'")
+    _got_df=$(sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-empty' '${_bad_mac}'")
+    if [ "$_got_gl" != "Mazda Greenlight" ] || [ "$_got_df" != "Mazda Connect" ]; then
+        SSID_BAD_OK=0
+    fi
+    if [ -n "$_bad_mac" ] && sh -c ". '${INIT_DIR}/lib-identity.sh'; mzd_wifi_ssid_mac_suffix '${_bad_mac}'" >/dev/null 2>&1; then
+        SSID_BAD_OK=0
+    fi
+done
+if [ "$SSID_BAD_OK" -eq 1 ]; then
+    pass "Wi-Fi SSID MAC suffix (21ab-4): missing/zero/broadcast/invalid/empty/symlink wlan0 MAC falls back cleanly without garbage or -0000"
+else
+    fail "Wi-Fi SSID MAC suffix (21ab-4): bad wlan0 MAC fallback check failed"
+fi
+
+# Zero-fork proof on lowercase hex MACs (`8b:77`, `08:c9`): 0 calls to `tr` or `awk`!
+: > "$W25C_SPY_LOG"
+SSID_ZF_1=$(PATH="${W25C_SPY_BIN}:${PATH}" sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-gl' '${SSID_MAC_DIR}/macs/unit1'")
+SSID_ZF_2=$(PATH="${W25C_SPY_BIN}:${PATH}" sh -c ". '${INIT_DIR}/lib-identity.sh'; resolve_wifi_ssid '${SSID_MAC_DIR}/etc-gl' '${SSID_MAC_DIR}/macs/unit2'")
+if [ "$SSID_ZF_1" = "Mazda Greenlight-8B77" ] && [ "$SSID_ZF_2" = "Mazda Greenlight-08C9" ] \
+    && [ ! -s "$W25C_SPY_LOG" ]; then
+    pass "Wi-Fi SSID MAC suffix (21ab-5): 0 external tr/awk forks when uppercasing lowercase hex octets (8b:77 -> 8B77, 08:c9 -> 08C9)"
+else
+    fail "Wi-Fi SSID MAC suffix (21ab-5): zero-fork check failed (zf1='${SSID_ZF_1}' zf2='${SSID_ZF_2}' spy='$(cat "$W25C_SPY_LOG" 2>/dev/null)')"
+fi
+
+# End-to-end parity: sandboxed `start_wifi_ap_stack` (`lib-init-radio.sh`) writes `/tmp/mzd-wifi-ssid` +
+# `/tmp/hostapd.conf`, and `cprxd.sh` exports exact matching `CPRX_SSID` BOTH without AND with `/tmp/mzd-wifi-ssid`!
+SSID_E2E="${SSID_MAC_DIR}/e2e"
+SSID_E2E_INIT="${SSID_MAC_DIR}/e2e-init"
+SSID_E2E_BIN="${SSID_MAC_DIR}/e2e-bin"
+mkdir -p "${SSID_E2E}/etc/mzd/services.d" "${SSID_E2E}/run/mzd-init" "${SSID_E2E}/tmp" \
+    "${SSID_E2E}/usr/sbin" "${SSID_E2E}/usr/bin" "${SSID_E2E}/bin" \
+    "${SSID_E2E}/proc/sys/net/ipv6/conf/wlan0" "${SSID_E2E}/sys/class/net/wlan0" \
+    "${SSID_E2E}/var/lib/bluetooth/7E:EC:79:7B:8B:76/E4:53:41:B8:C2:05" \
+    "${SSID_E2E}/var/lib/greenlight/carplay" "$SSID_E2E_INIT" "$SSID_E2E_BIN"
+
+printf '[guest]\nname = "Greenlight 2.0.0"\n' > "${SSID_E2E}/etc/mzd/guest.toml"
+printf '1\n' > "${SSID_E2E}/sys/class/net/wlan0/carrier"
+printf '0\n' > "${SSID_E2E}/proc/sys/net/ipv6/conf/wlan0/disable_ipv6"
+: > "${SSID_E2E}/run/mzd-init/persist-ready"
+printf 'StableCarPsk12345678\n' > "${SSID_E2E}/run/mzd-init/wifi-psk"
+printf '11\n' > "${SSID_E2E}/run/mzd-init/wifi-channel"
+printf '[LinkKey]\nKey=00112233445566778899AABBCCDDEEFF\n' > "${SSID_E2E}/var/lib/bluetooth/7E:EC:79:7B:8B:76/E4:53:41:B8:C2:05/info"
+printf 'HOMEKIT_PAIRED_BLOB_151B' > "${SSID_E2E}/var/lib/greenlight/carplay/homekit.bin"
+printf 'E4:53:41:B8:C2:05\n' > "${SSID_E2E}/var/lib/greenlight/carplay/bt-last.txt"
+chmod 700 "${SSID_E2E}/var/lib/greenlight/carplay"
+printf '#!/bin/sh\nexit 0\n' > "${SSID_E2E}/usr/sbin/hostapd"
+printf '#!/bin/sh\nexit 0\n' > "${SSID_E2E}/usr/bin/cprxd"
+printf '#!/bin/sh\nexit 0\n' > "${SSID_E2E}/bin/udhcpd"
+printf '#!/bin/sh\nexit 0\n' > "${SSID_E2E_BIN}/ip"
+printf '#!/bin/sh\nexit 0\n' > "${SSID_E2E_BIN}/usleep"
+chmod +x "${SSID_E2E}/usr/sbin/hostapd" "${SSID_E2E}/usr/bin/cprxd" "${SSID_E2E}/bin/udhcpd" \
+    "${SSID_E2E_BIN}/ip" "${SSID_E2E_BIN}/usleep"
+cp -f "${INIT_DIR}/lib-identity.sh" "${SSID_E2E_INIT}/lib-identity.sh"
+cat > "${SSID_E2E_INIT}/supervise.sh" << 'SSID_SUP_EOF'
+#!/bin/sh
+printf 'CPRX_SSID=%s\nCPRX_NAME=%s\n' "${CPRX_SSID:-}" "${CPRX_NAME:-}" > "${CPRX_ROOT}/captured.env"
+exit 0
+SSID_SUP_EOF
+chmod +x "${SSID_E2E_INIT}/supervise.sh"
+
+# Start with invalid 00:00:00:00:00:00 MAC, then populate real unit1 MAC on tick 2 to verify wait loop!
+printf '00:00:00:00:00:00\n' > "${SSID_E2E}/sys/class/net/wlan0/address"
+SSID_TICK_FILE="${SSID_E2E}/usleep.ticks"
+printf '0\n' > "$SSID_TICK_FILE"
+cat > "${SSID_E2E_BIN}/usleep" << SSID_USL_EOF
+#!/bin/sh
+n=\$(cat "${SSID_TICK_FILE}" 2>/dev/null || echo 0)
+n=\$((n + 1))
+printf '%s\n' "\$n" > "${SSID_TICK_FILE}"
+if [ "\$n" -ge 2 ]; then
+    printf '7c:ec:79:7b:8b:77\n' > "${SSID_E2E}/sys/class/net/wlan0/address"
+fi
+exit 0
+SSID_USL_EOF
+chmod +x "${SSID_E2E_BIN}/usleep"
+
+# Rewrite root-anchored paths in a temp copy of lib-init-radio.sh to exercise start_wifi_ap_stack live.
+sed \
+    -e "s|/run/mzd-init|${SSID_E2E}/run/mzd-init|g" \
+    -e "s|/tmp/mzd-wifi-ssid|${SSID_E2E}/tmp/mzd-wifi-ssid|g" \
+    -e "s|/tmp/hostapd|${SSID_E2E}/tmp/hostapd|g" \
+    -e "s|/tmp/udhcpd|${SSID_E2E}/tmp/udhcpd|g" \
+    -e "s|/sys/class/net/wlan0|${SSID_E2E}/sys/class/net/wlan0|g" \
+    -e "s|/proc/sys/net/ipv6/conf/wlan0|${SSID_E2E}/proc/sys/net/ipv6/conf/wlan0|g" \
+    -e "s|/etc/mzd|${SSID_E2E}/etc/mzd|g" \
+    -e "s|/usr/sbin/hostapd|${SSID_E2E}/usr/sbin/hostapd|g" \
+    -e "s|/bin/udhcpd|${SSID_E2E}/bin/udhcpd|g" \
+    -e "s|/var/lib/bluetooth|${SSID_E2E}/var/lib/bluetooth|g" \
+    "${INIT_DIR}/lib-init-radio.sh" > "${SSID_E2E}/lib-init-radio.sandbox.sh"
+
+SSID_WAP_RC=0
+PATH="${SSID_E2E_BIN}:${PATH}" sh -c "
+    MZD_WIFI_CHANNEL=11
+    MZD_WIFI_AUTO_CHANNEL=0
+    MZD_VAULT_PRESTAGED=1
+    MZD_VERBOSE=0
+    INIT_DIR='${SSID_E2E_INIT}'
+    . '${INIT_DIR}/lib-identity.sh'
+    . '${INIT_DIR}/lib-boot-radio.sh'
+    init_log() { :; }
+    boot_stage() { :; }
+    ensure_shared_wifi_psk() { printf '%s\n' 'StableCarPsk12345678'; }
+    generate_udhcpd_conf() { return 1; }
+    udhcpd_fast_args() { return 1; }
+    run_at_nice() { shift; \"\$@\"; }
+    write_sysctl() { :; }
+    apply_irq_affinity() { :; }
+    . '${SSID_E2E}/lib-init-radio.sandbox.sh'
+    start_wifi_ap_stack 0
+" >/dev/null 2>&1 || SSID_WAP_RC=$?
+
+SSID_TMP_PUB=$(cat "${SSID_E2E}/tmp/mzd-wifi-ssid" 2>/dev/null || true)
+SSID_HAP_LINE=$(grep '^ssid=' "${SSID_E2E}/tmp/hostapd.conf" 2>/dev/null | head -n 1 || true)
+SSID_WAIT_TICKS=$(cat "$SSID_TICK_FILE" 2>/dev/null || echo 0)
+
+# Run cprxd.sh WITH /tmp/mzd-wifi-ssid ABSENT (race-before-publish simulation) AND PRESENT!
+rm -f "${SSID_E2E}/tmp/mzd-wifi-ssid" "${SSID_E2E}/captured.env"
+SSID_CP_NOTMP_RC=0
+MZD_INIT_DIR="$SSID_E2E_INIT" CPRX_ROOT="$SSID_E2E" MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" \
+    sh "$CPRXD_HOOK" >/dev/null 2>&1 || SSID_CP_NOTMP_RC=$?
+SSID_CP_NOTMP_ENV=$(cat "${SSID_E2E}/captured.env" 2>/dev/null || true)
+
+printf '%s\n' "$SSID_TMP_PUB" > "${SSID_E2E}/tmp/mzd-wifi-ssid"
+rm -f "${SSID_E2E}/captured.env"
+SSID_CP_WITHTMP_RC=0
+MZD_INIT_DIR="$SSID_E2E_INIT" CPRX_ROOT="$SSID_E2E" MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" \
+    sh "$CPRXD_HOOK" >/dev/null 2>&1 || SSID_CP_WITHTMP_RC=$?
+SSID_CP_WITHTMP_ENV=$(cat "${SSID_E2E}/captured.env" 2>/dev/null || true)
+
+if [ "$SSID_WAP_RC" -eq 0 ] \
+    && [ "$SSID_WAIT_TICKS" -ge 2 ] \
+    && [ "$SSID_TMP_PUB" = "Mazda Greenlight-8B77" ] \
+    && [ "$SSID_HAP_LINE" = "ssid=Mazda Greenlight-8B77" ] \
+    && [ "$SSID_CP_NOTMP_RC" -eq 0 ] \
+    && printf '%s\n' "$SSID_CP_NOTMP_ENV" | grep -Fxq 'CPRX_SSID=Mazda Greenlight-8B77' \
+    && printf '%s\n' "$SSID_CP_NOTMP_ENV" | grep -Fxq 'CPRX_NAME=Mazda Greenlight' \
+    && [ "$SSID_CP_WITHTMP_RC" -eq 0 ] \
+    && printf '%s\n' "$SSID_CP_WITHTMP_ENV" | grep -Fxq 'CPRX_SSID=Mazda Greenlight-8B77' \
+    && printf '%s\n' "$SSID_CP_WITHTMP_ENV" | grep -Fxq 'CPRX_NAME=Mazda Greenlight'; then
+    pass "Wi-Fi SSID MAC suffix end-to-end parity (21ab-6): start_wifi_ap_stack waits for valid wlan0 MAC before publishing /tmp/mzd-wifi-ssid + hostapd.conf (Mazda Greenlight-8B77), matching cprxd.sh both with and without /tmp/mzd-wifi-ssid"
+else
+    fail "Wi-Fi SSID MAC suffix end-to-end parity (21ab-6): failed (wap_rc=${SSID_WAP_RC} ticks=${SSID_WAIT_TICKS} tmp='${SSID_TMP_PUB}' hap='${SSID_HAP_LINE}' notmp_rc=${SSID_CP_NOTMP_RC} notmp='${SSID_CP_NOTMP_ENV}' withtmp_rc=${SSID_CP_WITHTMP_RC} withtmp='${SSID_CP_WITHTMP_ENV}')"
+fi
+

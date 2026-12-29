@@ -10,21 +10,24 @@
 start_wifi_ap_stack() {
     _wap_nice="${1:-0}"
     mkdir /run/mzd-init/wifi-ap.lock 2>/dev/null || return 0
-    # Resolve & publish AP SSID immediately (depends only on RO `/etc/mzd/{wifi-ssid,guest.toml}`,
-    # zero `wlan0`/`persist-ready` dependency) so parallel `cprxd.sh` reads `/tmp/mzd-wifi-ssid`
-    # directly with zero `guest.toml` re-parse!
-    WIFI_SSID=$(resolve_wifi_ssid /etc/mzd)
+    i=0
+    while [ "$i" -lt 500 ]; do
+        if [ -d /sys/class/net/wlan0 ] \
+            && _mzd_id_read_token_into /sys/class/net/wlan0/address \
+            && validate_bt_mac "$_MZD_ID_TOKEN"; then
+            break
+        fi
+        usleep 10000
+        i=$((i + 1))
+    done
+    # Resolve & atomically publish AP SSID strictly after wlan0's hardware MAC is readable so
+    # derived SSIDs include their deterministic per-unit `-XXXX` suffix and match `cprxd.sh` 1:1.
+    WIFI_SSID=$(resolve_wifi_ssid /etc/mzd /sys/class/net/wlan0/address)
     [ -n "$WIFI_SSID" ] || WIFI_SSID="Mazda Connect"
     if [ ! -L /tmp/mzd-wifi-ssid ] && [ ! -L /tmp/mzd-wifi-ssid.tmp ]; then
         printf '%s\n' "$WIFI_SSID" > /tmp/mzd-wifi-ssid.tmp 2>/dev/null \
             && mv -f /tmp/mzd-wifi-ssid.tmp /tmp/mzd-wifi-ssid 2>/dev/null || true
     fi
-    i=0
-    while [ "$i" -lt 500 ]; do
-        [ -d /sys/class/net/wlan0 ] && break
-        usleep 10000
-        i=$((i + 1))
-    done
     if [ -d /sys/class/net/wlan0 ]; then
         # Disable IPv6 (`disable_ipv6=1`) strictly on isolated local CarPlay SoftAP wlan0 BEFORE
         # bringing the link UP so iOS negotiates IPv4 CarPlay and preserves WMM AC_VO (0xC0) QoS

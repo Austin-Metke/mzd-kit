@@ -85,15 +85,20 @@ _cprx_resolve_local_os_bt_alias() { mzd_resolve_local_os_bt_alias "${1:-${CPRX_R
 resolve_cprx_bt_alias() {
     mzd_resolve_bt_alias "${1:-${MZD_INIT_RUN_DIR:-${CPRX_ROOT}/run/mzd-init}}" "${2:-${CPRX_ROOT}/etc/mzd}"
 }
-_cprx_derive_wifi_ssid_from_os_name() { derive_wifi_ssid_from_os_name "$1"; }
+_cprx_derive_wifi_ssid_from_os_name() { derive_wifi_ssid_from_os_name "$1" "${2:-32}"; }
 _cprx_resolve_wifi_ssid() {
     _rs_tmp="${1:-${CPRX_ROOT}/tmp/mzd-wifi-ssid}"
     _rs_etc="${2:-${CPRX_ROOT}/etc/mzd}"
+    if [ "$#" -ge 3 ]; then
+        _rs_wlan="$3"
+    else
+        _rs_wlan="${CPRX_ROOT}/sys/class/net/wlan0/address"
+    fi
     if _rs_s=$(mzd_read_ssid_file "$_rs_tmp"); then
         printf '%s\n' "$_rs_s"
         return 0
     fi
-    resolve_wifi_ssid "$_rs_etc"
+    resolve_wifi_ssid "$_rs_etc" "$_rs_wlan"
 }
 _cprx_compute_bt_mac_from_wlan_mac() { compute_bt_mac_from_wlan_mac "$1"; }
 _cprx_find_bt_adapter_mac() { find_expected_bt_adapter_mac "$1" "$2"; }
@@ -309,7 +314,7 @@ if [ -z "$cp_psk" ]; then
     done
 fi
 
-cp_ssid=$(_cprx_resolve_wifi_ssid "${CPRX_ROOT}/tmp/mzd-wifi-ssid" "${CPRX_ROOT}/etc/mzd")
+cp_ssid=$(_cprx_resolve_wifi_ssid "${CPRX_ROOT}/tmp/mzd-wifi-ssid" "${CPRX_ROOT}/etc/mzd" "$WLAN_ADDR_PATH")
 [ -n "$cp_ssid" ] || cp_ssid="Mazda Connect"
 
 # Eliminate cold-boot wait for `mzdd`'s `/run/mzd-init/bt-name` whenever a deterministic local

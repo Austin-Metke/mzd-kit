@@ -279,7 +279,7 @@ W13_CP_VAULT_BT=$(CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; _cprx_find_last_pa
 if [ "$W13_CP_RC" -eq 0 ] \
     && grep -Fxq "CPRX_HOMEKIT=${W13_CP}/var/lib/greenlight/carplay/homekit.bin" "${W13_CP}/captured.env" \
     && grep -Fxq "CPRX_NAME=Mazda Greenlight" "${W13_CP}/captured.env" \
-    && grep -Fq 'CPRXD_LAUNCH: ssid=Mazda Connect channel=11 source=wifi-channel bssid=0c:d9:c1:8d:89:38 bt_mac=0E:D9:C1:8D:89:37 alias=Mazda Greenlight' "${W13_CP}/tmp/cprxd.log" \
+    && grep -Fq 'CPRXD_LAUNCH: ssid=Mazda Connect-8938 channel=11 source=wifi-channel bssid=0c:d9:c1:8d:89:38 bt_mac=0E:D9:C1:8D:89:37 alias=Mazda Greenlight' "${W13_CP}/tmp/cprxd.log" \
     && [ "$W13_NOPSK_RC" -eq 0 ] && [ "${#W13_NOPSK_VAL}" -ge 16 ] \
     && [ "$W13_CP_B00" = "0E:D9:C1:8D:88:FF" ] && [ "$W13_CP_B00" = "$W13_LB_B00" ] \
     && [ "$W13_LB_NONL" = "0E:D9:C1:8D:89:37" ] && [ "$W13_CP_NONL" = "$W13_LB_NONL" ] \

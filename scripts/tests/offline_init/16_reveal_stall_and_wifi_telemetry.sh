@@ -16,31 +16,37 @@ mkdir -p "${W25C_DIR}"
 
 # 21u-1: `p4 remount,rw` stays strictly AFTER `wait_for_guest_first_frame` AND `ensure_full_runtime_lib`
 #        (0 ms delay on `MZD_EARLY_RADIO=1`, 150 ms on `MZD_EARLY_RADIO=0`), AND `start_wifi_ap_stack`
-#        resolves & atomically publishes `/tmp/mzd-wifi-ssid` BEFORE waiting for `/sys/class/net/wlan0`!
+#        waits for `/sys/class/net/wlan0` + valid `wlan0/address` BEFORE resolving & atomically
+#        publishing `/tmp/mzd-wifi-ssid` (and publishes it BEFORE `persist-ready` and `hostapd.conf`).
 W25C_ENSURE_POST_LN=$(awk -v min="${W25_GUEST_GATE_LN:-0}" 'NR > min && /^ensure_full_runtime_lib$/ { print NR; exit }' "${INIT_DIR}/init")
 W25C_PROM0_LN=$(awk -v min="${W25_GUEST_GATE_LN:-0}" 'NR > min && /^[[:space:]]*launch_p4_rw_promotion 0$/ { print NR; exit }' "${INIT_DIR}/init")
 W25C_PROM150_LN=$(awk -v min="${W25_GUEST_GATE_LN:-0}" 'NR > min && /^[[:space:]]*launch_p4_rw_promotion 150000$/ { print NR; exit }' "${INIT_DIR}/init")
+W25C_WAP_WLAN_WAIT_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /_mzd_id_read_token_into \/sys\/class\/net\/wlan0\/address/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
+W25C_WAP_RESOLVE_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /resolve_wifi_ssid \/etc\/mzd \/sys\/class\/net\/wlan0\/address/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
 W25C_WAP_SSID_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /mv -f \/tmp\/mzd-wifi-ssid\.tmp \/tmp\/mzd-wifi-ssid/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
-W25C_WAP_WLAN_WAIT_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /\[ -d \/sys\/class\/net\/wlan0 \] && break/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
+W25C_WAP_PERSIST_LN=$(awk '/^start_wifi_ap_stack\(\)/{p=1} p && /\[ -f \/run\/mzd-init\/persist-ready \] && break/{print NR; exit}' "${INIT_DIR}/lib-init-radio.sh")
 if [ -n "$W25C_ENSURE_POST_LN" ] && [ -n "$W25C_PROM0_LN" ] && [ -n "$W25C_PROM150_LN" ] \
     && [ "$W25C_PROM0_LN" -gt "$W25C_ENSURE_POST_LN" ] \
     && [ "$W25C_PROM150_LN" -gt "$W25C_PROM0_LN" ] \
-    && [ -n "$W25C_WAP_SSID_LN" ] && [ -n "$W25C_WAP_WLAN_WAIT_LN" ] \
-    && [ "$W25C_WAP_SSID_LN" -lt "$W25C_WAP_WLAN_WAIT_LN" ]; then
-    pass "Wave 25C p4 post-warmed & early SSID publish (21u-1): launch_p4_rw_promotion 0/150000 strictly post-guest-warmed & post-ensure_full_runtime_lib, and start_wifi_ap_stack publishes /tmp/mzd-wifi-ssid before wlan0 wait"
+    && [ -n "$W25C_WAP_WLAN_WAIT_LN" ] && [ -n "$W25C_WAP_RESOLVE_LN" ] \
+    && [ -n "$W25C_WAP_SSID_LN" ] && [ -n "$W25C_WAP_PERSIST_LN" ] \
+    && [ "$W25C_WAP_RESOLVE_LN" -gt "$W25C_WAP_WLAN_WAIT_LN" ] \
+    && [ "$W25C_WAP_SSID_LN" -gt "$W25C_WAP_RESOLVE_LN" ] \
+    && [ "$W25C_WAP_SSID_LN" -lt "$W25C_WAP_PERSIST_LN" ]; then
+    pass "Wave 25C p4 post-warmed & MAC-ready SSID publish (21u-1): launch_p4_rw_promotion 0/150000 strictly post-guest-warmed & post-ensure_full_runtime_lib, and start_wifi_ap_stack waits for wlan0/address before publishing /tmp/mzd-wifi-ssid"
 else
-    fail "Wave 25C p4 post-warmed & early SSID publish (21u-1): failed (ensure=${W25C_ENSURE_POST_LN:-?} p0=${W25C_PROM0_LN:-?} p150=${W25C_PROM150_LN:-?} ssid_ln=${W25C_WAP_SSID_LN:-?} wlan_ln=${W25C_WAP_WLAN_WAIT_LN:-?})"
+    fail "Wave 25C p4 post-warmed & MAC-ready SSID publish (21u-1): failed (ensure=${W25C_ENSURE_POST_LN:-?} p0=${W25C_PROM0_LN:-?} p150=${W25C_PROM150_LN:-?} wlan_ln=${W25C_WAP_WLAN_WAIT_LN:-?} res_ln=${W25C_WAP_RESOLVE_LN:-?} ssid_ln=${W25C_WAP_SSID_LN:-?} persist_ln=${W25C_WAP_PERSIST_LN:-?})"
 fi
 
 # 21u-2: Spy `tr`/`awk`/`usleep`/`sleep` behavioral proof on `cprxd.sh`:
 #   (a) Real Greenlight-style `/etc/mzd/guest.toml` (with UTF-8 comment) and NO `/run/mzd-init/bt-name`
 #       and NO `/tmp/mzd-wifi-ssid` -> 0 calls to `tr`, `awk`, `usleep`, `sleep` AND resolves
-#       `CPRX_SSID=Mazda Greenlight` + `CPRX_NAME=Mazda Greenlight`!
+#       `CPRX_SSID=Mazda Greenlight-8938` + `CPRX_NAME=Mazda Greenlight`!
 #   (b) Pre-published `/tmp/mzd-wifi-ssid` + `/etc/mzd/bt-name` -> 0 calls to `tr`/`awk`/`usleep`/`sleep`
 #       and honors separate Wi-Fi SSID vs BT alias!
 #   (c) Completely absent local alias sources (no `guest.toml`/`os-name`/`bt-name`/`/run/mzd-init/bt-name`)
 #       with unset `CPRX_BT_NAME_WAIT_TICKS` -> bounded to EXACTLY 3 `usleep` ticks (<= 30 ms, NOT 200 ms!)
-#       and falls back to `"Mazda Connect"`!
+#       and falls back to `"Mazda Connect-8938"` SSID + `"Mazda Connect"` BT alias!
 W25C_SPY_BIN="${W25C_DIR}/spy-bin"
 W25C_SPY_LOG="${W25C_DIR}/spy.log"
 mkdir -p "$W25C_SPY_BIN"
@@ -102,7 +108,7 @@ W25C_A_SPY=$(cat "$W25C_SPY_LOG" 2>/dev/null || true)
 W25C_A_ENV=$(cat "${W25C_CP}/captured.env" 2>/dev/null || true)
 
 # (b) /tmp/mzd-wifi-ssid + /etc/mzd/bt-name present -> 0 forks & 0 sleeps, separate SSID vs BT alias!
-printf 'Mazda Greenlight\n' > "${W25C_CP}/tmp/mzd-wifi-ssid"
+printf 'Mazda Greenlight-8938\n' > "${W25C_CP}/tmp/mzd-wifi-ssid"
 printf 'My Custom Mazda\n' > "${W25C_CP}/etc/mzd/bt-name"
 rm -f "${W25C_CP}/captured.env"
 : > "$W25C_SPY_LOG"
@@ -133,14 +139,14 @@ W25C_C_NONUSLEEP=$(grep -cv '^usleep 10000$' "$W25C_SPY_LOG" 2>/dev/null || true
 W25C_C_ENV=$(cat "${W25C_CP}/captured.env" 2>/dev/null || true)
 
 if [ "$W25C_A_RC" -eq 0 ] && [ -z "$W25C_A_SPY" ] \
-    && printf '%s\n' "$W25C_A_ENV" | grep -Fxq 'CPRX_SSID=Mazda Greenlight' \
+    && printf '%s\n' "$W25C_A_ENV" | grep -Fxq 'CPRX_SSID=Mazda Greenlight-8938' \
     && printf '%s\n' "$W25C_A_ENV" | grep -Fxq 'CPRX_NAME=Mazda Greenlight' \
     && printf '%s\n' "$W25C_A_ENV" | grep -Fxq 'CPRX_BT_ALIAS=Mazda Greenlight' \
     && [ "$W25C_B_RC" -eq 0 ] && [ -z "$W25C_B_SPY" ] \
-    && printf '%s\n' "$W25C_B_ENV" | grep -Fxq 'CPRX_SSID=Mazda Greenlight' \
+    && printf '%s\n' "$W25C_B_ENV" | grep -Fxq 'CPRX_SSID=Mazda Greenlight-8938' \
     && printf '%s\n' "$W25C_B_ENV" | grep -Fxq 'CPRX_NAME=My Custom Mazda' \
     && [ "$W25C_C_RC" -eq 0 ] && [ "$W25C_C_TICKS" -eq 3 ] && [ "$W25C_C_NONUSLEEP" -eq 0 ] \
-    && printf '%s\n' "$W25C_C_ENV" | grep -Fxq 'CPRX_SSID=Mazda Connect' \
+    && printf '%s\n' "$W25C_C_ENV" | grep -Fxq 'CPRX_SSID=Mazda Connect-8938' \
     && printf '%s\n' "$W25C_C_ENV" | grep -Fxq 'CPRX_NAME=Mazda Connect'; then
     pass "Wave 25C cprxd.sh zero-fork/zero-sleep fast path (21u-2): 0 tr/awk/usleep calls with guest.toml or bt-name/mzd-wifi-ssid, and <=30 ms (3-tick) bounded wait when all local alias sources are absent"
 else
@@ -165,7 +171,7 @@ W25C_CRLF=$(MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" CPRXD_SOURCE_ONLY=1 sh -c ".
 W25C_OSN=$(MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; resolve_cprx_bt_alias '${W25C_MAT}/empty-run' '${W25C_MAT}/osname'")
 W25C_OSSYM=$(MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; resolve_cprx_bt_alias '${W25C_MAT}/empty-run' '${W25C_MAT}/os-sym'")
 W25C_LONG_BT=$(MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; resolve_cprx_bt_alias '${W25C_MAT}/empty-run' '${W25C_MAT}/long'")
-W25C_LONG_SSID=$(CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; _cprx_resolve_wifi_ssid '${W25C_MAT}/no-tmp' '${W25C_MAT}/long'")
+W25C_LONG_SSID=$(CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; _cprx_resolve_wifi_ssid '${W25C_MAT}/no-tmp' '${W25C_MAT}/long' ''")
 W25C_RUNSYM=$(MZD_BT_NAME="" MZD_INSTALLED_OS_NAME="" CPRXD_SOURCE_ONLY=1 sh -c ". '$CPRXD_HOOK'; resolve_cprx_bt_alias '${W25C_MAT}/run-sym' '${W25C_MAT}/crlf'")
 
 if [ "$W25C_SQ" = "Mazda Hello CMU" ] \

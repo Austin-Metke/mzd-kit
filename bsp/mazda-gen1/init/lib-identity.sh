@@ -367,9 +367,30 @@ sanitize_wifi_ssid() {
     printf '%s\n' "$_ws"
 }
 
-# Derive an OS-agnostic 802.11 AP SSID (`<= 32` printable ASCII bytes) from an OS display name.
+# Derive an OS-agnostic 802.11 AP SSID (`<= $2` printable ASCII bytes, default 32) from an OS display name.
 derive_wifi_ssid_from_os_name() {
-    mzd_derive_mazda_name "$1" 32
+    mzd_derive_mazda_name "$1" "${2:-32}"
+}
+
+# Extract uppercase 4-hex-char suffix from the last 2 octets of a wlan0 MAC file into
+# `_MZD_SSID_SUFFIX` (0 external forks; rejects symlinks, invalid, all-zero, and broadcast MACs).
+_mzd_read_wlan_ssid_suffix_into() {
+    _MZD_SSID_SUFFIX=""
+    [ -n "${1:-}" ] || return 1
+    _mzd_id_read_token_into "$1" || return 1
+    validate_bt_mac "$_MZD_ID_TOKEN" || return 1
+    _ws_o5="${_MZD_ID_TOKEN%:*}"
+    _ws_o5="${_ws_o5##*:}"
+    _ws_o6="${_MZD_ID_TOKEN##*:}"
+    _MZD_SSID_SUFFIX=$(printf '%02X%02X' "$((0x$_ws_o5))" "$((0x$_ws_o6))")
+    return 0
+}
+
+# Return uppercase 4-hex-char suffix from the last 2 octets of wlan0's hardware MAC (0 forks).
+# Fails closed (returns 1) on missing, symlinked, malformed, all-zero, or broadcast MACs.
+mzd_wifi_ssid_mac_suffix() {
+    _mzd_read_wlan_ssid_suffix_into "${1:-/sys/class/net/wlan0/address}" || return 1
+    printf '%s\n' "$_MZD_SSID_SUFFIX"
 }
 
 # Read single-line printable SSID (`<= 32` bytes) from a regular non-symlink file.
@@ -398,20 +419,33 @@ mzd_read_ssid_file() {
     printf '%s\n' "$_sf_s"
 }
 
-# Resolve Layer-1 Wi-Fi AP SSID (`/etc/mzd/wifi-ssid` -> `/etc/mzd/guest.toml` -> `"Mazda Connect"`).
+# Resolve Layer-1 Wi-Fi AP SSID (`/etc/mzd/wifi-ssid` verbatim override, else derived from
+# `/etc/mzd/guest.toml` or `"Mazda Connect"` with deterministic `-XXXX` suffix from the last
+# 2 octets of wlan0's hardware MAC, bounded to `<= 32` bytes).
 resolve_wifi_ssid() {
     _rw_etc="${1:-/etc/mzd}"
+    if [ "$#" -ge 2 ]; then
+        _rw_wlan="$2"
+    else
+        _rw_wlan="/sys/class/net/wlan0/address"
+    fi
     if _rw_s=$(mzd_read_ssid_file "${_rw_etc}/wifi-ssid"); then
         printf '%s\n' "$_rw_s"
         return 0
     fi
+    _rw_suf=""
+    _rw_max=32
+    if _mzd_read_wlan_ssid_suffix_into "$_rw_wlan"; then
+        _rw_suf="-${_MZD_SSID_SUFFIX}"
+        _rw_max=27
+    fi
+    _rw_base="Mazda Connect"
     if _rw_os=$(mzd_read_guest_name "${_rw_etc}/guest.toml"); then
-        if _rw_s=$(derive_wifi_ssid_from_os_name "$_rw_os"); then
-            printf '%s\n' "$_rw_s"
-            return 0
+        if _rw_s=$(derive_wifi_ssid_from_os_name "$_rw_os" "$_rw_max"); then
+            _rw_base="$_rw_s"
         fi
     fi
-    printf '%s\n' "Mazda Connect"
+    printf '%s%s\n' "$_rw_base" "$_rw_suf"
 }
 
 # Derive deterministic dual-boot-isolated Bluetooth BD_ADDR from wlan0 MAC:
