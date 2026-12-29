@@ -5,11 +5,11 @@
 <h1 align="center">mzd-kit</h1>
 
 <p align="center">
-  <strong>An unopinionated, standard set of APIs and tools for building your own Gen-1 Mazda OS from the ground up — exactly how you want, with zero lock-in.</strong>
+  <strong>Ground-up freedom, nothing in your way.</strong>
 </p>
 
 <p align="center">
-  <sub>Any language · Direct 60 fps DRM/GLES2 · Plain Linux root · No forced UI, compositor, or sandbox · Safe by default, overridable on purpose · Testable on your laptop</sub>
+  An unopinionated set of standard hardware APIs and tools for building your own Gen-1 Mazda OS from scratch. Your code owns the screen directly with native 60&nbsp;fps GPU rendering in Rust, C, C++, or whatever language you prefer — zero webviews, zero UI framework lock-in, and zero compositor tax. Build and test with confidence on your laptop so it works in the car with minimal back-and-forth — safe by default, and always with zero brick risk.
 </p>
 
 > [!WARNING]
