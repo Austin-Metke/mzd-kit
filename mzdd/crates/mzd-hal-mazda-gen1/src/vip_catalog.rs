@@ -2130,7 +2130,7 @@ pub const VIP_MSG_CATALOG: &[VipMsgEntry] = &[
         provenance: VipProvenance::DecodedStaticUnverified,
         car_observed: false,
         name: "RadioTuneSeekTx",
-        summary: "3 B [0xA0, 0x02/0x03/0x05/0x06, dir] TAU step tune, seek, quick-seek, and scan (bench TX verified; awaiting car TAU test)",
+        summary: "3 B [0xA0, 0x02/0x03/0x05/0x06, value] TAU step tune, seek, quick-seek, and scan (bench TX verified). Seek (0x03) uses 0x01 to stop, 0x02 to seek up, and 0x03 to seek down. FM seek up/down verified on a 2016 CX-5 (North American tuner, 74.00.324A).",
     },
     VipMsgEntry {
         msg_id: 0x0194,
