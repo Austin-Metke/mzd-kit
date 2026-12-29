@@ -13,7 +13,7 @@ keywords = ["automotive", "embedded", "ipc", "hal", "mazda"]
 categories = ["embedded", "hardware-support", "os::linux-apis"]
 
 [dependencies]
-mzd-protocol = { path = "../../../sdk/crates/mzd-protocol", version = "0.4.4" }
+mzd-protocol = { path = "../../../sdk/crates/mzd-protocol", version = "0.4.5" }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

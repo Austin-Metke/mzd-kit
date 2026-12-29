@@ -21,8 +21,8 @@ path = "src/main.rs"
 
 [dependencies]
 libc.workspace = true
-mzd-pack = { path = "../mzd-pack", version = "0.4.4" }
-mzd-protocol = { path = "../mzd-protocol", version = "0.4.4" }
+mzd-pack = { path = "../mzd-pack", version = "0.4.5" }
+mzd-protocol = { path = "../mzd-protocol", version = "0.4.5" }
 
 [lints]
 workspace = true
