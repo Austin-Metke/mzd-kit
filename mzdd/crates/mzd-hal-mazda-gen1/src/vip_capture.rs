@@ -2,7 +2,7 @@
 //! Bounded, zero-`serde` Renesas VIP SPI JSONL frame capture with per-MsgID throttling
 //! and targeted or full unthrottled bypass (for short ignition-start / single-shot capture).
 
-use crate::vip::VipMessage;
+use crate::vip::{VipMessage, MSG_GCC_TELEMETRY};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
@@ -11,8 +11,13 @@ use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
-/// Default per-`(dir, msg_id)` rate-limit window (`1000 ms` = 1 row/s per MsgID).
+/// Default per-`(dir, msg_id, sub_op)` rate-limit window (`1000 ms` = 1 row/s per stream).
+/// `0x0123` (`MSG_GCC_TELEMETRY`) is sub-keyed by its 2-byte GCC block ID so distinct as-built
+/// blocks arriving in bursts do not starve each other.
 pub const DEFAULT_VIP_CAPTURE_THROTTLE_MS: u64 = 1_000;
+/// Hard upper bound on distinct `(dir, 0x0123, Some(sub_op))` throttle slots so malformed or
+/// fuzz traffic cannot grow the throttle map unboundedly; overflow shares the `None` bucket.
+const MAX_GCC_SUBKEY_SLOTS: usize = 64;
 /// Default hard file-size cap (`4 MiB`) so captures can never exhaust `/tmp` or USB storage.
 pub const DEFAULT_VIP_CAPTURE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Upper safety ceiling (`64 MiB`) applied even if a caller passes a larger `--vip-capture-max-bytes`.
@@ -143,7 +148,8 @@ pub struct VipCaptureWriter {
     lines_written: u64,
     dropped_after_cap: u64,
     cap_reached: bool,
-    slots: BTreeMap<(VipCaptureDir, u16), ThrottleSlot>,
+    slots: BTreeMap<(VipCaptureDir, u16, Option<u16>), ThrottleSlot>,
+    gcc_subkey_slots: usize,
     line_buf: String,
 }
 
@@ -177,8 +183,32 @@ impl VipCaptureWriter {
             dropped_after_cap: 0,
             cap_reached: existing_len >= max_bytes,
             slots: BTreeMap::new(),
+            gcc_subkey_slots: 0,
             line_buf: String::with_capacity(128),
         })
+    }
+
+    #[inline]
+    fn throttle_key(
+        &self,
+        dir: VipCaptureDir,
+        msg: &VipMessage,
+    ) -> (VipCaptureDir, u16, Option<u16>) {
+        if msg.msg_id == MSG_GCC_TELEMETRY {
+            let payload = msg.payload_slice();
+            if payload.len() >= 2 {
+                // `0x0123` carries its 2-byte little-endian GCC sub-opcode at `payload[0..2]`
+                // (matching `vip/gcc.rs`: e.g. `[0x01, 0xbf]` = `0xBF01`).
+                let sub_op = u16::from_le_bytes([payload[0], payload[1]]);
+                let candidate = (dir, msg.msg_id, Some(sub_op));
+                if self.slots.contains_key(&candidate)
+                    || self.gcc_subkey_slots < MAX_GCC_SUBKEY_SLOTS
+                {
+                    return candidate;
+                }
+            }
+        }
+        (dir, msg.msg_id, None)
     }
 
     /// Record a VIP frame if allowed by the throttle policy and hard byte ceiling.
@@ -193,7 +223,7 @@ impl VipCaptureWriter {
         let suppressed = if bypass {
             0
         } else {
-            let key = (dir, msg.msg_id);
+            let key = self.throttle_key(dir, msg);
             match self.slots.get_mut(&key) {
                 Some(slot) if ts_ms.saturating_sub(slot.last_emit_ms) < self.throttle_ms => {
                     slot.suppressed = slot.suppressed.saturating_add(1);
@@ -206,6 +236,9 @@ impl VipCaptureWriter {
                     prev
                 }
                 None => {
+                    if key.2.is_some() {
+                        self.gcc_subkey_slots += 1;
+                    }
                     self.slots.insert(
                         key,
                         ThrottleSlot {
@@ -405,6 +438,55 @@ mod tests {
         assert!(VipCaptureWriter::open(&sym_cfg).is_err());
 
         let _ = fs::remove_file(&link);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn gcc_0123_sub_blocks_throttle_independently_and_cap_slot_cardinality() {
+        let path = temp_capture_path("gcc-subop");
+        let _ = fs::remove_file(&path);
+
+        let cfg = VipCaptureConfig::new(path.clone());
+        let mut cap = VipCaptureWriter::open(&cfg).expect("open capture");
+
+        // Distinct 0x0123 GCC blocks arriving 10 ms apart MUST all be captured.
+        let blocks: &[[u8; 4]] = &[
+            [0x00, 0xbf, 0x10, 0x01], // BF00
+            [0x01, 0xbf, 0x02, 0x01], // BF01
+            [0x05, 0xbf, 0x03, 0x00], // BF05
+            [0x06, 0xbf, 0x04, 0x02], // BF06
+            [0x09, 0xbf, 0x00, 0x02], // BF09
+        ];
+        for (idx, payload) in blocks.iter().enumerate() {
+            let ts = 100 + (idx as u64) * 10;
+            assert!(cap.record(ts, VipCaptureDir::Rx, &VipMessage::new(0x0123, payload)));
+        }
+
+        // Identical 0x0123 BF08 frames within 1,000 ms MUST stay throttled, then emit suppressed.
+        let bf08 = VipMessage::new(0x0123, &[0x08, 0xbf, 0x01, 0x00]);
+        assert!(cap.record(150, VipCaptureDir::Rx, &bf08));
+        assert!(!cap.record(160, VipCaptureDir::Rx, &bf08));
+        assert!(!cap.record(900, VipCaptureDir::Rx, &bf08));
+        assert!(cap.record(1_150, VipCaptureDir::Rx, &bf08));
+
+        // Short (< 2 B) 0x0123 payload uses fallback None bucket safely without panicking.
+        assert!(cap.record(1_200, VipCaptureDir::Rx, &VipMessage::new(0x0123, &[0xaa])));
+        assert!(!cap.record(1_250, VipCaptureDir::Rx, &VipMessage::new(0x0123, &[0xbb])));
+
+        cap.flush();
+        let body = fs::read_to_string(&path).expect("read jsonl");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.len(), 8);
+        assert!(lines[6].contains("\"hex\":\"08bf0100\",\"suppressed\":2"));
+
+        // Flooding > MAX_GCC_SUBKEY_SLOTS distinct synthetic sub-ops keeps map strictly bounded.
+        for sub in 0u16..(MAX_GCC_SUBKEY_SLOTS as u16 + 32) {
+            let p = [sub as u8, (sub >> 8) as u8, 0x55];
+            let _ = cap.record(5_000, VipCaptureDir::Rx, &VipMessage::new(0x0123, &p));
+        }
+        assert_eq!(cap.gcc_subkey_slots, MAX_GCC_SUBKEY_SLOTS);
+        assert_eq!(cap.slots.len(), MAX_GCC_SUBKEY_SLOTS + 1);
+
         let _ = fs::remove_file(&path);
     }
 }
