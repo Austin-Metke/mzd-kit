@@ -565,6 +565,7 @@ pub const EEM_VALID_OIL_DETERIOR: u32 = 1 << 11;
 pub const EEM_VALID_DCDC: u32 = 1 << 12;
 pub const EEM_VALID_REGEN_EQUIP: u32 = 1 << 13;
 pub const EEM_VALID_FUEL_EQUIP: u32 = 1 << 14;
+pub const EEM_VALID_BATT_SOC: u32 = 1 << 15;
 /// Bitmask flags for [`EnergyEconomyEvent::dcdc_flags`] (`MZD_DCDC_FLAG_*` in `sdk/include/mzd.h`,
 pub const DCDC_FLAG_FORCED_TERM: u8 = 1 << 0;
 pub const DCDC_FLAG_CTL_START: u8 = 1 << 1;
@@ -1013,62 +1014,6 @@ pub enum VehicleRegion {
 // impl TryFrom<u8> for VehicleRegion
 ```
 
-#### `VehicleSettingKey` (enum)
-
-```rust
-/// Typed `u16` vehicle/BCM setting key IDs (`MZD_VEH_SETTING_*` in `sdk/include/mzd.h`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum VehicleSettingKey {
-    Custom = 0,
-    WalkAwayLock = 1,
-    ThreeBlinkTurnSignal = 2,
-    AutoHeadlightSensitivity = 3,
-    HudHeight = 4,
-    InteriorLightTimeoutSec = 5,
-    AutoRelockTimeSec = 6,
-    RainSensingWipers = 7,
-    DoorLockMode = 8,
-    HudBrightness = 9,
-    HudTilt = 10,
-    InteriorLightDoorOpenMin = 11,
-    HeadlightOffTimerSec = 12,
-    KeylessUnlockMode = 13,
-    KeylessBeepVolume = 14,
-    TurnSignalVolume = 15,
-    HeadlightOnWarningVol = 16,
-    BsmVolume = 17,
-    BsmEnabled = 18,
-    FuelTripASync = 19,
-    HighBeamControl = 20,
-    LdwsAlertSound = 21,
-    LdwsVolume = 22,
-    HudActive = 23,
-    HudAutoBrightness = 24,
-    HudCalibration = 25,
-    DistanceUnitMiles = 26,
-    TempUnitFahrenheit = 27,
-    DrlEnabled = 28,
-    ComingHomeLightSec = 29,
-    LeavingHomeLight = 30,
-    AfsEnabled = 31,
-}
-// impl TryFrom<u16> for VehicleSettingKey
-
-impl VehicleSettingKey {
-    pub const fn as_str(self) -> &'static str;
-    pub fn from_key_str(s: &str) -> Self;
-    /// True when this typed key carries a [`VehicleSettingValue::Bool`] payload.
-    pub const fn is_bool(self) -> bool;
-    /// True when this key belongs to Mazda Active Driving Display (ADD HUD, VIP `0x0133`).
-    pub const fn is_hud(self) -> bool;
-    /// True when this key belongs to cluster display units (VIP `0x0131`).
-    pub const fn is_unit(self) -> bool;
-    /// True when writing this key requires the vehicle to be parked (`speed == 0`, not `D`/`L`/`R`).
-    pub const fn requires_parked(self) -> bool;
-    pub const fn mask_bit(self) -> u32;
-}
-```
-
 #### `DrmYieldReason` (enum)
 
 ```rust
@@ -1126,29 +1071,6 @@ pub struct AudioEqDescriptor {
 }
 ```
 
-#### `VehicleSettingDescriptor` (struct)
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VehicleSettingDescriptor {
-    pub key_id: VehicleSettingKey,
-    pub key: String,
-    pub support: CapabilitySupport,
-    /// `0` = boolean (`VehicleSettingValue::Bool`), `1` = signed 32-bit int (`VehicleSettingValue::Int`).
-    pub value_kind: u8,
-    pub live_tx: bool,
-    /// Optional authoritative trim-specific inclusive minimum (`Some` when advertised by Layer 1).
-    pub min_value: Option<i8>,
-    /// Optional authoritative trim-specific inclusive maximum (`Some` when advertised by Layer 1).
-    pub max_value: Option<i8>,
-}
-
-impl VehicleSettingDescriptor {
-    /// Effective `(min, max)` inclusive bounds, preferring Layer-1 trim-advertised bounds when
-    pub const fn effective_bounds(&self) -> (i32, i32);
-}
-```
-
 #### `GuestStorageBacking` (enum)
 
 ```rust
@@ -1169,6 +1091,94 @@ pub struct GuestStorageInfo {
     pub path: String,
     pub backing: GuestStorageBacking,
     pub quota_bytes: u64,
+}
+```
+
+#### `VehicleSettingKey` (enum)
+
+```rust
+/// Typed `u16` vehicle/BCM setting key IDs (`MZD_VEH_SETTING_*` in `sdk/include/mzd.h`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum VehicleSettingKey {
+    Custom = 0,
+    WalkAwayLock = 1,
+    ThreeBlinkTurnSignal = 2,
+    AutoHeadlightSensitivity = 3,
+    HudHeight = 4,
+    InteriorLightTimeoutSec = 5,
+    AutoRelockTimeSec = 6,
+    RainSensingWipers = 7,
+    DoorLockMode = 8,
+    HudBrightness = 9,
+    HudTilt = 10,
+    InteriorLightDoorOpenMin = 11,
+    HeadlightOffTimerSec = 12,
+    KeylessUnlockMode = 13,
+    KeylessBeepVolume = 14,
+    TurnSignalVolume = 15,
+    HeadlightOnWarningVol = 16,
+    BsmVolume = 17,
+    BsmEnabled = 18,
+    FuelTripASync = 19,
+    HighBeamControl = 20,
+    LdwsAlertSound = 21,
+    LdwsVolume = 22,
+    HudActive = 23,
+    HudAutoBrightness = 24,
+    HudCalibration = 25,
+    DistanceUnitMiles = 26,
+    TempUnitFahrenheit = 27,
+    DrlEnabled = 28,
+    ComingHomeLightSec = 29,
+    LeavingHomeLight = 30,
+    AfsEnabled = 31,
+    SbsEnabled = 32,
+    SbsWarningDistance = 33,
+    DrssEnabled = 34,
+    DrssWarningDistance = 35,
+    SbsVolume = 36,
+    ScbsEnabled = 37,
+    LdwsTiming = 38,
+    LdwsWarningSensitivity = 39,
+}
+// impl TryFrom<u16> for VehicleSettingKey
+
+impl VehicleSettingKey {
+    pub const fn as_str(self) -> &'static str;
+    pub fn from_key_str(s: &str) -> Self;
+    /// True when this typed key carries a [`super::messages::VehicleSettingValue::Bool`] payload.
+    pub const fn is_bool(self) -> bool;
+    /// True when this key belongs to Mazda Active Driving Display (ADD HUD, VIP `0x0133`).
+    pub const fn is_hud(self) -> bool;
+    /// True when this key belongs to cluster display units (VIP `0x0131`).
+    pub const fn is_unit(self) -> bool;
+    /// True when writing this key requires the vehicle to be parked (`speed == 0`, not `D`/`L`/`R`).
+    pub const fn requires_parked(self) -> bool;
+    /// Legacy 32-bit `HalHello::verified_bcm_mask` bit for keys `1..=31` (`0` for `Custom` and
+    pub const fn mask_bit(self) -> u32;
+}
+```
+
+#### `VehicleSettingDescriptor` (struct)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VehicleSettingDescriptor {
+    pub key_id: VehicleSettingKey,
+    pub key: String,
+    pub support: CapabilitySupport,
+    /// `0` = boolean (`VehicleSettingValue::Bool`), `1` = signed 32-bit int (`VehicleSettingValue::Int`).
+    pub value_kind: u8,
+    pub live_tx: bool,
+    /// Optional authoritative trim-specific inclusive minimum (`Some` when advertised by Layer 1).
+    pub min_value: Option<i8>,
+    /// Optional authoritative trim-specific inclusive maximum (`Some` when advertised by Layer 1).
+    pub max_value: Option<i8>,
+}
+
+impl VehicleSettingDescriptor {
+    /// Effective `(min, max)` inclusive bounds, preferring Layer-1 trim-advertised bounds when
+    pub const fn effective_bounds(&self) -> (i32, i32);
 }
 ```
 
@@ -1205,7 +1215,7 @@ impl HalHello {
     pub fn is_eq_live(&self, param: AudioEqParam) -> bool;
     /// Look up the [`VehicleSettingDescriptor`] advertised for a typed [`VehicleSettingKey`]
     pub fn setting_descriptor(&self, key: VehicleSettingKey) -> Option<&VehicleSettingDescriptor>;
-    /// Returns `true` if a typed [`VehicleSettingKey`] (`1..=31`) is verified and accepts live TX
+    /// Returns `true` if a typed [`VehicleSettingKey`] (`1..=39`) is verified and accepts live TX
     pub fn is_setting_live(&self, key: VehicleSettingKey) -> bool;
     /// Return authoritative `(min, max)` bounds for a verified [`VehicleSettingKey`], if present.
     pub fn setting_bounds(&self, key: VehicleSettingKey) -> Option<(i32, i32)>;
@@ -1631,6 +1641,8 @@ pub struct EnergyEconomyEvent {
     pub dcdc_soc_chrg_over_u_rq: u8,
     /// `0x0112 (mask=0x02)` `p[1]` `RegenCtlStat_D_Actl` (`0` = off/unknown, `1` = standby,
     pub regen_ctl_stat: u8,
+    /// Live 12 V battery state-of-charge in `0.1%` units (`0..=1000` -> `0.0%..100.0%`;
+    pub battery_soc_pct_x10: u16,
 }
 
 impl EnergyEconomyEvent {
@@ -1661,6 +1673,8 @@ impl EnergyEconomyEvent {
     pub fn merge_from(&mut self, delta: &Self);
     /// Capacitor charge bar count (`0..=6`), preferring authoritative `0x0147` (`EEM_VALID_IELOOP_BARS`,
     pub const fn cap_charge_bars(&self) -> Option<u8>;
+    /// Validated 12 V battery state-of-charge in `0.1%` units (`0..=1000` -> `0.0%..100.0%`),
+    pub const fn battery_soc_pct_x10(&self) -> Option<u16>;
     /// Validated raw capacitor state-of-charge percentage (`0..=100%`) from `0x0112`, rejecting
     pub const fn cap_soc_pct(&self) -> Option<u8>;
     /// Live i-ELOOP regenerative generation power in Watts (`1 W/LSB`), rejecting `0xFFFF` SNA.

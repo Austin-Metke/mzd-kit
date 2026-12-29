@@ -34,10 +34,12 @@ pub const STOCK_DAY_CAMERA_CURVE: [u16; 11] = [
 pub const STOCK_NIGHT_CAMERA_CURVE: [u16; 11] =
     [150, 167, 183, 200, 217, 233, 250, 390, 620, 940, 1500];
 
-/// Smooth fade-to-off duration (`800 ms`: `550 ms` HW ramp + `250 ms` scrim taper).
-pub const DIM_FADE_MS: u64 = 800;
-/// Fast wake-from-off ramp duration (`25 ms`).
-pub const WAKE_RAMP_MS: u64 = 25;
+/// Smooth `easeOutCubic` fade-to-off duration (`380 ms`), finishing right after a `340 ms`
+/// guest curtain reaches pure black so physical LVDS LEDs glide smoothly to true LED-off (`0`).
+pub const DIM_FADE_MS: u64 = 380;
+/// Smooth `easeOutCubic` wake-from-off ramp duration (`300 ms`); FMVSS 111 Reverse always
+/// bypasses this ramp with a `0 ms` immediate snap.
+pub const WAKE_RAMP_MS: u64 = 300;
 /// Smooth PWM ramp duration (`250 ms`) when Day/Night illumination flips while a transient
 /// BootVeil scale (`< 100%`) is active (outside Reverse), eliminating Night->Day PWM spikes.
 pub const ILLUMINATION_VEIL_RAMP_MS: u64 = 250;
@@ -285,7 +287,29 @@ pub(super) struct RampSample {
     pub(super) scrim_alpha: u8,
 }
 
-/// 2-stage smooth screen-off (`800 ms`) and wake (`25 ms`) ramp state machine.
+/// Pure-integer `easeInQuad` (`t^2`) interpolation so compositor scrim closes smoothly during
+/// the tail of `DimmingToOff` without creating an early double-darkening cliff against `easeOutCubic` PWM.
+fn ease_in_quad_u32(start: u32, target: u32, elapsed_ms: u64, duration_ms: u64) -> u32 {
+    if duration_ms == 0 || elapsed_ms >= duration_ms {
+        return target;
+    }
+    if elapsed_ms == 0 || start == target {
+        return start;
+    }
+    let e = u128::from(elapsed_ms);
+    let d = u128::from(duration_ms);
+    let d2 = d * d;
+    let e2 = e * e;
+    if target >= start {
+        let delta = u128::from(target - start);
+        start + ((delta * e2 + d2 / 2) / d2) as u32
+    } else {
+        let delta = u128::from(start - target);
+        start - ((delta * e2 + d2 / 2) / d2) as u32
+    }
+}
+
+/// Smooth `easeOutCubic` screen-off (`380 ms`) and wake (`300 ms`) ramp state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScreenRamp {
     None,
@@ -293,6 +317,7 @@ pub(super) enum ScreenRamp {
         start_ms: u64,
         start_pwm: u16,
         start_pct: u8,
+        start_scrim: u8,
     },
     Waking {
         start_ms: u64,
@@ -323,6 +348,7 @@ impl ScreenRamp {
                 start_ms,
                 start_pwm,
                 start_pct,
+                start_scrim,
             } => {
                 let elapsed = now_ms.saturating_sub(start_ms);
                 if elapsed >= DIM_FADE_MS {
@@ -332,21 +358,32 @@ impl ScreenRamp {
                         pct: 0,
                         scrim_alpha: 255,
                     })
-                } else if elapsed < 550 {
-                    let remain = 550 - elapsed;
-                    let floor = u64::from(MIN_HW_DUTY.min(start_pwm));
-                    let span = u64::from(start_pwm).saturating_sub(floor);
-                    Some(RampSample {
-                        pwm: (floor + (span * remain) / 550) as u16,
-                        pct: ((u64::from(start_pct) * remain) / 550).max(1) as u8,
-                        scrim_alpha: ((elapsed * 128) / 550) as u8,
-                    })
                 } else {
-                    let s2 = elapsed - 550;
+                    let floor_pwm = MIN_HW_DUTY.min(start_pwm);
+                    let pwm = ease_out_cubic_scale(
+                        u32::from(start_pwm),
+                        u32::from(floor_pwm),
+                        elapsed,
+                        DIM_FADE_MS,
+                    ) as u16;
+                    let floor_pct = start_pct.min(1);
+                    let pct = ease_out_cubic_scale(
+                        u32::from(start_pct),
+                        u32::from(floor_pct),
+                        elapsed,
+                        DIM_FADE_MS,
+                    ) as u8;
+                    let scrim_alpha = ease_in_quad_u32(
+                        u32::from(start_scrim),
+                        255,
+                        elapsed,
+                        DIM_FADE_MS,
+                    )
+                    .min(255) as u8;
                     Some(RampSample {
-                        pwm: MIN_HW_DUTY.min(start_pwm),
-                        pct: 1,
-                        scrim_alpha: (128 + (s2 * 127) / 250).min(255) as u8,
+                        pwm,
+                        pct,
+                        scrim_alpha,
                     })
                 }
             }
@@ -365,15 +402,28 @@ impl ScreenRamp {
                         scrim_alpha: 0,
                     })
                 } else {
-                    let dp = i32::from(target_pwm) - i32::from(start_pwm);
-                    let pwm = (i32::from(start_pwm) + (dp * elapsed as i32) / WAKE_RAMP_MS as i32)
-                        .clamp(0, i32::from(LVDS_BRIGHTNESS_MAX))
-                        as u16;
-                    let dpct = i32::from(target_pct) - i32::from(start_pct);
-                    let pct = (i32::from(start_pct) + (dpct * elapsed as i32) / WAKE_RAMP_MS as i32)
-                        .clamp(0, 100) as u8;
+                    let raw_pwm = ease_out_cubic_scale(
+                        u32::from(start_pwm),
+                        u32::from(target_pwm),
+                        elapsed,
+                        WAKE_RAMP_MS,
+                    )
+                    .min(u32::from(LVDS_BRIGHTNESS_MAX)) as u16;
+                    let pwm = if raw_pwm > 0 && target_pwm > 0 {
+                        raw_pwm.max(MIN_HW_DUTY.min(target_pwm))
+                    } else {
+                        raw_pwm
+                    };
+                    let pct = ease_out_cubic_scale(
+                        u32::from(start_pct),
+                        u32::from(target_pct),
+                        elapsed,
+                        WAKE_RAMP_MS,
+                    )
+                    .min(100) as u8;
                     let scrim_alpha =
-                        (u64::from(start_scrim) * (WAKE_RAMP_MS - elapsed) / WAKE_RAMP_MS) as u8;
+                        ease_out_cubic_scale(u32::from(start_scrim), 0, elapsed, WAKE_RAMP_MS)
+                            .min(255) as u8;
                     Some(RampSample {
                         pwm,
                         pct,

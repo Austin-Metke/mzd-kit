@@ -160,7 +160,7 @@ fn acc_on_clears_screen_off_and_scrim_set_during_sleep_animation() {
         }
     )));
 
-    // Real mzdd-core BacklightController runs the 25 ms smooth wake ramp (`WAKE_RAMP_MS`)
+    // Real mzdd-core BacklightController runs the 300 ms smooth easeOutCubic wake ramp (`WAKE_RAMP_MS`)
     // from scrim_alpha=255 -> 0 so the LCD wakes smoothly without a sudden flash.
     let step_wake = eng.tick(1_300 + mzdd_core::backlight::WAKE_RAMP_MS);
     let snap_on = eng.snapshot(1_300 + mzdd_core::backlight::WAKE_RAMP_MS);
@@ -369,7 +369,23 @@ fn virtual_cmu_vehicle_settings_defaults_and_bounds() {
     let hello = eng.build_hello();
     assert!(hello.has_hud);
     assert_eq!(hello.hud_support, CapabilitySupport::Verified);
-    assert_eq!(hello.vehicle_settings.len(), 25);
+    assert_eq!(hello.vehicle_settings.len(), 33);
+    assert!(hello.is_setting_live(VehicleSettingKey::SbsEnabled));
+    assert!(hello.is_setting_live(VehicleSettingKey::ScbsEnabled));
+    assert!(hello.is_setting_live(VehicleSettingKey::DrssWarningDistance));
+    assert!(hello.is_setting_live(VehicleSettingKey::LdwsWarningSensitivity));
+    assert_eq!(
+        hello.setting_bounds(VehicleSettingKey::SbsWarningDistance),
+        Some((0, 1))
+    );
+    assert_eq!(
+        hello.setting_bounds(VehicleSettingKey::LdwsTiming),
+        Some((1, 2))
+    );
+    assert_eq!(
+        hello.setting_bounds(VehicleSettingKey::LdwsWarningSensitivity),
+        Some((0, 2))
+    );
     assert_ne!(
         hello.verified_bcm_mask & VehicleSettingKey::WalkAwayLock.mask_bit(),
         0

@@ -223,7 +223,7 @@ pub(crate) fn check_retired_tokens_in_text(rel_path: &str, text: &str) -> Vec<St
         }
         if line.contains("VehicleSettingKey") && line.contains("0..=10") {
             errors.push(format!(
-                "{rel_path}:{line_no}: stale schema range `VehicleSettingKey` `0..=10` (current schema is `0..=31`)"
+                "{rel_path}:{line_no}: stale schema range `VehicleSettingKey` `0..=10` (current schema is `0..=39`)"
             ));
         }
         if !rel_path.starts_with("boot/") && lower.contains("split-toob") {

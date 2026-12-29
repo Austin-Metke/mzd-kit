@@ -62,6 +62,7 @@ pub(super) const PROTOCOL_SPEC: CrateSpec = CrateSpec {
             files: &[
                 "hal/header.rs",
                 "hal/capabilities.rs",
+                "hal/settings_key.rs",
                 "hal/hello.rs",
                 "hal/time_usb.rs",
                 "hal/eco.rs",

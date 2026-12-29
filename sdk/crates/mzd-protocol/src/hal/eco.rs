@@ -17,6 +17,7 @@ pub const EEM_VALID_OIL_DETERIOR: u32 = 1 << 11;
 pub const EEM_VALID_DCDC: u32 = 1 << 12;
 pub const EEM_VALID_REGEN_EQUIP: u32 = 1 << 13;
 pub const EEM_VALID_FUEL_EQUIP: u32 = 1 << 14;
+pub const EEM_VALID_BATT_SOC: u32 = 1 << 15;
 
 /// Bitmask flags for [`EnergyEconomyEvent::dcdc_flags`] (`MZD_DCDC_FLAG_*` in `sdk/include/mzd.h`,
 /// decoded from Public CAN `0x0153` / `CAN 0x20A`).
@@ -93,6 +94,10 @@ pub struct EnergyEconomyEvent {
     /// `0x0112 (mask=0x02)` `p[1]` `RegenCtlStat_D_Actl` (`0` = off/unknown, `1` = standby,
     /// `2` = active deceleration regen; valid under [`EEM_VALID_IELOOP_WARN`]).
     pub regen_ctl_stat: u8,
+    /// Live 12 V battery state-of-charge in `0.1%` units (`0..=1000` -> `0.0%..100.0%`;
+    /// valid under [`EEM_VALID_BATT_SOC`] when `<= 1000`). Prefers high-resolution `0x015E`
+    /// (`0.1% / LSB`) with automatic fallback to `0x0123 0xBF00 p[6]` (`0.5% / LSB × 5`).
+    pub battery_soc_pct_x10: u16,
 }
 
 impl EnergyEconomyEvent {
@@ -260,6 +265,12 @@ impl EnergyEconomyEvent {
         self.merge_ieloop_from(delta, m);
         self.merge_istop_and_equip_from(delta, m);
         self.merge_dcdc_from(delta, m);
+        if (m & EEM_VALID_BATT_SOC) != 0 {
+            let had = (self.valid_mask & EEM_VALID_BATT_SOC) != 0;
+            if delta.battery_soc_pct_x10 <= 1_000 || !had {
+                self.battery_soc_pct_x10 = delta.battery_soc_pct_x10;
+            }
+        }
         if delta.trip_reset_sync_mode != 0 {
             self.trip_reset_sync_mode = delta.trip_reset_sync_mode;
         }
@@ -397,6 +408,17 @@ impl EnergyEconomyEvent {
             && self.cap_soc_level <= 6
         {
             Some(self.cap_soc_level)
+        } else {
+            None
+        }
+    }
+
+    /// Validated 12 V battery state-of-charge in `0.1%` units (`0..=1000` -> `0.0%..100.0%`),
+    /// strictly gated on [`EEM_VALID_BATT_SOC`] and rejecting out-of-range/SNA values (`> 1000`).
+    #[inline]
+    pub const fn battery_soc_pct_x10(&self) -> Option<u16> {
+        if (self.valid_mask & EEM_VALID_BATT_SOC) != 0 && self.battery_soc_pct_x10 <= 1_000 {
+            Some(self.battery_soc_pct_x10)
         } else {
             None
         }

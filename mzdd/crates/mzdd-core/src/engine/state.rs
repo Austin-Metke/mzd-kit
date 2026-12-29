@@ -20,6 +20,7 @@ use crate::hud::HudTxController;
 use crate::power::{CameraPowerPolicy, EarlyBootBackTrigger, PowerSupervisor};
 use crate::prefs::HwPrefs;
 use crate::reverse::{DualSourceReverse, VipReverseDebouncer};
+use crate::settings::PersistedHudPrefs;
 use crate::time::TimeSourceRegistry;
 use crate::tuner::{OemControls, TunerController};
 use mzd_protocol::{
@@ -66,7 +67,7 @@ impl MzdCoreEngine {
         let mut audio = AudioController::new(cfg.bose_amp, stealth_boot);
         let mut flight = FlightRecorder::default();
 
-        let (camera_ever_detected, hud_equipped, ieloop_equipped) =
+        let (camera_ever_detected, hud_equipped, ieloop_equipped, hud_prefs) =
             Self::hydrate_prefs(&cfg, &mut backlight, &mut audio, &mut flight);
         if init_rev {
             backlight.set_reverse(true, 0);
@@ -84,7 +85,7 @@ impl MzdCoreEngine {
             ),
         );
 
-        let oem = Self::init_oem(&cfg, hud_equipped, &mut flight);
+        let oem = Self::init_oem(&cfg, hud_equipped, hud_prefs, &mut flight);
         let mut eco = EcoMaintenanceState::new();
         if let Some(eq) = ieloop_equipped {
             eco.seed_ieloop_equipped(eq);
@@ -134,7 +135,7 @@ impl MzdCoreEngine {
         backlight: &mut BacklightController,
         audio: &mut AudioController,
         flight: &mut FlightRecorder,
-    ) -> (bool, Option<bool>, Option<bool>) {
+    ) -> (bool, Option<bool>, Option<bool>, PersistedHudPrefs) {
         if let Some(ref prefs_path) = cfg.hw_prefs_path {
             if let Ok(prefs) = HwPrefs::load_file(prefs_path, audio.max_volume()) {
                 backlight.apply_prefs(&prefs);
@@ -144,15 +145,17 @@ impl MzdCoreEngine {
                     prefs.camera_ever_detected,
                     prefs.hud_equipped,
                     prefs.ieloop_equipped,
+                    prefs.hud_settings_prefs(),
                 );
             }
         }
-        (false, None, None)
+        (false, None, None, PersistedHudPrefs::default())
     }
 
     fn init_oem(
         cfg: &EngineConfig,
         hud_equipped: Option<bool>,
+        hud_prefs: PersistedHudPrefs,
         flight: &mut FlightRecorder,
     ) -> OemControls {
         let mut oem_policy = cfg.oem_policy;
@@ -165,6 +168,9 @@ impl MzdCoreEngine {
             flight.record(0, "hud", "hud_hw hydrated persisted hud_equipped=true");
         }
         let mut oem = OemControls::new(oem_policy);
+        if !hud_prefs.is_empty() {
+            oem.settings.hydrate_persisted_hud(hud_prefs);
+        }
         if hud_equipped == Some(true) || oem.policy.hud_support == CapabilitySupport::Verified {
             let _ = oem.sync_hud_settings(true, None, 0);
         }

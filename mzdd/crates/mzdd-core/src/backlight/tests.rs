@@ -4,33 +4,99 @@
 use super::*;
 
 #[test]
-fn smooth_800ms_dim_25ms_wake_and_0ms_reverse_override() {
+fn smooth_380ms_dim_and_300ms_wake_curves() {
+    assert_eq!(DIM_FADE_MS, 380);
+    assert_eq!(WAKE_RAMP_MS, 300);
+
     let mut bl = BacklightController::new(false);
     assert_eq!(bl.hardware_pwm(), 5_000);
     assert_eq!(bl.scrim_alpha(), 0);
 
-    // Start 800 ms dim-to-black
+    // 1. Smooth 380 ms easeOutCubic dim-to-black + easeInQuad scrim (no double-darkening cliff).
     bl.set_screen_off(true, 1_000);
     assert!(bl.is_ramping());
-    assert!(bl.tick(1_400));
-    assert!(bl.hardware_pwm() > 0 && bl.hardware_pwm() < 5_000);
-    assert!(bl.tick(1_800));
-    assert_eq!(bl.hardware_pwm(), 0);
-    assert_eq!(bl.scrim_alpha(), 255);
+    let mut prev_pwm = bl.hardware_pwm();
+    let mut prev_scrim = bl.scrim_alpha();
+    for dt in (10..380).step_by(10) {
+        let _ = bl.tick(1_000 + dt);
+        let pwm = bl.hardware_pwm();
+        let scrim = bl.scrim_alpha();
+        assert!(pwm <= prev_pwm && pwm >= MIN_HW_DUTY);
+        assert!(scrim >= prev_scrim);
+        prev_pwm = pwm;
+        prev_scrim = scrim;
+    }
+    // At t = 190 ms (midpoint, t=0.5): easeOutCubic PWM = 5000 - (4990 * 0.875) = 634;
+    // easeInQuad scrim = 255 * 0.25 = 64 (smooth perceptual pairing).
+    let mut bl_mid = BacklightController::new(false);
+    bl_mid.set_screen_off(true, 1_000);
+    assert!(bl_mid.tick(1_190));
+    assert_eq!((bl_mid.hardware_pwm(), bl_mid.scrim_alpha()), (634, 64));
+
+    // Finishes cleanly at +380 ms with true LED-off (0) and full scrim (255).
+    assert!(bl.tick(1_380));
+    assert_eq!(
+        (bl.hardware_pwm(), bl.backlight_pct(), bl.scrim_alpha()),
+        (0, 0, 255)
+    );
     assert!(!bl.is_ramping());
 
-    // First touch consumes wake and completes 25 ms ramp
+    // 2. First touch consumes wake and runs smooth 300 ms easeOutCubic ramp (monotonic, no flicker).
     assert!(bl.on_user_input("touch", 2_000));
-    assert!(bl.tick(2_025));
-    assert_eq!(bl.hardware_pwm(), 5_000);
-    assert_eq!(bl.scrim_alpha(), 0);
+    assert!(bl.is_ramping());
+    let mut prev_w_pwm = bl.hardware_pwm();
+    let mut prev_w_scrim = bl.scrim_alpha();
+    let mut wake_changes = 0usize;
+    for dt in (10..300).step_by(10) {
+        if bl.tick(2_000 + dt) {
+            wake_changes += 1;
+        }
+        let pwm = bl.hardware_pwm();
+        let scrim = bl.scrim_alpha();
+        assert!(pwm >= prev_w_pwm && pwm >= MIN_HW_DUTY);
+        assert!(scrim <= prev_w_scrim);
+        prev_w_pwm = pwm;
+        prev_w_scrim = scrim;
+    }
+    assert!(wake_changes >= 20, "expected smooth multi-step wake ramp");
+    let _ = bl.tick(2_300);
+    assert_eq!(
+        (bl.hardware_pwm(), bl.backlight_pct(), bl.scrim_alpha()),
+        (5_000, 50, 0)
+    );
+    assert!(!bl.is_ramping());
+}
 
-    // Stealth pre-wake dark -> 0 ms FMVSS 111 Reverse snaps >= 2500 PWM immediately!
+#[test]
+fn mid_wake_redim_and_0ms_reverse_override() {
+    // Midpoint (t=150 ms): 0 -> 5000 eased by 0.875 = 4375 PWM, scrim 255 -> 32.
+    let mut bl = BacklightController::new(false);
+    bl.set_screen_off(true, 1_000);
+    let _ = bl.tick(1_380);
+    assert!(bl.on_user_input("touch", 2_000));
+    assert!(bl.tick(2_150));
+    assert_eq!((bl.hardware_pwm(), bl.scrim_alpha()), (4_375, 32));
+
+    // Mid-wake re-dim preserves current scrim without snapping back to 0!
+    bl.set_screen_off(true, 2_150);
+    let _ = bl.tick(2_160);
+    assert!(bl.scrim_alpha() >= 32);
+
+    // FMVSS 111 Reverse: 0 ms unconditional instant-on bypass from screen-off AND stealth!
+    let _ = bl.tick(2_530);
+    assert_eq!(bl.hardware_pwm(), 0);
+    assert!(bl.set_reverse(true, 2_900));
+    assert_eq!((bl.hardware_pwm(), bl.scrim_alpha()), (5_000, 0));
+    assert!(!bl.is_ramping());
+    assert!(bl.set_reverse(false, 2_950));
+    assert_eq!(bl.hardware_pwm(), 0);
+
     bl.set_stealth_dark(true);
     assert_eq!(bl.hardware_pwm(), 0);
     assert!(bl.set_reverse(true, 3_000));
     assert!(bl.hardware_pwm() >= PREWAKE_REVERSE_MIN_PWM);
     assert_eq!(bl.scrim_alpha(), 0);
+    assert!(!bl.is_ramping());
     assert!(!bl.on_user_input("touch", 3_010));
 }
 

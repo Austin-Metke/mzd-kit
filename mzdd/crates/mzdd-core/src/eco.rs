@@ -25,6 +25,10 @@ pub const ECO_CONTINUOUS_MIN_INTERVAL_MS: u64 = 200;
 /// equipment, energy-flow, or i-stop readiness edge occurred.
 pub const ECO_FLIGHT_LOG_INTERVAL_MS: u64 = 15_000;
 
+/// Hold window (`15 s`) during which high-resolution `0x015E` (`0.1% / LSB`) 12 V battery SOC
+/// takes precedence over coarse `0x0123 0xBF00` (`0.5% / LSB`) to prevent quantization jitter.
+pub const BATT_SOC_HIRES_HOLD_MS: u64 = 15_000;
+
 /// Mazda `0x0179 payload[2]` (`CAP_SocLevel`) keep-prior sentinel (`8`).
 pub const CAP_SOC_LEVEL_KEEP_PRIOR: u8 = 8;
 
@@ -116,6 +120,7 @@ pub struct EcoMaintenanceState {
     maint: MaintenanceEvent,
     last_odo_roll: Option<u8>,
     last_fuel_pulse: Option<u8>,
+    pub(super) last_hires_batt_soc_ms: Option<u64>,
     has_primary_fuel_type: bool,
     live_ieloop_proven: bool,
     persisted_ieloop_equipped: Option<bool>,
@@ -141,6 +146,7 @@ impl EcoMaintenanceState {
             maint,
             last_odo_roll: None,
             last_fuel_pulse: None,
+            last_hires_batt_soc_ms: None,
             has_primary_fuel_type: false,
             live_ieloop_proven: false,
             persisted_ieloop_equipped: None,
@@ -228,6 +234,7 @@ impl EcoMaintenanceState {
 
         self.apply_cluster_and_ieloop_delta(delta);
         self.apply_dcdc_delta(delta);
+        self.apply_batt_soc_delta(delta, now_ms);
         self.apply_istop_and_cyl_delta(delta);
         self.apply_equipment_delta(delta, &mut out);
 
@@ -367,8 +374,11 @@ impl EcoMaintenanceState {
         } else {
             "-".to_string()
         };
+        let batt_soc = e
+            .battery_soc_pct_x10()
+            .map_or_else(|| "-".to_string(), |v| format!("{}.{}%", v / 10, v % 10));
         format!(
-            "mask=0x{:04x} regen={}W load={}W soc={} ctl={} dcdc=0x{:02x}/u{}/o{} bars={}/{}/{} flow={} avg={} odo_p={} fuel_p={} istop=0x{:03x} cyl={} equip=r{}/b{}/f{}",
+            "mask=0x{:04x} regen={}W load={}W soc={} ctl={} dcdc=0x{:02x}/u{}/o{} bars={}/{}/{} flow={} avg={} odo_p={} fuel_p={} istop=0x{:03x} cyl={} equip=r{}/b{}/f{} batt_soc={}",
             e.valid_mask,
             e.regen_power_iel_raw,
             e.elec_load_iel_raw,
@@ -389,6 +399,7 @@ impl EcoMaintenanceState {
             e.regen_type,
             e.bisg_type,
             e.fuel_type,
+            batt_soc,
         )
     }
 

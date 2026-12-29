@@ -320,6 +320,7 @@ impl HudController {
         if detected_hud {
             oem.policy.hud_support = CapabilitySupport::Verified;
             oem.policy.hud_live_tx = true;
+            oem.settings.confirm_hud_live_equipped(true);
             if self.equipped != Some(true) {
                 self.equipped = Some(true);
                 out.persistence.hw_prefs = true;
@@ -327,6 +328,7 @@ impl HudController {
         } else if confirmed_no_hud && !self.hud_live_tx_forced {
             oem.policy.hud_support = CapabilitySupport::Unsupported;
             oem.policy.hud_live_tx = false;
+            oem.settings.confirm_hud_live_equipped(false);
             oem.release_hud_owner();
             self.nav_owner_client_id = None;
             hud_tx.reset();
@@ -369,6 +371,7 @@ impl HudController {
         if eq {
             oem.policy.hud_support = CapabilitySupport::Verified;
             oem.policy.hud_live_tx = true;
+            oem.settings.confirm_hud_live_equipped(true);
             if (probe.valid_mask & HUD_VALID_TYPE) == 0
                 && self.status.hud_type() == Some(HUD_TYPE_NONE)
             {
@@ -393,6 +396,7 @@ impl HudController {
         if !self.hud_live_tx_forced {
             oem.policy.hud_support = CapabilitySupport::Unsupported;
             oem.policy.hud_live_tx = false;
+            oem.settings.confirm_hud_live_equipped(false);
             if (probe.valid_mask & HUD_VALID_OWNER) == 0 {
                 oem.release_hud_owner();
                 self.nav_owner_client_id = None;
@@ -427,6 +431,7 @@ impl HudController {
             self.nav_owner_client_id = None;
             oem.policy.hud_support = self.default_hud_support;
             oem.policy.hud_live_tx = self.default_hud_live_tx;
+            oem.settings.confirm_hud_live_equipped(false);
             oem.settings.reset_hud_type_for_sim();
             self.sync_hello_and_settings(prev_hud_caps, None, oem, now_ms, out);
             return;

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Domain-scoped VIP/CAN delta application helpers for [`EcoMaintenanceState`].
 
-use super::{EcoMaintenanceState, EcoStepOutput, CAP_SOC_LEVEL_KEEP_PRIOR};
+use super::{EcoMaintenanceState, EcoStepOutput, BATT_SOC_HIRES_HOLD_MS, CAP_SOC_LEVEL_KEEP_PRIOR};
 use crate::bus::EcoBusDelta;
 use mzd_protocol::{
     DCDC_FLAG_CAPA_DCHRG, DCDC_FLAG_CTL_START, DCDC_FLAG_DIR_CNNCT_RLY, DCDC_FLAG_FORCED_TERM,
-    DCDC_FLAG_RSTRT_SWTCH, EEM_VALID_CLUSTER_AVG, EEM_VALID_CYL_DEACT, EEM_VALID_DCDC,
-    EEM_VALID_EQUIP_FLAGS, EEM_VALID_FUEL_EQUIP, EEM_VALID_IELOOP_BARS, EEM_VALID_IELOOP_FLOW,
-    EEM_VALID_IELOOP_TOTALS, EEM_VALID_IELOOP_WARN, EEM_VALID_ISTOP_READINESS,
-    EEM_VALID_ISTOP_STATE, EEM_VALID_REGEN_EQUIP, EEM_VALID_UNITS, ISTOP_FLAG_DENY_AC,
-    ISTOP_FLAG_DENY_BATT, ISTOP_FLAG_DENY_BRAKE, ISTOP_FLAG_DENY_DPF, ISTOP_FLAG_DENY_KEY_CABIN,
-    ISTOP_FLAG_DENY_NRANGE, ISTOP_FLAG_DENY_STEER, ISTOP_FLAG_HEC_AVG_RESET, ISTOP_FLAG_LAMP_AMBER,
-    ISTOP_FLAG_LAMP_GREEN, ISTOP_FLAG_PT_READY, ISTOP_FLAG_READY,
+    DCDC_FLAG_RSTRT_SWTCH, EEM_VALID_BATT_SOC, EEM_VALID_CLUSTER_AVG, EEM_VALID_CYL_DEACT,
+    EEM_VALID_DCDC, EEM_VALID_EQUIP_FLAGS, EEM_VALID_FUEL_EQUIP, EEM_VALID_IELOOP_BARS,
+    EEM_VALID_IELOOP_FLOW, EEM_VALID_IELOOP_TOTALS, EEM_VALID_IELOOP_WARN,
+    EEM_VALID_ISTOP_READINESS, EEM_VALID_ISTOP_STATE, EEM_VALID_REGEN_EQUIP, EEM_VALID_UNITS,
+    ISTOP_FLAG_DENY_AC, ISTOP_FLAG_DENY_BATT, ISTOP_FLAG_DENY_BRAKE, ISTOP_FLAG_DENY_DPF,
+    ISTOP_FLAG_DENY_KEY_CABIN, ISTOP_FLAG_DENY_NRANGE, ISTOP_FLAG_DENY_STEER,
+    ISTOP_FLAG_HEC_AVG_RESET, ISTOP_FLAG_LAMP_AMBER, ISTOP_FLAG_LAMP_GREEN, ISTOP_FLAG_PT_READY,
+    ISTOP_FLAG_READY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +173,22 @@ impl EcoMaintenanceState {
         }
         if saw_dcdc {
             self.eco.valid_mask |= EEM_VALID_DCDC;
+        }
+    }
+
+    pub(super) fn apply_batt_soc_delta(&mut self, delta: &EcoBusDelta, now_ms: u64) {
+        if let Some(hires) = delta.batt_soc_hires_pct_x10.filter(|&v| v <= 1_000) {
+            self.last_hires_batt_soc_ms = Some(now_ms);
+            self.eco.battery_soc_pct_x10 = hires;
+            self.eco.valid_mask |= EEM_VALID_BATT_SOC;
+        } else if let Some(coarse) = delta.batt_soc_coarse_pct_x10.filter(|&v| v <= 1_000) {
+            let hires_fresh = self
+                .last_hires_batt_soc_ms
+                .is_some_and(|t| now_ms.saturating_sub(t) < BATT_SOC_HIRES_HOLD_MS);
+            if !hires_fresh {
+                self.eco.battery_soc_pct_x10 = coarse;
+                self.eco.valid_mask |= EEM_VALID_BATT_SOC;
+            }
         }
     }
 

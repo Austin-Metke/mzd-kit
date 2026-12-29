@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Live Mazda Gen-1 Vehicle Settings Parity (`RBCM`, `SSU`, `HEC`, `FSC2`, `ADD HUD`, `Units`).
+//! Live Mazda Gen-1 Vehicle Settings Parity (`RBCM`, `SSU`, `HEC`, `FSC1`, `FSC2`, `CCM`,
+//! `ADD HUD`, `Units`).
 //!
 //! Single source of truth for:
 //! - Bidirectional wire <-> [`VehicleSettingValue`] codecs & non-monotonic LUTs
@@ -14,7 +15,10 @@
 
 mod codec;
 mod controller;
+mod hud_persist;
 mod rx;
+mod safety_trim;
+mod sim_defaults;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +27,7 @@ pub use codec::{
     hud_brightness_pct_to_step, is_status_supported,
 };
 pub use controller::VehicleSettingsController;
+pub use hud_persist::{is_persisted_hud_key, PersistedHudPrefs};
 
 use mzd_protocol::{HalEvent, VehicleSettingKey};
 
@@ -30,8 +35,10 @@ use mzd_protocol::{HalEvent, VehicleSettingKey};
 /// stale periodic RX echoes are suppressed (releasing early once RX matches the commanded value).
 pub const SETTING_TX_SETTLE_MS: u64 = 450;
 
+pub const MSG_FSC1_CUSTOMIZE_TX: u16 = 0x0125;
 pub const MSG_FSC2_CUSTOMIZE_TX: u16 = 0x0127;
 pub const MSG_RBCM_CUSTOMIZE_TX: u16 = 0x0129;
+pub const MSG_CCM_CUSTOMIZE_TX: u16 = 0x012d;
 pub const MSG_HEC_CUSTOMIZE_TX: u16 = 0x012f;
 pub const MSG_CMU_CONTROL_TX: u16 = 0x0131;
 pub const MSG_HUD_SETTINGS_TX: u16 = 0x0133;

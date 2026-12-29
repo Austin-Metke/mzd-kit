@@ -196,6 +196,9 @@ impl MzdCoreEngine {
             }
             self.sync_camera_power(now_ms, out);
             self.evaluate_drm_failover(now_ms, out);
+            if !rev_now {
+                self.try_sync_persisted_hud_settings(now_ms, out);
+            }
         }
     }
 
@@ -230,6 +233,9 @@ impl MzdCoreEngine {
             self.audio.on_acc_wake(now_ms);
             self.hud_tx.on_power_sleep();
             self.oem.settings.clear_pending_tx();
+            if was_stealth_dark || was_quiescing {
+                self.oem.settings.rearm_hud_boot_sync_after_sleep();
+            }
             self.audio_sync.reset_on_acc_wake();
             out.bus_tx.push(HwBusCommand::TauQueryStatus);
             out.bus_tx.push(HwBusCommand::TauGetPromptVolumes);
@@ -334,6 +340,7 @@ impl MzdCoreEngine {
         self.evaluate_drm_failover(now_ms, out);
         self.warnings
             .on_acc_changed(self.power.acc_on(), now_ms, &mut self.flight, out);
+        self.try_sync_persisted_hud_settings(now_ms, out);
     }
 
     pub(super) fn handle_bus_ignition_changed(
@@ -389,6 +396,7 @@ impl MzdCoreEngine {
         }
         self.warnings
             .on_ignition_and_acc(self.power.acc_on(), ign, now_ms, &mut self.flight, out);
+        self.try_sync_persisted_hud_settings(now_ms, out);
     }
 
     pub(super) fn handle_bus_safe_shutdown(&mut self, now_ms: u64, out: &mut EngineStepOutput) {

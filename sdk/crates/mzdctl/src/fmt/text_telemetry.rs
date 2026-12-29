@@ -140,8 +140,11 @@ pub(super) fn format_gnss_fix_text(fix: &GnssFixObservation) -> String {
 }
 
 pub(super) fn format_energy_economy_text(eem: &EnergyEconomyEvent) -> String {
+    let batt_soc = eem
+        .battery_soc_pct_x10()
+        .map_or_else(|| "-".to_owned(), |v| format!("{}.{}%", v / 10, v % 10));
     format!(
-        "[hal]   energy_economy mask=0x{:04x} odo_p={} fuel_p={} avg={} regen={}W load={}W soc={}% ctl={} dcdc=0x{:02x}/u{}/o{} bars={}/{} flow={} istop=0x{:04x} cyl={} ieloop={:?} istop_eq={:?}",
+        "[hal]   energy_economy mask=0x{:04x} odo_p={} fuel_p={} avg={} regen={}W load={}W soc={}% batt_soc={} ctl={} dcdc=0x{:02x}/u{}/o{} bars={}/{} flow={} istop=0x{:04x} cyl={} ieloop={:?} istop_eq={:?}",
         eem.valid_mask,
         eem.odo_pulse_total,
         eem.fuel_pulse_total,
@@ -149,6 +152,7 @@ pub(super) fn format_energy_economy_text(eem: &EnergyEconomyEvent) -> String {
         eem.regen_power_iel_raw,
         eem.elec_load_iel_raw,
         eem.cap_soc_pct_warn,
+        batt_soc,
         eem.regen_ctl_stat,
         eem.dcdc_flags,
         eem.dcdc_out_u_rq,

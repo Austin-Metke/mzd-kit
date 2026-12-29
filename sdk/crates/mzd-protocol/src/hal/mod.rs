@@ -29,6 +29,7 @@ mod hud_warnings;
 mod maintenance;
 mod messages;
 mod safety_caps;
+mod settings_key;
 mod time_usb;
 mod transport;
 

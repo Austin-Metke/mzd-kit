@@ -19,7 +19,8 @@ fn energy_economy_and_maintenance_event_roundtrip() {
             | EEM_VALID_CYL_DEACT
             | EEM_VALID_UNITS
             | EEM_VALID_EQUIP_FLAGS
-            | EEM_VALID_OIL_DETERIOR,
+            | EEM_VALID_OIL_DETERIOR
+            | EEM_VALID_BATT_SOC,
         odo_pulse_total: 12_345,
         fuel_pulse_total: 6_789,
         cluster_avg_fuel_raw: 793,
@@ -48,13 +49,19 @@ fn energy_economy_and_maintenance_event_roundtrip() {
         dcdc_out_u_rq: 170,
         dcdc_soc_chrg_over_u_rq: 31,
         regen_ctl_stat: 2,
+        battery_soc_pct_x10: 656,
     };
+    assert_eq!(eem.battery_soc_pct_x10(), Some(656));
     let eem_ev = HalEvent::EnergyEconomy(eem);
     assert!(eem_ev.requires_extended_telemetry());
     let eem_wire = HalFrame::Event(eem_ev.clone()).encode().unwrap();
     assert_eq!(eem_wire.len(), MZD_HAL_HDR_SIZE + 48);
-    // Verify trailing _reserved[4] (bytes 44..48 of payload) remain zero-filled.
-    assert_eq!(&eem_wire[MZD_HAL_HDR_SIZE + 44..], &[0, 0, 0, 0]);
+    // Verify bytes 44..46 hold battery_soc_pct_x10 LE and trailing _reserved[2] remain zero.
+    assert_eq!(
+        &eem_wire[MZD_HAL_HDR_SIZE + 44..MZD_HAL_HDR_SIZE + 46],
+        &656u16.to_le_bytes()
+    );
+    assert_eq!(&eem_wire[MZD_HAL_HDR_SIZE + 46..], &[0, 0]);
     assert_eq!(
         HalFrame::decode(&eem_wire).unwrap(),
         HalFrame::Event(eem_ev)
@@ -211,6 +218,13 @@ fn energy_economy_dcdc_unvalidated_and_equipment_rules() {
     assert!(!unvalidated.dcdc_charging_12v_recovery());
     assert_eq!(unvalidated.ieloop_equipped(), None);
     assert_eq!(unvalidated.istop_equipped(), None);
+    assert_eq!(unvalidated.battery_soc_pct_x10(), None);
+    let oob_soc = EnergyEconomyEvent {
+        valid_mask: EEM_VALID_BATT_SOC,
+        battery_soc_pct_x10: 1_001,
+        ..EnergyEconomyEvent::default()
+    };
+    assert_eq!(oob_soc.battery_soc_pct_x10(), None);
 }
 
 #[test]

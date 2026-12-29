@@ -42,17 +42,17 @@ Every entry in this document and [`vip_catalog.rs`](../mzdd/crates/mzd-hal-mazda
 - **Observed unknown (`ObservedUnknown`)** — **`0` entries remain** across all `116` live-vehicle RX MsgIDs in the baseline corpus (`0x0039`, `0x0153`, and `0x01AF` are all resolved below; the enum variant is retained for future unknown observations).
 
 <!-- generated:vip-catalog-summary:start -->
-**Machine-readable catalog totals (`VIP_MSG_CATALOG`, synced via `cargo xtask docs`):** `310` entries — Direction: `Rx` `217`, `Tx` `80`, `BiDi` `13` (`230` `Rx+BiDi`, `93` `Tx+BiDi`) · Provenance: `VerifiedOnCar` `85`, `ObservedOnCarUnverified` `61`, `DecodedStaticUnverified` `164`, `ObservedUnknown` `0` · `car_observed`: `129`.
+**Machine-readable catalog totals (`VIP_MSG_CATALOG`, synced via `cargo xtask docs`):** `310` entries — Direction: `Rx` `217`, `Tx` `80`, `BiDi` `13` (`230` `Rx+BiDi`, `93` `Tx+BiDi`) · Provenance: `VerifiedOnCar` `88`, `ObservedOnCarUnverified` `58`, `DecodedStaticUnverified` `164`, `ObservedUnknown` `0` · `car_observed`: `129`.
 
 | Domain (`VipDomain`) | Total | Rx | Tx | BiDi | Verified | Observed | Static | Unknown | Car Observed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `System` | `35` | `13` | `17` | `5` | `17` | `0` | `18` | `0` | `15` |
 | `Input` | `30` | `30` | `0` | `0` | `24` | `0` | `6` | `0` | `10` |
-| `PublicCan` | `124` | `104` | `15` | `5` | `33` | `41` | `50` | `0` | `74` |
+| `PublicCan` | `124` | `104` | `15` | `5` | `36` | `38` | `50` | `0` | `74` |
 | `PrivateCan` | `78` | `50` | `26` | `2` | `0` | `18` | `60` | `0` | `18` |
 | `Audio` | `16` | `8` | `8` | `0` | `11` | `1` | `4` | `0` | `11` |
 | `Diagnostics` | `27` | `12` | `14` | `1` | `0` | `1` | `26` | `0` | `1` |
-| **Total** | **`310`** | **`217`** | **`80`** | **`13`** | **`85`** | **`61`** | **`164`** | **`0`** | **`129`** |
+| **Total** | **`310`** | **`217`** | **`80`** | **`13`** | **`88`** | **`58`** | **`164`** | **`0`** | **`129`** |
 <!-- generated:vip-catalog-summary:end -->
 
 ### 1.4 Critical Wire-Level Quirks & Hardware Footguns

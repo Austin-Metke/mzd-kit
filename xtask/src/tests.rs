@@ -145,7 +145,7 @@ fn markdown_link_checker_catches_bad_paths_escapes_and_anchors() {
 fn retired_token_lint_catches_banned_tokens_and_passes_clean_text() {
     assert!(check_retired_tokens_in_text(
         "docs/clean.md",
-        "i.MX6Q fused dual-core, MAX9259 + MAX9264, Hold Back while booting, VehicleSettingKey 0..=31"
+        "i.MX6Q fused dual-core, MAX9259 + MAX9264, Hold Back while booting, VehicleSettingKey 0..=39"
     )
     .is_empty());
 

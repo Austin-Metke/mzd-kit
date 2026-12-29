@@ -270,6 +270,255 @@ fn assert_hud_safety_auto_clears_reverse_acc_and_disconnect(eng: &mut MzdCoreEng
     );
 }
 
+fn write_sample_hud_prefs_file(prefs_path: &std::path::Path) {
+    let mut eng = MzdCoreEngine::new(
+        EngineConfig {
+            hw_prefs_path: Some(prefs_path.to_path_buf()),
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = eng.on_bus_events(
+        &[
+            HwBusEvent::BusHello,
+            HwBusEvent::HudEquipment {
+                equipped: Some(true),
+                active: Some(true),
+                hud_type: Some(0),
+                version_status: Some(1),
+                dist_unit_cfg: Some(2),
+            },
+            HwBusEvent::IgnitionChanged(IgnitionState::Run),
+        ],
+        100,
+    );
+    for (idx, (key, val)) in [
+        (
+            VehicleSettingKey::HudActive,
+            VehicleSettingValue::Bool(true),
+        ),
+        (VehicleSettingKey::HudHeight, VehicleSettingValue::Int(4)),
+        (
+            VehicleSettingKey::HudAutoBrightness,
+            VehicleSettingValue::Bool(false),
+        ),
+        (
+            VehicleSettingKey::HudCalibration,
+            VehicleSettingValue::Int(-1),
+        ),
+        (
+            VehicleSettingKey::HudBrightness,
+            VehicleSettingValue::Int(-8),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (ack, out) = eng.handle_command(
+            HalCommand::SetVehicleSetting {
+                key_id: key,
+                key: String::new(),
+                value: val,
+            },
+            200 + idx as u64 * 10,
+        );
+        assert_eq!(ack.status, AckStatus::Ok);
+        assert!(out.persistence.hw_prefs);
+    }
+    let (ack_pct, out_pct) = eng.handle_command(HalCommand::SetHudBrightness { percent: 25 }, 300);
+    assert_eq!(ack_pct.status, AckStatus::Ok);
+    assert!(out_pct.persistence.hw_prefs);
+    let exported = eng.export_hw_prefs();
+    assert_eq!(exported.hud_active, Some(true));
+    assert_eq!(exported.hud_height, Some(4));
+    assert_eq!(exported.hud_auto_brightness, Some(false));
+    assert_eq!(exported.hud_calibration, Some(-1));
+    assert_eq!(exported.hud_brightness, Some(-10));
+    exported.save_file_atomic(prefs_path).unwrap();
+}
+
+#[test]
+fn hud_settings_persist_across_reboot_and_sync_once_on_ig_on() {
+    let dir = std::env::temp_dir().join(format!("mzd-hud-persist-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prefs_path = dir.join("hw-prefs.cfg");
+    write_sample_hud_prefs_file(&prefs_path);
+
+    // 2. Cold boot from saved hw-prefs.cfg on real HUD car: initial_events immediately report
+    //    saved values, and live 0x0124 confirmation unlocks one-shot IG-ON non-Reverse replay!
+    let rev = Arc::new(DualSourceReverse::new());
+    let mut cold = MzdCoreEngine::new(
+        EngineConfig {
+            hw_prefs_path: Some(prefs_path),
+            ..EngineConfig::default()
+        },
+        Arc::clone(&rev),
+    );
+    let init = cold.initial_events(0);
+    assert!(init.iter().any(|e| matches!(
+        e,
+        HalEvent::VehicleSetting {
+            key_id: VehicleSettingKey::HudBrightness,
+            value: VehicleSettingValue::Int(-10),
+            ..
+        }
+    )));
+    assert!(init.iter().any(|e| matches!(
+        e,
+        HalEvent::VehicleSetting {
+            key_id: VehicleSettingKey::HudHeight,
+            value: VehicleSettingValue::Int(4),
+            ..
+        }
+    )));
+
+    // Pre-IG-ON (ACC only) & Reverse inhibit 0x0133 boot sync; stale RX cannot overwrite prefs!
+    let pre_acc = cold.on_bus_events(
+        &[
+            HwBusEvent::BusHello,
+            HwBusEvent::HudEquipment {
+                equipped: Some(true),
+                active: Some(false),
+                hud_type: Some(0),
+                version_status: Some(1),
+                dist_unit_cfg: Some(2),
+            },
+            HwBusEvent::IgnitionChanged(IgnitionState::Acc),
+            HwBusEvent::VehicleSettingsRx(crate::bus::VehicleSettingsBusDelta {
+                hud_height_raw: Some(14),
+                hud_brightness_raw: Some(20),
+                ..Default::default()
+            }),
+        ],
+        400,
+    );
+    assert!(hud_0133_tx(&pre_acc.bus_tx).is_empty());
+    assert_eq!(cold.export_hw_prefs().hud_brightness, Some(-10));
+
+    let _ = cold.on_gpio43_edge(true, 450);
+    let ig_in_rev = cold.on_bus_events(&[HwBusEvent::IgnitionChanged(IgnitionState::Run)], 500);
+    assert!(hud_0133_tx(&ig_in_rev.bus_tx).is_empty());
+
+    // Exiting Reverse under IG-ON fires the exact 5-frame 0x0133 replay strictly once!
+    let sync_out = cold.on_gpio43_edge(false, 600);
+    assert_eq!(
+        hud_0133_tx(&sync_out.bus_tx),
+        vec![
+            [0xdd, 0x5d, 1],
+            [0xdd, 0x5c, 10],
+            [0xdd, 0x5f, 1],
+            [0xdd, 0x5e, 1],
+            [0xdd, 0x60, 10],
+        ]
+    );
+    let log = dump_flight_log(&mut cold, 650);
+    assert!(log.contains("hud_prefs_boot_sync count=5"), "{log}");
+
+    // Subsequent IG-ON/BusHello events MUST NOT re-emit duplicate 0x0133 frames.
+    let dup = cold.on_bus_events(
+        &[
+            HwBusEvent::BusHello,
+            HwBusEvent::IgnitionChanged(IgnitionState::Run),
+        ],
+        700,
+    );
+    assert!(hud_0133_tx(&dup.bus_tx).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn hud_0133_tx(cmds: &[HwBusCommand]) -> Vec<[u8; 3]> {
+    cmds.iter()
+        .filter_map(|c| match *c {
+            HwBusCommand::SetVehicleSetting {
+                msg_id: 0x0133,
+                len: 3,
+                payload,
+            } => Some([payload[0], payload[1], payload[2]]),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn hud_persisted_prefs_require_live_0124_and_never_tx_on_non_hud_or_empty_prefs() {
+    use crate::prefs::HwPrefs;
+
+    let dir = std::env::temp_dir().join(format!("mzd-hud-guard-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let copied_path = dir.join("copied-hw-prefs.cfg");
+    HwPrefs {
+        hud_equipped: Some(true),
+        hud_active: Some(true),
+        hud_brightness: Some(-10),
+        ..HwPrefs::default()
+    }
+    .save_file_atomic(&copied_path)
+    .unwrap();
+
+    // Copied SD card booted on a non-HUD car: ZERO 0x0133 TX before live 0x0124, and demoted cleanly.
+    let mut non_hud = MzdCoreEngine::new(
+        EngineConfig {
+            hw_prefs_path: Some(copied_path),
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let pre_live = non_hud.on_bus_events(
+        &[
+            HwBusEvent::BusHello,
+            HwBusEvent::IgnitionChanged(IgnitionState::Run),
+        ],
+        100,
+    );
+    assert!(hud_0133_tx(&pre_live.bus_tx).is_empty());
+    let demoted = non_hud.on_bus_events(
+        &[HwBusEvent::HudEquipment {
+            equipped: Some(false),
+            active: None,
+            hud_type: None,
+            version_status: None,
+            dist_unit_cfg: None,
+        }],
+        110,
+    );
+    assert!(hud_0133_tx(&demoted.bus_tx).is_empty());
+    assert!(!non_hud.oem.settings.has_pending_hud_boot_sync());
+    assert!(demoted.persistence.hw_prefs);
+
+    // Legacy hw-prefs.cfg with NO saved HUD settings emits zero 0x0133 frames even after live 0x0124.
+    let legacy_path = dir.join("legacy-hw-prefs.cfg");
+    HwPrefs {
+        hud_equipped: Some(true),
+        ..HwPrefs::default()
+    }
+    .save_file_atomic(&legacy_path)
+    .unwrap();
+    let mut no_saved = MzdCoreEngine::new(
+        EngineConfig {
+            hw_prefs_path: Some(legacy_path),
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let quiet = no_saved.on_bus_events(
+        &[
+            HwBusEvent::BusHello,
+            HwBusEvent::HudEquipment {
+                equipped: Some(true),
+                active: Some(true),
+                hud_type: Some(0),
+                version_status: Some(1),
+                dist_unit_cfg: Some(2),
+            },
+            HwBusEvent::IgnitionChanged(IgnitionState::Run),
+        ],
+        200,
+    );
+    assert!(hud_0133_tx(&quiet.bus_tx).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn maintenance_action_safety_interlocks_and_flight_logging() {
     use mzd_protocol::{

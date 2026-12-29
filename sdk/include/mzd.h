@@ -198,7 +198,7 @@ struct mzd_state_shm {
     uint16_t speed_kph_x10;       /* 26..28 0.1 km/h */
     int16_t  steering_deg_x10;    /* 28..30 signed 0.1 deg */
     uint8_t  backlight_pct;       /* 30     0..=100 normalized % */
-    uint8_t  scrim_alpha;         /* 31     0..=255 smooth 800 ms dim-to-black scrim */
+    uint8_t  scrim_alpha;         /* 31     0..=255 smooth 380 ms dim-to-black scrim */
     uint8_t  volume;              /* 32     active stream hardware step */
     uint8_t  max_volume;          /* 33     63 (Mazda Gen-1 Bose & Standard TAU) */
     uint8_t  active_stream;       /* 34     MZD_STREAM_* */
@@ -525,6 +525,14 @@ struct mzd_input_event {
 #define MZD_VEH_SETTING_COMING_HOME_LIGHT_S       29u
 #define MZD_VEH_SETTING_LEAVING_HOME_LIGHT        30u
 #define MZD_VEH_SETTING_AFS_ENABLED               31u
+#define MZD_VEH_SETTING_SBS_ENABLED               32u
+#define MZD_VEH_SETTING_SBS_WARNING_DISTANCE      33u
+#define MZD_VEH_SETTING_DRSS_ENABLED              34u
+#define MZD_VEH_SETTING_DRSS_WARNING_DISTANCE     35u
+#define MZD_VEH_SETTING_SBS_VOL                   36u
+#define MZD_VEH_SETTING_SCBS_ENABLED              37u
+#define MZD_VEH_SETTING_LDWS_TIMING               38u
+#define MZD_VEH_SETTING_LDWS_WARNING_SENS         39u
 
 /* Vehicle Market Region (EvtHello::region) */
 #define MZD_REGION_UNKNOWN       0u
@@ -745,6 +753,7 @@ struct mzd_input_event {
 #define MZD_EEM_VALID_DCDC            (1u << 12) /* 0x0153 (CAN 0x20A) DC-DC converter / bypass relay / 12V cap */
 #define MZD_EEM_VALID_REGEN_EQUIP     (1u << 13) /* regen_type known (0x0123 BF10, hw-prefs, or passive i-ELOOP proof) */
 #define MZD_EEM_VALID_FUEL_EQUIP      (1u << 14) /* fuel_type known (0x0121 or 0x0123 C103; Stock svcjcieem i-stop gating) */
+#define MZD_EEM_VALID_BATT_SOC        (1u << 15) /* 0x015E p[5..=6] (0.1%/LSB) or 0x0123 BF00 p[6] (0.5%/LSB * 5) 12 V battery SOC */
 
 /* EvtEnergyEconomy::dcdc_flags bitmask (uint8_t, 0x0153 CAN 0x20A) */
 #define MZD_DCDC_FLAG_FORCED_TERM     (1u << 0)  /* 0x0153 b0 p[2] DcdcForcedTermination_B_Rq */
@@ -1132,7 +1141,8 @@ struct mzd_evt_energy_economy {
     uint8_t  dcdc_out_u_rq;         /* 41     0x0153 b4 p[6] DcdcOut_U_Rq (100..=180 live; 0xFF SNA; 0 unset) */
     uint8_t  dcdc_soc_chrg_over_u_rq;/* 42    0x0153 b10 p[12] DcdcSocChrgOver_U_Rq (17=12V recovery cap, 31=25V regen) */
     uint8_t  regen_ctl_stat;        /* 43     0x0112 (mask=0x02) p[1] RegenCtlStat_D_Actl (0=off, 1=standby, 2=active regen) */
-    uint8_t  _reserved[4];          /* 44..48 zero-filled */
+    uint16_t battery_soc_pct_x10;   /* 44..46 12 V battery SOC in 0.1% units (0..=1000; 0x015E preferred, 0x0123 BF00 fallback) */
+    uint8_t  _reserved[2];          /* 46..48 zero-filled */
 };
 
 struct mzd_evt_vehicle_capabilities {
@@ -1620,7 +1630,8 @@ MZD_STATIC_ASSERT(offsetof(struct mzd_evt_energy_economy, dcdc_flags) == 40, "ee
 MZD_STATIC_ASSERT(offsetof(struct mzd_evt_energy_economy, dcdc_out_u_rq) == 41, "eem dcdc_out_u_rq offset must be 41");
 MZD_STATIC_ASSERT(offsetof(struct mzd_evt_energy_economy, dcdc_soc_chrg_over_u_rq) == 42, "eem dcdc_soc_chrg_over_u_rq offset must be 42");
 MZD_STATIC_ASSERT(offsetof(struct mzd_evt_energy_economy, regen_ctl_stat) == 43, "eem regen_ctl_stat offset must be 43");
-MZD_STATIC_ASSERT(offsetof(struct mzd_evt_energy_economy, _reserved) == 44, "eem _reserved offset must be 44");
+MZD_STATIC_ASSERT(offsetof(struct mzd_evt_energy_economy, battery_soc_pct_x10) == 44, "eem battery_soc_pct_x10 offset must be 44");
+MZD_STATIC_ASSERT(offsetof(struct mzd_evt_energy_economy, _reserved) == 46, "eem _reserved offset must be 46");
 MZD_STATIC_ASSERT(sizeof(struct mzd_evt_hud_status) == 12, "mzd_evt_hud_status must be 12 bytes");
 MZD_STATIC_ASSERT(MZD_ALIGNOF(struct mzd_evt_hud_status) == 4, "mzd_evt_hud_status align must be 4");
 MZD_STATIC_ASSERT(offsetof(struct mzd_evt_hud_status, equipped) == 4, "hud equipped offset must be 4");

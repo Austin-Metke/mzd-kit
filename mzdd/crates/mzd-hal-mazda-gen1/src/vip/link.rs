@@ -15,35 +15,37 @@ use super::body_safety::{
 };
 use super::constants::{
     MSG_ALL_BUTTONS_RELEASED, MSG_AMP_STATUS_1, MSG_AMP_STATUS_2, MSG_AM_GET_LAST_MODE,
-    MSG_AM_GET_VOL_MGR, MSG_AM_VOL_MGR_STATUS, MSG_BSM_BLIND_SPOT_STATUS, MSG_CAN_DAY_MODE,
-    MSG_CAN_IGNITION, MSG_CCM_INFORMATION, MSG_CLUSTER_WARNINGS, MSG_COMMANDER_ROTARY_CCW,
-    MSG_COMMANDER_ROTARY_CW, MSG_DCDC_CONTROL, MSG_DSC_CONTROL_STATUS, MSG_EATC_ENGINE_INFO,
-    MSG_EATC_SIS_GROUP, MSG_ENGINE_CONF, MSG_ENGINE_VEHICLE_THROTTLE,
-    MSG_ENTERTAINMENT_MUTE_STATUS, MSG_EPAS_CONTROL, MSG_FBCM_INFO_GROUP, MSG_FSC2_CUSTOMISED,
-    MSG_GATEWAY_INFORMATION_1, MSG_GCC_TELEMETRY, MSG_GENERIC_VIP_POLL_REQ, MSG_GPIO_STATUS,
-    MSG_HB_REQ, MSG_HB_RESP, MSG_HEC_CUSTOMISED_1, MSG_HEC_CUSTOMISED_2, MSG_HEC_DISP_CONFIG,
-    MSG_HEC_DISP_STATUS, MSG_HEC_ILLUMINATION_STATUS, MSG_HEC_MULTI_SWITCH_FUEL,
-    MSG_HUD_AUTO_BRIGHT_STATUS, MSG_HUD_BRIGHTNESS_STATUS, MSG_HUD_CALIBRATION_STATUS,
-    MSG_HUD_TILT_STATUS, MSG_IDM_CYL_STATE, MSG_IELOOP_BARS, MSG_IELOOP_FLOW, MSG_IELOOP_TOTALS,
-    MSG_IGNITION_STATUS_5SEC, MSG_KEYLESS_CONTROL_STATUS, MSG_LAST_MODE_STATUS, MSG_MIC_PWR_EN,
-    MSG_PARKING_ASSISTANCE, MSG_PARKING_SENSOR_INFO, MSG_PCM_WARNING_STATUS_1,
-    MSG_PCM_WARNING_STATUS_2, MSG_POWERTRAIN_DATA, MSG_POWERTRAIN_WARNINGS, MSG_PT_BMS_INFO,
-    MSG_RBCM_CUSTOMISED, MSG_RCM_AIRBAG_SEATBELT_STATUS, MSG_REGEN_CONTROL, MSG_SAFE_SHUTDOWN,
-    MSG_SCBS_CONTROL_STATUS, MSG_SISS_GROUP, MSG_SMART_BRAKE_SYSTEM_STATUS,
-    MSG_SMART_KEYLESS_KEY_ID, MSG_SOUND_SELECT_STATUS, MSG_SPI_COMM_READY, MSG_SSU_CUSTOMISED,
-    MSG_SYS_HELLO, MSG_TAU_STATUS, MSG_TPMS_LAMP_CONTROL, MSG_TRANS_GEAR_ENGINE_INFO,
-    MSG_TSR_CONTROL, MSG_VBS_READY, MSG_VOLUME_ROTARY_CCW, MSG_VOLUME_ROTARY_CW, MSG_WHEEL_SPEED,
-    MSG_WIPER_LIGHTS_TURN_STATUS, MSG_YAW_RATE_BRAKE_CONTROL,
+    MSG_AM_GET_VOL_MGR, MSG_AM_VOL_MGR_STATUS, MSG_BATTERY_SOC, MSG_BSM_BLIND_SPOT_STATUS,
+    MSG_CAN_DAY_MODE, MSG_CAN_IGNITION, MSG_CCM_CUSTOMISED, MSG_CCM_INFORMATION,
+    MSG_CLUSTER_WARNINGS, MSG_COMMANDER_ROTARY_CCW, MSG_COMMANDER_ROTARY_CW, MSG_DCDC_CONTROL,
+    MSG_DSC_CONTROL_STATUS, MSG_EATC_ENGINE_INFO, MSG_EATC_SIS_GROUP, MSG_ENGINE_CONF,
+    MSG_ENGINE_VEHICLE_THROTTLE, MSG_ENTERTAINMENT_MUTE_STATUS, MSG_EPAS_CONTROL,
+    MSG_FBCM_INFO_GROUP, MSG_FSC1_CUSTOMISED, MSG_FSC2_CUSTOMISED, MSG_GATEWAY_INFORMATION_1,
+    MSG_GCC_TELEMETRY, MSG_GENERIC_VIP_POLL_REQ, MSG_GPIO_STATUS, MSG_HB_REQ, MSG_HB_RESP,
+    MSG_HEC_CUSTOMISED_1, MSG_HEC_CUSTOMISED_2, MSG_HEC_DISP_CONFIG, MSG_HEC_DISP_STATUS,
+    MSG_HEC_ILLUMINATION_STATUS, MSG_HEC_MULTI_SWITCH_FUEL, MSG_HUD_AUTO_BRIGHT_STATUS,
+    MSG_HUD_BRIGHTNESS_STATUS, MSG_HUD_CALIBRATION_STATUS, MSG_HUD_TILT_STATUS, MSG_IDM_CYL_STATE,
+    MSG_IELOOP_BARS, MSG_IELOOP_FLOW, MSG_IELOOP_TOTALS, MSG_IGNITION_STATUS_5SEC,
+    MSG_KEYLESS_CONTROL_STATUS, MSG_LAST_MODE_STATUS, MSG_MIC_PWR_EN, MSG_PARKING_ASSISTANCE,
+    MSG_PARKING_SENSOR_INFO, MSG_PCM_WARNING_STATUS_1, MSG_PCM_WARNING_STATUS_2,
+    MSG_POWERTRAIN_DATA, MSG_POWERTRAIN_WARNINGS, MSG_PT_BMS_INFO, MSG_RBCM_CUSTOMISED,
+    MSG_RCM_AIRBAG_SEATBELT_STATUS, MSG_REGEN_CONTROL, MSG_SAFE_SHUTDOWN, MSG_SCBS_CONTROL_STATUS,
+    MSG_SISS_GROUP, MSG_SMART_BRAKE_SYSTEM_STATUS, MSG_SMART_KEYLESS_KEY_ID,
+    MSG_SOUND_SELECT_STATUS, MSG_SPI_COMM_READY, MSG_SSU_CUSTOMISED, MSG_SYS_HELLO, MSG_TAU_STATUS,
+    MSG_TPMS_LAMP_CONTROL, MSG_TRANS_GEAR_ENGINE_INFO, MSG_TSR_CONTROL, MSG_VBS_READY,
+    MSG_VOLUME_ROTARY_CCW, MSG_VOLUME_ROTARY_CW, MSG_WHEEL_SPEED, MSG_WIPER_LIGHTS_TURN_STATUS,
+    MSG_YAW_RATE_BRAKE_CONTROL,
 };
 use super::eco::{
-    rx_dcdc_control, rx_idm_cyl_state, rx_ieloop_bars, rx_ieloop_flow, rx_ieloop_totals,
-    rx_regen_control, rx_siss_group, rx_siss_status,
+    rx_battery_soc, rx_dcdc_control, rx_idm_cyl_state, rx_ieloop_bars, rx_ieloop_flow,
+    rx_ieloop_totals, rx_regen_control, rx_siss_group, rx_siss_status,
 };
 use super::gcc::push_gcc_events;
 use super::hud_settings::{
-    rx_fsc2_customised, rx_hec_customised_1, rx_hec_customised_2, rx_hec_disp_config,
-    rx_hud_auto_bright_status, rx_hud_brightness_status, rx_hud_calibration_status,
-    rx_hud_tilt_status, rx_rbcm_customised, rx_ssu_customised, Hud0134CapsTracker,
+    rx_ccm_customised, rx_fsc1_customised, rx_fsc2_customised, rx_hec_customised_1,
+    rx_hec_customised_2, rx_hec_disp_config, rx_hud_auto_bright_status, rx_hud_brightness_status,
+    rx_hud_calibration_status, rx_hud_tilt_status, rx_rbcm_customised, rx_ssu_customised,
+    Hud0134CapsTracker,
 };
 use super::ignition_illum::{
     decode_can_day_mode, decode_hec_ignition_ctrl, rx_can_ignition, rx_gpio_status,
@@ -63,7 +65,7 @@ use super::warnings::{
 };
 use super::wire::{startup_handshake_messages, AtodCalibration, VipMessage};
 use mzd_protocol::RotaryId;
-use mzdd_core::bus::HwBusEvent;
+use mzdd_core::bus::{HwBusEvent, VehicleSettingsBusDelta};
 use std::collections::VecDeque;
 
 struct RxHandler {
@@ -194,8 +196,16 @@ const STATELESS_RX_HANDLERS: &[RxHandler] = &[
         decode: rx_ssu_customised,
     },
     RxHandler {
+        msg_id: MSG_FSC1_CUSTOMISED,
+        decode: rx_fsc1_customised,
+    },
+    RxHandler {
         msg_id: MSG_FSC2_CUSTOMISED,
         decode: rx_fsc2_customised,
+    },
+    RxHandler {
+        msg_id: MSG_CCM_CUSTOMISED,
+        decode: rx_ccm_customised,
     },
     RxHandler {
         msg_id: MSG_CLUSTER_WARNINGS,
@@ -240,6 +250,10 @@ const STATELESS_RX_HANDLERS: &[RxHandler] = &[
     RxHandler {
         msg_id: MSG_ENGINE_VEHICLE_THROTTLE,
         decode: rx_engine_throttle,
+    },
+    RxHandler {
+        msg_id: MSG_BATTERY_SOC,
+        decode: rx_battery_soc,
     },
     RxHandler {
         msg_id: MSG_HUD_BRIGHTNESS_STATUS,
@@ -421,6 +435,12 @@ impl VipLinkState {
                 out.push(HwBusEvent::IgnitionCtrlRaw(hec.ignition_ctrl_raw));
             }
             out.push(HwBusEvent::ScbsOnOff(hec.scbs_enabled()));
+            if p[6] <= 1 {
+                out.push(HwBusEvent::VehicleSettingsRx(VehicleSettingsBusDelta {
+                    hec_scbs_enabled_raw: Some(p[6]),
+                    ..VehicleSettingsBusDelta::default()
+                }));
+            }
         }
     }
 

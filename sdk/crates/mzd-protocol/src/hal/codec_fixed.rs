@@ -304,6 +304,7 @@ pub(super) fn encode_energy_economy(eem: &EnergyEconomyEvent) -> [u8; 48] {
     p[41] = eem.dcdc_out_u_rq;
     p[42] = eem.dcdc_soc_chrg_over_u_rq;
     p[43] = eem.regen_ctl_stat;
+    p[44..46].copy_from_slice(&eem.battery_soc_pct_x10.to_le_bytes());
     p
 }
 
@@ -341,6 +342,7 @@ pub(super) fn decode_energy_economy(payload: &[u8]) -> Result<EnergyEconomyEvent
         dcdc_out_u_rq: payload[41],
         dcdc_soc_chrg_over_u_rq: payload[42],
         regen_ctl_stat: payload[43],
+        battery_soc_pct_x10: read_u16_le(payload, 44)?,
     })
 }
 

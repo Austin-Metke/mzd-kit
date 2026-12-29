@@ -577,3 +577,444 @@ fn pre_discovery_0134_and_1byte_hud_readbacks_hydrate_on_0124_equipped_and_ignor
     assert!(dem.events.is_empty());
     assert_eq!(no_hud.verified_bcm_mask(), 0);
 }
+
+#[test]
+fn safety_sbs_scbs_drss_ldws_wire_codecs() {
+    assert_eq!(
+        decode_setting_wire(VehicleSettingKey::SbsEnabled, 1, None),
+        Some(Bool(false))
+    );
+    assert_eq!(
+        decode_setting_wire(VehicleSettingKey::SbsEnabled, 2, None),
+        Some(Bool(true))
+    );
+    let tx_cases = [
+        (
+            VehicleSettingKey::SbsEnabled,
+            Bool(true),
+            MSG_CCM_CUSTOMIZE_TX,
+            6u8,
+            [0xdd, 0x30, 0x01, 0xdd, 0x31, 2, 0, 0],
+        ),
+        (
+            VehicleSettingKey::SbsWarningDistance,
+            Int(1),
+            MSG_CCM_CUSTOMIZE_TX,
+            6,
+            [0xdd, 0x30, 0x01, 0xdd, 0x32, 2, 0, 0],
+        ),
+        (
+            VehicleSettingKey::DrssEnabled,
+            Bool(false),
+            MSG_CCM_CUSTOMIZE_TX,
+            6,
+            [0xdd, 0x30, 0x01, 0xdd, 0x33, 1, 0, 0],
+        ),
+        (
+            VehicleSettingKey::DrssWarningDistance,
+            Int(2),
+            MSG_CCM_CUSTOMIZE_TX,
+            6,
+            [0xdd, 0x30, 0x01, 0xdd, 0x34, 3, 0, 0],
+        ),
+        (
+            VehicleSettingKey::SbsVolume,
+            Int(2),
+            MSG_HEC_CUSTOMIZE_TX,
+            6,
+            [0xdd, 0x76, 0x01, 0xdd, 0x7b, 3, 0, 0],
+        ),
+        (
+            VehicleSettingKey::ScbsEnabled,
+            Bool(false),
+            MSG_CMU_CONTROL_TX,
+            3,
+            [0xdd, 0x51, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            VehicleSettingKey::ScbsEnabled,
+            Bool(true),
+            MSG_CMU_CONTROL_TX,
+            3,
+            [0xdd, 0x51, 1, 0, 0, 0, 0, 0],
+        ),
+    ];
+    for (key, val, msg_id, len, payload) in tx_cases {
+        assert_eq!(
+            encode_setting_tx(key, val, None),
+            Some(HwBusCommand::SetVehicleSetting {
+                msg_id,
+                len,
+                payload,
+            })
+        );
+    }
+    assert_eq!(
+        decode_setting_wire(VehicleSettingKey::ScbsEnabled, 0, None),
+        Some(Bool(false))
+    );
+    assert_eq!(
+        decode_setting_wire(VehicleSettingKey::ScbsEnabled, 1, None),
+        Some(Bool(true))
+    );
+    assert_eq!(
+        decode_setting_wire(VehicleSettingKey::ScbsEnabled, 2, None),
+        None
+    );
+    for (val, wire) in [(0, 1u8), (1, 2), (2, 3), (3, 4)] {
+        assert_eq!(
+            decode_setting_wire(VehicleSettingKey::LdwsTiming, wire, None),
+            Some(Int(val))
+        );
+        assert_eq!(
+            encode_setting_tx(VehicleSettingKey::LdwsTiming, Int(val), None),
+            Some(HwBusCommand::SetVehicleSetting {
+                msg_id: MSG_FSC1_CUSTOMIZE_TX,
+                len: 6,
+                payload: [0xdd, 0x01, 0x01, 0xdd, 0x02, wire, 0, 0],
+            })
+        );
+    }
+    for (val, wire) in [(0, 1u8), (1, 3), (2, 4)] {
+        assert_eq!(
+            decode_setting_wire(VehicleSettingKey::LdwsWarningSensitivity, wire, None),
+            Some(Int(val))
+        );
+        assert_eq!(
+            encode_setting_tx(VehicleSettingKey::LdwsWarningSensitivity, Int(val), None),
+            Some(HwBusCommand::SetVehicleSetting {
+                msg_id: MSG_FSC1_CUSTOMIZE_TX,
+                len: 6,
+                payload: [0xdd, 0x01, 0x01, 0xdd, 0x03, wire, 0, 0],
+            })
+        );
+    }
+    for bad in [0u8, 2, 5, 0xff] {
+        assert_eq!(
+            decode_setting_wire(VehicleSettingKey::LdwsWarningSensitivity, bad, None),
+            None
+        );
+    }
+    assert_eq!(
+        encode_setting_tx(VehicleSettingKey::LdwsWarningSensitivity, Int(3), None),
+        None
+    );
+}
+
+#[test]
+fn safety_missing_or_unseen_gcc_fails_closed_and_legacy_scbs_interlocks() {
+    let mut ctrl = VehicleSettingsController::new(true, false);
+    let step_un = ctrl.on_rx(
+        &VehicleSettingsBusDelta {
+            hec_scbs_enabled_raw: Some(0),
+            fsc_ldws_timing: Some(2),
+            fsc_ldws_warning_sensitivity: Some(4),
+            ccm_sbs_enabled: Some(2),
+            ccm_sbs_warning_distance: Some(1),
+            ccm_drss_enabled: Some(2),
+            ccm_drss_warning_distance: Some(2),
+            hec_sbs_vol: Some(3),
+            ..VehicleSettingsBusDelta::default()
+        },
+        100,
+    );
+    assert!(!step_un.hello_changed);
+    assert!(ctrl.descriptors().is_empty());
+
+    // Unseen out-of-table GCC codes (BF05=13, BF06=14, BF09=6) also fail closed completely.
+    let step_unseen = ctrl.on_rx(
+        &VehicleSettingsBusDelta {
+            safety_trim: crate::bus::SafetyTrimBusDelta {
+                destination_region: Some(2),
+                pcs_mrcc_type: Some(13),
+                fsc_type: Some(14),
+                ica_type: Some(6),
+            },
+            ..VehicleSettingsBusDelta::default()
+        },
+        120,
+    );
+    assert!(!step_unseen.hello_changed);
+    assert!(ctrl.descriptors().is_empty());
+
+    // Legacy laser SCBS-only trim (BF09=2) promotes ONLY ScbsEnabled=false even after p[6]=0.
+    let mut scbs_only = VehicleSettingsController::new(true, false);
+    let _ = scbs_only.on_rx(
+        &VehicleSettingsBusDelta {
+            hec_scbs_enabled_raw: Some(0),
+            ..VehicleSettingsBusDelta::default()
+        },
+        130,
+    );
+    assert!(scbs_only.descriptors().is_empty());
+    let step_scbs = scbs_only.on_ica_type(2, 150);
+    assert!(step_scbs.hello_changed);
+    assert_eq!(scbs_only.descriptors().len(), 1);
+    assert_eq!(
+        scbs_only.cached_value(VehicleSettingKey::ScbsEnabled),
+        Some(Bool(false))
+    );
+    assert_eq!(
+        scbs_only.try_write(
+            VehicleSettingKey::ScbsEnabled,
+            "",
+            Bool(true),
+            SettingWriteContext {
+                reverse_active: false,
+                ignition_active: true,
+                is_parked: false,
+                now_ms: 160,
+            }
+        ),
+        Err((
+            AckStatus::BlockedByInterlock,
+            "vehicle setting requires parked vehicle"
+        ))
+    );
+    let (_, _, scbs_cmd) = scbs_only
+        .try_write(
+            VehicleSettingKey::ScbsEnabled,
+            "",
+            Bool(true),
+            parked_ctx(170),
+        )
+        .unwrap();
+    assert_eq!(
+        scbs_cmd,
+        HwBusCommand::SetVehicleSetting {
+            msg_id: MSG_CMU_CONTROL_TX,
+            len: 3,
+            payload: [0xdd, 0x51, 1, 0, 0, 0, 0, 0],
+        }
+    );
+}
+
+fn full_safety_status_delta() -> VehicleSettingsBusDelta {
+    VehicleSettingsBusDelta {
+        ccm_sbs_enabled: Some(2),
+        ccm_sbs_warning_distance: Some(1),
+        ccm_drss_enabled: Some(2),
+        ccm_drss_warning_distance: Some(2),
+        hec_sbs_vol: Some(3),
+        hec_scbs_enabled_raw: Some(1),
+        fsc_ldws_timing: Some(3),
+        fsc_ldws_warning_sensitivity: Some(4),
+        fsc_scbs_camera_mode: Some(2),
+        fsc_scbs_camera_distance: Some(2),
+        ..VehicleSettingsBusDelta::default()
+    }
+}
+
+fn controller_with_safety_trim(dest: u8, pcs: u8, fsc: u8, ica: u8) -> VehicleSettingsController {
+    let mut ctrl = VehicleSettingsController::new(true, false);
+    let _ = ctrl.on_rx(&full_safety_status_delta(), 10);
+    let _ = ctrl.on_rx(
+        &VehicleSettingsBusDelta {
+            safety_trim: crate::bus::SafetyTrimBusDelta {
+                destination_region: Some(dest),
+                pcs_mrcc_type: Some(pcs),
+                fsc_type: Some(fsc),
+                ica_type: Some(ica),
+            },
+            ..VehicleSettingsBusDelta::default()
+        },
+        20,
+    );
+    ctrl
+}
+
+#[test]
+fn safety_base_and_fow_trims_never_expose_sbs() {
+    // Base trim (BF05=0, BF06=0, BF09=0): ZERO safety descriptors despite live bytes!
+    assert!(controller_with_safety_trim(2, 0, 0, 0)
+        .descriptors()
+        .is_empty());
+    // FOW-only trim (BF05=5): NEVER expose SBS or SbsVolume!
+    assert!(controller_with_safety_trim(2, 5, 0, 0)
+        .descriptors()
+        .is_empty());
+    // DRSS + FOW + MRCC (BF05=8): exposes ONLY DRSS (never SBS or SbsVolume!).
+    let drss_keys: Vec<_> = controller_with_safety_trim(2, 8, 0, 0)
+        .descriptors()
+        .iter()
+        .map(|d| d.key_id)
+        .collect();
+    assert_eq!(
+        drss_keys,
+        vec![
+            VehicleSettingKey::DrssEnabled,
+            VehicleSettingKey::DrssWarningDistance,
+        ]
+    );
+}
+
+#[test]
+fn safety_eu_and_facelift_camera_scbs_las_trim_matrix() {
+    // Europe laser trim (BF01=3, BF05=7, BF06=2 LDW, BF09=2): hides radar SbsWarningDistance,
+    // exposes full 4-step LdwsTiming (0..=3) and allows Medium (1) LdwsWarningSensitivity!
+    let mut eu = controller_with_safety_trim(3, 7, 2, 2);
+    assert!(!eu
+        .descriptors()
+        .iter()
+        .any(|d| d.key_id == VehicleSettingKey::SbsWarningDistance));
+    let eu_ldws = eu
+        .descriptors()
+        .into_iter()
+        .find(|d| d.key_id == VehicleSettingKey::LdwsTiming)
+        .unwrap();
+    assert_eq!(eu_ldws.effective_bounds(), (0, 3));
+    assert_eq!(
+        eu.try_write(VehicleSettingKey::LdwsTiming, "", Int(0), parked_ctx(30))
+            .unwrap()
+            .2,
+        HwBusCommand::SetVehicleSetting {
+            msg_id: MSG_FSC1_CUSTOMIZE_TX,
+            len: 6,
+            payload: [0xdd, 0x01, 0x01, 0xdd, 0x02, 1, 0, 0],
+        }
+    );
+    assert_eq!(
+        eu.try_write(
+            VehicleSettingKey::LdwsWarningSensitivity,
+            "",
+            Int(1),
+            parked_ctx(40),
+        )
+        .unwrap()
+        .2,
+        HwBusCommand::SetVehicleSetting {
+            msg_id: MSG_FSC1_CUSTOMIZE_TX,
+            len: 6,
+            payload: [0xdd, 0x01, 0x01, 0xdd, 0x03, 3, 0, 0],
+        }
+    );
+
+    // Facelift camera SCBS + LAS (BF01=3 EU, BF05=7, BF06=11 LAS, BF09=4 camera SCBS):
+    // ScbsEnabled -> 0x0125 DA 26, SbsWarningDistance -> 0x0125 DA 27 (0..=2, active in EU),
+    // legacy SbsEnabled hidden, LDWS hidden on LAS!
+    let mut facelift = controller_with_safety_trim(3, 7, 11, 4);
+    let fl_keys: Vec<_> = facelift.descriptors().iter().map(|d| d.key_id).collect();
+    assert_eq!(
+        fl_keys,
+        vec![
+            VehicleSettingKey::SbsWarningDistance,
+            VehicleSettingKey::DrssEnabled,
+            VehicleSettingKey::DrssWarningDistance,
+            VehicleSettingKey::SbsVolume,
+            VehicleSettingKey::ScbsEnabled,
+        ]
+    );
+    let fl_dist_desc = facelift
+        .descriptors()
+        .into_iter()
+        .find(|d| d.key_id == VehicleSettingKey::SbsWarningDistance)
+        .unwrap();
+    assert_eq!(fl_dist_desc.effective_bounds(), (0, 2));
+    assert_eq!(
+        facelift.cached_value(VehicleSettingKey::SbsWarningDistance),
+        Some(Int(1))
+    );
+    assert_eq!(
+        facelift
+            .try_write(
+                VehicleSettingKey::ScbsEnabled,
+                "",
+                Bool(false),
+                parked_ctx(50),
+            )
+            .unwrap()
+            .2,
+        HwBusCommand::SetVehicleSetting {
+            msg_id: MSG_FSC1_CUSTOMIZE_TX,
+            len: 6,
+            payload: [0xdd, 0x01, 0x01, 0xda, 0x26, 1, 0, 0],
+        }
+    );
+    assert_eq!(
+        facelift
+            .try_write(
+                VehicleSettingKey::SbsWarningDistance,
+                "",
+                Int(2),
+                parked_ctx(60),
+            )
+            .unwrap()
+            .2,
+        HwBusCommand::SetVehicleSetting {
+            msg_id: MSG_FSC1_CUSTOMIZE_TX,
+            len: 6,
+            payload: [0xdd, 0x01, 0x01, 0xda, 0x27, 3, 0, 0],
+        }
+    );
+}
+
+#[test]
+fn persisted_hud_boot_sync_hydrates_suppresses_stale_rx_and_fires_once() {
+    let mut ctrl = VehicleSettingsController::new(true, true);
+    ctrl.hydrate_persisted_hud(PersistedHudPrefs {
+        active: Some(true),
+        auto_brightness: Some(false),
+        brightness: Some(-10),
+        calibration: Some(1),
+        height: Some(3),
+    });
+    assert!(ctrl.has_pending_hud_boot_sync());
+    let _ = ctrl.sync_hud_equipment(true, Some(0), true, 100);
+    assert_eq!(
+        ctrl.cached_value(VehicleSettingKey::HudBrightness),
+        Some(Int(-10))
+    );
+    assert_eq!(
+        ctrl.cached_value(VehicleSettingKey::HudHeight),
+        Some(Int(3))
+    );
+    // Before live 0x0124 confirmation, take_hud_boot_sync_tx MUST emit ZERO 0x0133 frames!
+    assert!(ctrl.take_hud_boot_sync_tx(150).0.is_empty());
+    assert!(ctrl.has_pending_hud_boot_sync());
+
+    // Live CAN 0x0124 confirmation unlocks one-shot IG-ON boot sync.
+    ctrl.confirm_hud_live_equipped(true);
+
+    // Stale volatile cluster readback before IG-ON sync must NOT clobber hydrated values.
+    let pre = ctrl.on_rx(
+        &VehicleSettingsBusDelta {
+            hud_height_raw: Some(14),     // volatile default 0
+            hud_brightness_raw: Some(20), // volatile default 0
+            ..VehicleSettingsBusDelta::default()
+        },
+        200,
+    );
+    assert!(pre.events.is_empty());
+    assert_eq!(
+        ctrl.cached_value(VehicleSettingKey::HudHeight),
+        Some(Int(3))
+    );
+    assert_eq!(
+        ctrl.cached_value(VehicleSettingKey::HudBrightness),
+        Some(Int(-10))
+    );
+
+    // One-shot IG-ON boot sync emits all 5 0x0133 frames and arms 450 ms echo guards.
+    let (tx, _evs) = ctrl.take_hud_boot_sync_tx(1_000);
+    assert_eq!(tx.len(), 5);
+    assert!(!ctrl.has_pending_hud_boot_sync());
+    assert_eq!(
+        tx.iter().map(|(k, _, _)| *k).collect::<Vec<_>>(),
+        vec![
+            VehicleSettingKey::HudActive,
+            VehicleSettingKey::HudHeight,
+            VehicleSettingKey::HudAutoBrightness,
+            VehicleSettingKey::HudCalibration,
+            VehicleSettingKey::HudBrightness,
+        ]
+    );
+    // Second call is a strict no-op.
+    assert!(ctrl.take_hud_boot_sync_tx(1_100).0.is_empty());
+
+    // Non-HUD demotion clears any re-armed pending boot sync cleanly.
+    ctrl.rearm_hud_boot_sync_after_sleep();
+    assert!(ctrl.has_pending_hud_boot_sync());
+    let _ = ctrl.sync_hud_equipment(false, None, false, 1_200);
+    assert!(!ctrl.has_pending_hud_boot_sync());
+    assert!(ctrl.take_hud_boot_sync_tx(1_300).0.is_empty());
+}

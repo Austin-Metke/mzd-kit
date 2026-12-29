@@ -515,7 +515,7 @@ pub const fn capability_entry(id: CapabilityId) -> CapabilityEntry {
             direction: CapabilityDirection::Bidirectional,
             status: VerificationStatus::VerifiedOnCar,
             notes: "Set screen brightness from 0 to 100%, match Mazda's factory day and night curves, fine-tune night dimness, or smoothly fade the screen off while keeping the backup camera bright.",
-            tech_note: "Maps `0..=100%` and night trim `-5..=+5` onto Stock `74.00.324A` 11-step LVDS PWM curves (`0x0110..0x0116`), `800 ms` screen-off fade, unbounded `u16` auto-dim timeout, and Reverse brightness floors.",
+            tech_note: "Maps `0..=100%` and night trim `-5..=+5` onto Stock `74.00.324A` 11-step LVDS PWM curves (`0x0110..0x0116`), `380 ms` `easeOutCubic` screen-off fade, `300 ms` `easeOutCubic` wake ramp (`0 ms` Reverse bypass), unbounded `u16` auto-dim timeout, and Reverse brightness floors.",
             wire_ref: WireRef::Protocol {
                 label: "PROTOCOL_V1 §6.3 (0x0110..0x0116)",
                 protocol_anchor: "63-commands-guest--mzdd-0x01000x0170--0x0f00",
@@ -1016,7 +1016,7 @@ pub const fn capability_entry(id: CapabilityId) -> CapabilityEntry {
             direction: CapabilityDirection::Bidirectional,
             status: VerificationStatus::SimulatorOnly,
             notes: "Read live i-ELOOP capacitor power, fuel economy pulses, i-stop readiness flags, oil life percentage, and maintenance wrench state—and send interlock-guarded maintenance reset commands when parked.",
-            tech_note: "Opt-in `GUEST_CAP_EXTENDED_TELEMETRY` (`1 << 2`): `EvtEnergyEconomy` (`0x001E`, 48 B, incl. `0x0153` DC-DC / bypass relay, `regen_ctl_stat`, & race-free `EEM_VALID_REGEN_EQUIP`/`FUEL_EQUIP` with `hw-prefs.cfg` passive i-ELOOP auto-detect), `EvtMaintenance` (`0x0021`, 24 B), and `CmdMaintenanceAction` (`0x0142`, 8 B, parked IG-ON non-Reverse interlock). Decoded from 31-drive car corpus (`0x0107`/`0x0108`/`0x0112`/`0x011E`/`0x0121`/`0x0123`/`0x0124`/`0x0134`/`0x0139`/`0x0143`/`0x0147`/`0x0149`/`0x0153`/`0x0157`/`0x0159`/`0x0175`/`0x0179`); live TX awaiting in-car verification (`#25`).",
+            tech_note: "Opt-in `GUEST_CAP_EXTENDED_TELEMETRY` (`1 << 2`): `EvtEnergyEconomy` (`0x001E`, 48 B, incl. `0x0153` DC-DC / bypass relay, `0x015E`/`0x0123 BF00` 12 V `battery_soc_pct_x10`, `regen_ctl_stat`, & race-free `EEM_VALID_REGEN_EQUIP`/`FUEL_EQUIP` with `hw-prefs.cfg` passive i-ELOOP auto-detect), `EvtMaintenance` (`0x0021`, 24 B), and `CmdMaintenanceAction` (`0x0142`, 8 B, parked IG-ON non-Reverse interlock). Decoded from 31-drive car corpus (`0x0107`/`0x0108`/`0x0112`/`0x011E`/`0x0121`/`0x0123`/`0x0124`/`0x0134`/`0x0139`/`0x0143`/`0x0147`/`0x0149`/`0x0153`/`0x0157`/`0x0159`/`0x015E`/`0x0175`/`0x0179`); live TX awaiting in-car verification (`#25`).",
             wire_ref: WireRef::Protocol {
                 label: "PROTOCOL_V1 §6.12 (0x001E/0x0021/0x0142)",
                 protocol_anchor: "612-extended-energy-economy--maintenance-telemetry-0x001e-0x0021-0x0142",
@@ -1032,7 +1032,7 @@ pub const fn capability_entry(id: CapabilityId) -> CapabilityEntry {
             direction: CapabilityDirection::Bidirectional,
             status: VerificationStatus::SimulatorOnly,
             notes: "Read and toggle factory Mazda door locks, interior and exterior lighting, turn signals, blind-spot monitoring, lane warnings, wipers, cluster units, and windshield HUD settings automatically detected for your car's trim.",
-            tech_note: "Typed schema `VehicleSettingKey` (`key_id 1..=31`); dynamically discovered from live RBCM (`0x013A`), SSU (`0x013B`), HEC (`0x0139`/`0x016E`), FSC2 (`0x013F`), and cluster (`0x0124`/`0x0134`) status bytes (`1..=254`), with fail-closed bench behavior (`verified_bcm_mask = 0` -> `Unsupported`), `MZD_BCM_LIVE_TX=0` kill switch, parked/ignition/Reverse interlocks, and `450 ms` per-key TX echo guard.",
+            tech_note: "Typed schema `VehicleSettingKey` (`key_id 1..=39`); dynamically discovered from live RBCM (`0x013A`), SSU (`0x013B`), HEC (`0x0139`/`0x016E`/`0x0118`), FSC1/FSC2 (`0x013E`/`0x013F`), CCM (`0x0142`), and cluster (`0x0124`/`0x0134`) frames gated by as-built `0x0123` trim/region blocks (`BF01`/`BF05`/`BF06`/`BF09`), with fail-closed bench behavior (`verified_bcm_mask = 0` -> `Unsupported`), `MZD_BCM_LIVE_TX=0` kill switch, parked/ignition/Reverse interlocks, live-confirmed persisted `0x0133` HUD boot sync, and `450 ms` per-key TX echo guard.",
             wire_ref: WireRef::Protocol {
                 label: "PROTOCOL_V1 §6.7",
                 protocol_anchor: "67-vehicle-settings-schema-and-maintenance-reminders",
@@ -1492,7 +1492,7 @@ pub const fn state_shm_field_meta(field: StateShmField) -> StateShmFieldMeta {
             offset: offset_of!(MzdStateShm, scrim_alpha),
             size: size_of::<u8>(),
             wire_type: "u8",
-            meaning: "Smooth 800 ms dim-to-black compositor scrim (`0..=255`)",
+            meaning: "Smooth 380 ms dim-to-black compositor scrim (`0..=255`)",
             capability: Some(CapabilityId::DisplayBacklightControl),
         },
         StateShmField::Volume => StateShmFieldMeta {
@@ -2237,7 +2237,7 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             is_command: false,
             payload_spec: "`8 B`",
             wire_details: "`value_kind:u8` (`0`=bool, `1`=i32), `key_id:u16` (`MZD_VEH_SETTING_*`, `0`=custom TLV), `value_i32:i32` + opt `SETTING_KEY`",
-            site_brief: "typed BCM vehicle setting update (key_id 0..=31)",
+            site_brief: "typed BCM vehicle setting update (key_id 0..=39)",
             capability: CapabilityId::VehicleSettingsBcm,
         },
         HalOpcode::EvtLifecycle => HalOpcodeMeta {
@@ -2371,7 +2371,7 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "EvtEnergyEconomy",
             is_command: false,
             payload_spec: "`48 B`",
-            wire_details: "Opt-in (`GUEST_CAP_EXTENDED_TELEMETRY`): `valid_mask:u32` (`MZD_EEM_VALID_*`, bits `0..=14`), unwrapped mod-255 `odo_pulse_total`/`fuel_pulse_total`, `cluster_avg_fuel_raw`, i-ELOOP `svd_fuel_*`/`regen_power`/`elec_load`/bars/flow/SOC/`regen_ctl_stat`, `0x0153` DC-DC (`dcdc_flags`, `dcdc_out_u_rq`, `dcdc_soc_chrg_over_u_rq`), `istop_flags` (`MZD_ISTOP_FLAG_*`), `siss_*`, `cyl_state`, units & race-free equipment flags",
+            wire_details: "Opt-in (`GUEST_CAP_EXTENDED_TELEMETRY`): `valid_mask:u32` (`MZD_EEM_VALID_*`, bits `0..=15`), unwrapped mod-255 `odo_pulse_total`/`fuel_pulse_total`, `cluster_avg_fuel_raw`, i-ELOOP `svd_fuel_*`/`regen_power`/`elec_load`/bars/flow/SOC/`regen_ctl_stat`, `0x0153` DC-DC (`dcdc_flags`, `dcdc_out_u_rq`, `dcdc_soc_chrg_over_u_rq`), live 12 V `battery_soc_pct_x10` (`0x015E` `0.1%` / `0x0123 BF00` `0.5%`), `istop_flags` (`MZD_ISTOP_FLAG_*`), `siss_*`, `cyl_state`, units & race-free equipment flags",
             site_brief: "opt-in i-ELOOP, fuel economy, i-stop & cylinder telemetry",
             capability: CapabilityId::TelemetryCanMaintenanceReset,
         },
@@ -2526,8 +2526,8 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "CmdSetScreenOff",
             is_command: true,
             payload_spec: "`4 B`: `[off:u8]`",
-            wire_details: "Smooth 800 ms dim-to-black; Layer 1 auto-wakes on Reverse/input",
-            site_brief: "smooth 800 ms dim-to-black (auto-wakes)",
+            wire_details: "Smooth 380 ms dim-to-black; Layer 1 auto-wakes smoothly on input (`0 ms` Reverse bypass)",
+            site_brief: "smooth 380 ms dim-to-black (auto-wakes)",
             capability: CapabilityId::DisplayBacklightControl,
         },
         HalOpcode::CmdSetScreenOffTimeout => HalOpcodeMeta {
@@ -2945,6 +2945,14 @@ pub const ALL_VEHICLE_SETTING_KEYS: &[VehicleSettingKey] = &[
     VehicleSettingKey::ComingHomeLightSec,
     VehicleSettingKey::LeavingHomeLight,
     VehicleSettingKey::AfsEnabled,
+    VehicleSettingKey::SbsEnabled,
+    VehicleSettingKey::SbsWarningDistance,
+    VehicleSettingKey::DrssEnabled,
+    VehicleSettingKey::DrssWarningDistance,
+    VehicleSettingKey::SbsVolume,
+    VehicleSettingKey::ScbsEnabled,
+    VehicleSettingKey::LdwsTiming,
+    VehicleSettingKey::LdwsWarningSensitivity,
 ];
 
 #[allow(clippy::too_many_lines)]
@@ -3142,6 +3150,54 @@ pub const fn vehicle_setting_key_meta(key: VehicleSettingKey) -> VehicleSettingK
             enum_and_key: "`AfsEnabled` (`afs_enabled`)",
             value_kind_str: "`0` (`Bool`)",
             meaning: "`0`=off, `1`=on — HEC `0x0139 p[14]` / `0x012F [DF 51]` adaptive front-lighting system (AFS, trim-dependent)",
+        },
+        VehicleSettingKey::SbsEnabled => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`SbsEnabled` (`sbs_enabled`)",
+            value_kind_str: "`0` (`Bool`)",
+            meaning: "`0`=off (`wire 1`), `1`=on (`wire 2`) — CCM `0x0142 p[1]` / `0x012D [DD 30 01 DD 31]` Smart Brake Support (SBS) enable (gated on `0x0123 BF05` SBS trim; unified under `ScbsEnabled` on camera SCBS trims)",
+        },
+        VehicleSettingKey::SbsWarningDistance => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`SbsWarningDistance` (`sbs_warning_distance`)",
+            value_kind_str: "`1` (`Int`)",
+            meaning: "`0`=Far, `1`=Near (`0..=1`, CCM `0x0142 p[2]` / `0x012D [DD 32]`, hidden in EU `BF01=3`) or `0`=Far, `1`=Medium, `2`=Near (`0..=2`, camera FSC1 `0x013E p[8]` / `0x0125 [DA 27]`); exact trim bounds in `VEH_SETTING_DESC`",
+        },
+        VehicleSettingKey::DrssEnabled => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`DrssEnabled` (`drss_enabled`)",
+            value_kind_str: "`0` (`Bool`)",
+            meaning: "`0`=off (`wire 1`), `1`=on (`wire 2`) — CCM `0x0142 p[3]` / `0x012D [DD 30 01 DD 33]` Distance Recognition Support System (DRSS) enable (gated on `0x0123 BF05`)",
+        },
+        VehicleSettingKey::DrssWarningDistance => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`DrssWarningDistance` (`drss_warning_distance`)",
+            value_kind_str: "`1` (`Int`)",
+            meaning: "`0`=Far (`wire 1`), `1`=Medium (`wire 2`), `2`=Near (`wire 3`) — CCM `0x0142 p[4]` / `0x012D [DD 30 01 DD 34]` DRSS alert distance (gated on `0x0123 BF05`)",
+        },
+        VehicleSettingKey::SbsVolume => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`SbsVolume` (`sbs_volume`)",
+            value_kind_str: "`1` (`Int`)",
+            meaning: "`0`=Off (`wire 1`), `1`=Low (`wire 2`), `2`=High (`wire 3`) — HEC `0x0139 p[6]` / `0x012F [DD 76 01 DD 7B]` SBS/SCBS buzzer volume (gated on `0x0123 BF05`)",
+        },
+        VehicleSettingKey::ScbsEnabled => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`ScbsEnabled` (`scbs_enabled`)",
+            value_kind_str: "`0` (`Bool`)",
+            meaning: "`0`=off, `1`=on — Smart City Brake Support (SCBS) enable gated on `0x0123 BF09`: laser trims (`2|3`) use HEC `0x0118 p[6]` / `0x0131 [DD 51 0|1]`; camera trims (`4|5`) use FSC1 `0x013E p[7]` / `0x0125 [DD 01 01 DA 26 1|2]`",
+        },
+        VehicleSettingKey::LdwsTiming => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`LdwsTiming` (`ldws_timing`)",
+            value_kind_str: "`1` (`Int`)",
+            meaning: "`0`=Adaptive (`wire 1`), `1`=Before Line (`wire 2`), `2`=At Line (`wire 3`), `3`=After Line (`wire 4`) — FSC1 `0x013E p[1]` / `0x0125 [DD 01 01 DD 02]` (gated on `0x0123 BF06` LDW trim; NA advertises `1..=2`, non-NA `0..=3`)",
+        },
+        VehicleSettingKey::LdwsWarningSensitivity => VehicleSettingKeyMeta {
+            key,
+            enum_and_key: "`LdwsWarningSensitivity` (`ldws_warning_sensitivity`)",
+            value_kind_str: "`1` (`Int`)",
+            meaning: "`0`=Often (`wire 1`), `1`=Medium (`wire 3`, non-NA only), `2`=Rare (`wire 4`) — FSC1 `0x013E p[2]` / `0x0125 [DD 01 01 DD 03]` LDWS warning sensitivity (sparse LUT, gated on `0x0123 BF06` LDW trim)",
         },
     }
 }

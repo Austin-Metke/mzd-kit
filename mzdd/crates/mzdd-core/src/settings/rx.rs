@@ -21,8 +21,8 @@ impl VehicleSettingsController {
         if !is_status_supported(raw) {
             return;
         }
-        self.promote_key(key, out);
         if let Some(val) = decode_setting_wire(key, raw, self.door_lock_variant) {
+            self.promote_key(key, out);
             self.record_rx_value(key, val, now_ms, out);
         }
     }
@@ -219,13 +219,13 @@ impl VehicleSettingsController {
                 resync_hud = true;
             }
         }
-        if resync_hud && self.hud_equipped {
+        if resync_hud && self.hud_equip_mode.is_equipped() {
             let hud_step = self.sync_hud_equipment(true, self.hud_type, self.hud_live_tx, now_ms);
             out.hello_changed |= hud_step.hello_changed;
             out.newly_discovered.extend(hud_step.newly_discovered);
             out.events.extend(hud_step.events);
         }
-        if !self.hud_equipped {
+        if !self.hud_equip_mode.is_equipped() {
             return;
         }
         if let Some(active) = delta.hud_active {
@@ -271,13 +271,14 @@ impl VehicleSettingsController {
         }
     }
 
-    /// Process a VIP RX [`VehicleSettingsBusDelta`] frame with strict `1..=254` availability
-    /// discovery, `DoorLockMode` AT6 > AT5 > MT precedence, unit inhibit gating, and `450 ms`
-    /// echo suppression.
+    /// Process a VIP RX [`VehicleSettingsBusDelta`] frame with strict availability discovery,
+    /// `DoorLockMode` AT6 > AT5 > MT precedence, multi-trim/multi-region safety gating, unit
+    /// inhibit gating, and `450 ms` echo suppression.
     pub fn on_rx(&mut self, delta: &VehicleSettingsBusDelta, now_ms: u64) -> VehicleSettingsStep {
         let mut out = VehicleSettingsStep::default();
         self.apply_door_lock_rx(delta, now_ms, &mut out);
         self.apply_standard_ecu_rx(delta, now_ms, &mut out);
+        self.apply_safety_rx(delta, now_ms, &mut out);
         self.apply_unit_pair_rx(
             VehicleSettingKey::DistanceUnitMiles,
             delta.dist_unit_actl,

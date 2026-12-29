@@ -37,14 +37,15 @@ pub use body_safety::{
 };
 pub use constants::*;
 pub use eco::{
-    DcdcControlFrame, IdmCylStateFrame, IeloopBarsFrame, IeloopFlowFrame, IeloopTotalsFrame,
-    RegenControlFrame, SissGroupFrame, SissStatusFrame,
+    BatterySocFrame, DcdcControlFrame, IdmCylStateFrame, IeloopBarsFrame, IeloopFlowFrame,
+    IeloopTotalsFrame, RegenControlFrame, SissGroupFrame, SissStatusFrame,
 };
 pub use encode::{encode_hw_command, format_hw_command_wire_hex};
 pub use gcc::GccTelemetryFrame;
 pub use hud_settings::{
-    Fsc2CustomisedFrame, HecCustomised1Frame, HecCustomised2Frame, HecDispConfigFrame,
-    HecDispStatusFrame, RbcmCustomisedFrame, SsuCustomisedFrame,
+    CcmCustomisedFrame, Fsc1CustomisedFrame, Fsc2CustomisedFrame, HecCustomised1Frame,
+    HecCustomised2Frame, HecDispConfigFrame, HecDispStatusFrame, RbcmCustomisedFrame,
+    SsuCustomisedFrame,
 };
 pub use ignition_illum::{
     decode_can_day_mode, decode_can_ignition, decode_hec_ignition_ctrl, decode_ignition_timer_5sec,

@@ -342,7 +342,10 @@ impl VehicleSettingKey {
             | Self::TempUnitFahrenheit
             | Self::DrlEnabled
             | Self::LeavingHomeLight
-            | Self::AfsEnabled => (0, 1),
+            | Self::AfsEnabled
+            | Self::SbsEnabled
+            | Self::DrssEnabled
+            | Self::ScbsEnabled => (0, 1),
             Self::AutoHeadlightSensitivity => (1, 5),
             Self::HudHeight => (-13, 13),
             Self::InteriorLightTimeoutSec => (7, 60),
@@ -353,11 +356,15 @@ impl VehicleSettingKey {
             Self::InteriorLightDoorOpenMin => (10, 60),
             Self::HeadlightOffTimerSec | Self::ComingHomeLightSec => (0, 120),
             Self::KeylessUnlockMode | Self::TurnSignalVolume => (0, 1),
-            Self::KeylessBeepVolume => (0, 3),
+            Self::KeylessBeepVolume | Self::LdwsTiming => (0, 3),
             Self::HeadlightOnWarningVol
             | Self::BsmVolume
             | Self::LdwsAlertSound
-            | Self::LdwsVolume => (0, 2),
+            | Self::LdwsVolume
+            | Self::SbsWarningDistance
+            | Self::DrssWarningDistance
+            | Self::SbsVolume
+            | Self::LdwsWarningSensitivity => (0, 2),
             Self::HudCalibration => (-2, 2),
         }
     }
@@ -375,7 +382,7 @@ impl VehicleSettingKey {
     }
 
     /// Step `current` by `delta` steps (clamped at endpoints), always returning a value that
-    /// satisfies [`Self::validate_value`] for typed keys (`1..=31`).
+    /// satisfies [`Self::validate_value`] for typed keys (`1..=39`).
     pub fn step_value(
         self,
         current: VehicleSettingValue,
@@ -461,12 +468,18 @@ impl VehicleSettingKey {
             Self::HeadlightOffTimerSec | Self::ComingHomeLightSec => {
                 matches!(v, 0 | 30 | 60 | 90 | 120)
             }
-            Self::KeylessUnlockMode | Self::TurnSignalVolume => matches!(v, 0 | 1),
-            Self::KeylessBeepVolume => (0..=3).contains(&v),
+            Self::KeylessUnlockMode | Self::TurnSignalVolume => {
+                matches!(v, 0 | 1)
+            }
+            Self::KeylessBeepVolume | Self::LdwsTiming => (0..=3).contains(&v),
             Self::HeadlightOnWarningVol
             | Self::BsmVolume
             | Self::LdwsAlertSound
-            | Self::LdwsVolume => (0..=2).contains(&v),
+            | Self::LdwsVolume
+            | Self::SbsWarningDistance
+            | Self::DrssWarningDistance
+            | Self::SbsVolume
+            | Self::LdwsWarningSensitivity => (0..=2).contains(&v),
             Self::HudCalibration => (-2..=2).contains(&v),
             _ => false,
         };
@@ -477,7 +490,7 @@ impl VehicleSettingKey {
         }
     }
 
-    /// Build a verified [`VehicleSettingDescriptor`] for a typed key (`1..=31`) with canonical
+    /// Build a verified [`VehicleSettingDescriptor`] for a typed key (`1..=39`) with canonical
     /// default bounds (`None` for [`Self::Custom`]).
     pub fn verified_descriptor(self, live_tx: bool) -> VehicleSettingDescriptor {
         let (min_value, max_value) = if self == Self::Custom {

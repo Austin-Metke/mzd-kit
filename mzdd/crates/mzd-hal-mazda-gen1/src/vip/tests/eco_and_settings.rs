@@ -416,7 +416,7 @@ fn assert_real_car_settings_corpus_discovery(link: &mut VipLinkState, eng: &mut 
     assert_eq!(ack_bench.status, AckStatus::Unsupported);
     assert!(out_bench.bus_tx.is_empty());
 
-    let corpus: [(u16, &[u8]); 7] = [
+    let corpus: [(u16, &[u8]); 14] = [
         (
             MSG_RBCM_CUSTOMISED,
             &[
@@ -436,7 +436,35 @@ fn assert_real_car_settings_corpus_discovery(link: &mut VipLinkState, eng: &mut 
             MSG_HEC_CUSTOMISED_2,
             &[0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
+        (
+            MSG_FSC1_CUSTOMISED,
+            &[0x01, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
         (MSG_FSC2_CUSTOMISED, &[0x03, 0x02, 0x01]),
+        (MSG_CCM_CUSTOMISED, &[0x0f, 0x02, 0x01, 0x02, 0x01, 0x00]),
+        // Real 2016 US Mazda3 GT GCC as-built trim blocks: BF01 (NA=2, 2WD=1), BF05 (DRSS+SBS+MRCC=7),
+        // BF06 (LDW+HBC=2), BF09 (legacy laser SCBS ICA=2).
+        (MSG_GCC_TELEMETRY, &[0x01, 0xbf, 0x02, 0x01]),
+        (
+            MSG_GCC_TELEMETRY,
+            &[0x05, 0xbf, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        (
+            MSG_GCC_TELEMETRY,
+            &[0x06, 0xbf, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        (
+            MSG_GCC_TELEMETRY,
+            &[
+                0x09, 0xbf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ),
+        (
+            MSG_HEC_ILLUMINATION_STATUS,
+            &[
+                0x1f, 0x00, 0x01, 0x01, 0x64, 0x00, 0x01, 0x00, 0x00, 0x04, 0x00,
+            ],
+        ),
         (
             MSG_HEC_DISP_CONFIG,
             &[
@@ -506,7 +534,22 @@ fn assert_discovered_settings_mask_and_values(
         .fold(0u32, |acc, k| acc | k.mask_bit());
     let hello = eng.build_hello();
     assert_eq!(hello.verified_bcm_mask, expected_mask);
-    assert_eq!(hello.vehicle_settings.len(), 25);
+    assert_eq!(hello.vehicle_settings.len(), 33);
+    for safety_key in [
+        VehicleSettingKey::SbsEnabled,
+        VehicleSettingKey::SbsWarningDistance,
+        VehicleSettingKey::DrssEnabled,
+        VehicleSettingKey::DrssWarningDistance,
+        VehicleSettingKey::SbsVolume,
+        VehicleSettingKey::ScbsEnabled,
+        VehicleSettingKey::LdwsTiming,
+        VehicleSettingKey::LdwsWarningSensitivity,
+    ] {
+        assert!(
+            hello.is_setting_live(safety_key),
+            "expected {safety_key:?} verified in real-car corpus"
+        );
+    }
     assert_eq!(
         eng.oem.settings.door_lock_variant(),
         Some(DoorLockVariant::At5)
@@ -522,7 +565,7 @@ fn assert_discovered_settings_mask_and_values(
         assert_eq!(hello.verified_bcm_mask & absent.mask_bit(), 0);
     }
 
-    let expected_values: [(VehicleSettingKey, VehicleSettingValue); 22] = [
+    let expected_values: [(VehicleSettingKey, VehicleSettingValue); 30] = [
         (VehicleSettingKey::DoorLockMode, Int(2)),
         (VehicleSettingKey::InteriorLightTimeoutSec, Int(15)),
         (VehicleSettingKey::InteriorLightDoorOpenMin, Int(30)),
@@ -537,10 +580,18 @@ fn assert_discovered_settings_mask_and_values(
         (VehicleSettingKey::HeadlightOnWarningVol, Int(2)),
         (VehicleSettingKey::LdwsAlertSound, Int(0)),
         (VehicleSettingKey::TurnSignalVolume, Int(1)),
+        (VehicleSettingKey::SbsVolume, Int(2)),
         (VehicleSettingKey::LdwsVolume, Int(1)),
         (VehicleSettingKey::BsmVolume, Int(2)),
         (VehicleSettingKey::FuelTripASync, Bool(false)),
         (VehicleSettingKey::HighBeamControl, Bool(true)),
+        (VehicleSettingKey::SbsEnabled, Bool(true)),
+        (VehicleSettingKey::SbsWarningDistance, Int(0)),
+        (VehicleSettingKey::DrssEnabled, Bool(true)),
+        (VehicleSettingKey::DrssWarningDistance, Int(0)),
+        (VehicleSettingKey::ScbsEnabled, Bool(true)),
+        (VehicleSettingKey::LdwsTiming, Int(2)),
+        (VehicleSettingKey::LdwsWarningSensitivity, Int(2)),
         (VehicleSettingKey::DistanceUnitMiles, Bool(true)),
         (VehicleSettingKey::TempUnitFahrenheit, Bool(true)),
         (VehicleSettingKey::HudHeight, Int(0)),
@@ -552,6 +603,11 @@ fn assert_discovered_settings_mask_and_values(
 }
 
 fn assert_hud_readbacks_and_tx_wire_parity(link: &mut VipLinkState, eng: &mut MzdCoreEngine) {
+    assert_hud_readbacks_and_frame_guards(link, eng);
+    assert_vehicle_settings_tx_wire_parity(eng);
+}
+
+fn assert_hud_readbacks_and_frame_guards(link: &mut VipLinkState, eng: &mut MzdCoreEngine) {
     let hud_raws: [(u16, u8, VehicleSettingKey, VehicleSettingValue); 4] = [
         (
             MSG_HUD_TILT_STATUS,
@@ -596,8 +652,24 @@ fn assert_hud_readbacks_and_tx_wire_parity(link: &mut VipLinkState, eng: &mut Mz
         Some(1)
     );
 
+    assert_eq!(CcmCustomisedFrame::decode(&[0x00, 2, 1, 2, 1, 0]), None);
+    assert_eq!(CcmCustomisedFrame::decode(&[0x02, 2, 1, 2, 1, 0]), None);
+    assert_eq!(CcmCustomisedFrame::decode(&[0x8f, 2, 1, 2, 1, 0]), None);
+    assert_eq!(CcmCustomisedFrame::decode(&[0x0f, 2, 1, 2, 1]), None);
+    assert_eq!(
+        Fsc1CustomisedFrame::decode(&[0x81, 3, 4, 0, 0, 0, 0, 0, 0]),
+        None
+    );
+    assert_eq!(
+        Fsc1CustomisedFrame::decode(&[0x02, 3, 4, 0, 0, 0, 0, 0, 0]),
+        None
+    );
+    assert_eq!(Fsc1CustomisedFrame::decode(&[0x01, 3, 4, 0]), None);
+}
+
+fn assert_vehicle_settings_tx_wire_parity(eng: &mut MzdCoreEngine) {
     let _ = eng.on_bus_events(&[HwBusEvent::IgnitionChanged(IgnitionState::Run)], 800);
-    let tx_cases: [(VehicleSettingKey, VehicleSettingValue, &str); 10] = [
+    let tx_cases: [(VehicleSettingKey, VehicleSettingValue, &str); 18] = [
         (
             VehicleSettingKey::InteriorLightTimeoutSec,
             Int(7),
@@ -618,10 +690,38 @@ fn assert_hud_readbacks_and_tx_wire_parity(link: &mut VipLinkState, eng: &mut Mz
             Int(0),
             "012f:dd7601dd7a01",
         ),
+        (VehicleSettingKey::SbsVolume, Int(1), "012f:dd7601dd7b02"),
         (
             VehicleSettingKey::HighBeamControl,
             Bool(false),
             "0127:dd0a01dd0b01",
+        ),
+        (
+            VehicleSettingKey::SbsEnabled,
+            Bool(false),
+            "012d:dd3001dd3101",
+        ),
+        (
+            VehicleSettingKey::SbsWarningDistance,
+            Int(1),
+            "012d:dd3001dd3202",
+        ),
+        (
+            VehicleSettingKey::DrssEnabled,
+            Bool(false),
+            "012d:dd3001dd3301",
+        ),
+        (
+            VehicleSettingKey::DrssWarningDistance,
+            Int(1),
+            "012d:dd3001dd3402",
+        ),
+        (VehicleSettingKey::ScbsEnabled, Bool(false), "0131:dd5100"),
+        (VehicleSettingKey::LdwsTiming, Int(1), "0125:dd0101dd0202"),
+        (
+            VehicleSettingKey::LdwsWarningSensitivity,
+            Int(0),
+            "0125:dd0101dd0301",
         ),
         (VehicleSettingKey::HudHeight, Int(-4), "0133:dd5c12"),
         (
@@ -668,6 +768,22 @@ fn assert_vehicle_settings_interlocks(link: &mut VipLinkState, eng: &mut MzdCore
     );
     assert_eq!(ack_at5.status, AckStatus::InvalidValue);
     assert!(out_at5.bus_tx.is_empty());
+
+    // NA market region bounds reject LdwsTiming=0 (Adaptive), LdwsWarningSensitivity=1 (Medium),
+    // and radar SbsWarningDistance=2 (3-step camera-only value).
+    for (k, v) in [
+        (VehicleSettingKey::LdwsTiming, Int(0)),
+        (VehicleSettingKey::LdwsWarningSensitivity, Int(1)),
+        (VehicleSettingKey::SbsWarningDistance, Int(2)),
+    ] {
+        let (ack_bad, out_bad) = eng.handle_command(set_setting_cmd(k, v), 1_105);
+        assert_eq!(
+            ack_bad.status,
+            AckStatus::InvalidValue,
+            "expected NA/radar rejection for {k:?}={v:?}"
+        );
+        assert!(out_bad.bus_tx.is_empty());
+    }
 
     let (ack_tilt, _) =
         eng.handle_command(set_setting_cmd(VehicleSettingKey::HudTilt, Int(0)), 1_110);
@@ -930,4 +1046,149 @@ fn wave30_dcdc_0153_real_car_corpus_replay_and_sparse_truncation() {
     assert_ne!(e4.valid_mask & EEM_VALID_IELOOP_WARN, 0);
     assert_eq!(e4.regen_ctl_stat, 2);
     assert_eq!(e4.cap_soc_pct_warn, 0x4a);
+}
+
+#[test]
+fn unequipped_car_safety_frames_and_sparse_ldws_gap_fail_closed() {
+    let mut link = VipLinkState::new();
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+
+    // Unequipped car sends 0x00 in 0x0142/0x013E/0x0139[6], sparse invalid gap byte `2` on
+    // 0x013E p[2], 0x0123 BF05=0 / BF09=0, and 0x0118 p[6]=0: ZERO safety keys may be promoted!
+    let frames: [(u16, &[u8]); 6] = [
+        (MSG_CCM_CUSTOMISED, &[0x0f, 0, 0, 0, 0, 0]),
+        (MSG_FSC1_CUSTOMISED, &[0x01, 0, 2, 0, 0, 0, 0, 0, 0]),
+        (
+            MSG_HEC_CUSTOMISED_1,
+            &[0xff, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ),
+        (MSG_GCC_TELEMETRY, &[0x05, 0xbf, 0x00, 0, 0, 0, 0, 0, 0]),
+        (
+            MSG_GCC_TELEMETRY,
+            &[0x09, 0xbf, 0, 0, 0, 0, 0, 0x00, 0, 0, 0, 0],
+        ),
+        (
+            MSG_HEC_ILLUMINATION_STATUS,
+            &[0x1f, 0, 1, 0, 100, 0, 0, 0, 0, 4, 0],
+        ),
+    ];
+    for (idx, (id, raw)) in frames.iter().enumerate() {
+        let evs = link.handle_rx(roundtrip_wire(*id, raw), 100 + idx as u64 * 10);
+        let _ = eng.on_bus_events(&evs, 100 + idx as u64 * 10);
+    }
+    assert!(
+        eng.build_hello().vehicle_settings.is_empty(),
+        "unequipped car must advertise 0 safety settings, got {:?}",
+        eng.build_hello().vehicle_settings
+    );
+
+    // Now simulate an SCBS-equipped car whose driver turned SCBS Off (`0x0118 p[6] = 0`) paired
+    // with `0x0123 BF09 ICA_Types = 2` (IR-laser SCBS): must promote `ScbsEnabled = false`!
+    let ica_evs = link.handle_rx(
+        roundtrip_wire(
+            MSG_GCC_TELEMETRY,
+            &[0x09, 0xbf, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0],
+        ),
+        300,
+    );
+    let ica_out = eng.on_bus_events(&ica_evs, 300);
+    assert!(ica_out.broadcast_hello);
+    assert!(eng
+        .build_hello()
+        .is_setting_live(VehicleSettingKey::ScbsEnabled));
+    assert_eq!(
+        eng.oem
+            .settings
+            .cached_value(VehicleSettingKey::ScbsEnabled),
+        Some(Bool(false))
+    );
+}
+
+#[test]
+fn vip_015e_and_0123_bf00_battery_soc_decoding_sna_and_anti_jitter_precedence() {
+    // 1. 0x015E (mask=0x01, 9 B, w2 = u16 LE p[5..=6] in 0.1% units): valid vs SNA/malformed.
+    let raw_656 = 656u16.to_le_bytes();
+    assert_eq!(
+        BatterySocFrame::decode(&[0x01, 0, 0, 0, 0, raw_656[0], raw_656[1], 0, 0]),
+        Some(BatterySocFrame {
+            batt_soc_pct_x10: 656,
+        })
+    );
+    let raw_1001 = 1_001u16.to_le_bytes();
+    assert_eq!(
+        BatterySocFrame::decode(&[0x01, 0, 0, 0, 0, raw_1001[0], raw_1001[1], 0, 0]),
+        None
+    );
+    assert_eq!(
+        BatterySocFrame::decode(&[0x02, 0, 0, 0, 0, raw_656[0], raw_656[1], 0, 0]),
+        None
+    );
+    assert_eq!(
+        BatterySocFrame::decode(&[0x81, 0, 0, 0, 0, raw_656[0], raw_656[1], 0, 0]),
+        None
+    );
+    assert_eq!(
+        BatterySocFrame::decode(&[0x01, 0, 0, 0, 0, raw_656[0], raw_656[1], 0]),
+        None
+    );
+
+    // 2. End-to-end VIP -> MzdCoreEngine: 0x0123 BF00 p[6]=131 (65.5%) seeds fallback,
+    //    0x015E w2=653 (65.3%) wins with 0.1% resolution, and BF00 0xFE/0xFF SNA is rejected.
+    let mut link = VipLinkState::new();
+    let mut eng = new_eco_engine();
+
+    let evs_bf00 = link.handle_rx(
+        VipMessage::new(
+            MSG_GCC_TELEMETRY,
+            &[0x00, 0xbf, 0x04, 0x3d, 0x20, 0x00, 131],
+        ),
+        1_000,
+    );
+    let _ = eng.on_bus_events(&evs_bf00, 1_000);
+    assert_eq!(
+        eng.eco.eco_snapshot().unwrap().battery_soc_pct_x10(),
+        Some(655)
+    );
+
+    let raw_653 = 653u16.to_le_bytes();
+    let evs_015e = link.handle_rx(
+        VipMessage::new(
+            MSG_BATTERY_SOC,
+            &[0x01, 0, 0, 0, 0, raw_653[0], raw_653[1], 0, 0],
+        ),
+        1_500,
+    );
+    let _ = eng.on_bus_events(&evs_015e, 1_500);
+    assert_eq!(
+        eng.eco.eco_snapshot().unwrap().battery_soc_pct_x10(),
+        Some(653)
+    );
+
+    // Repeated 0xBF00 (131 -> 65.5%) within 15 s does not jitter 65.3% back to 65.5%.
+    let evs_bf00_2 = link.handle_rx(
+        VipMessage::new(
+            MSG_GCC_TELEMETRY,
+            &[0x00, 0xbf, 0x04, 0x3d, 0x21, 0x00, 131],
+        ),
+        2_500,
+    );
+    let _ = eng.on_bus_events(&evs_bf00_2, 2_500);
+    assert_eq!(
+        eng.eco.eco_snapshot().unwrap().battery_soc_pct_x10(),
+        Some(653)
+    );
+
+    // 0xBF00 with 0xFE or 201 SNA emits NO EcoUpdate while preserving ig_on_timer_s.
+    for sna in [201u8, 0xfe, 0xff] {
+        let evs_sna = link.handle_rx(
+            VipMessage::new(
+                MSG_GCC_TELEMETRY,
+                &[0x00, 0xbf, 0x04, 0x3d, 0x22, 0x00, sna],
+            ),
+            3_000,
+        );
+        assert!(!evs_sna
+            .iter()
+            .any(|e| matches!(e, HwBusEvent::EcoUpdate(_))));
+    }
 }

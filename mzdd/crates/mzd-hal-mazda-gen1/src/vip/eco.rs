@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Mazda Gen-1 Public CAN i-ELOOP, DC-DC, regenerative braking, i-stop (SISS), and cylinder
-//! deactivation RX decoders (`0x0108`, `0x0112`, `0x0147`, `0x0149`, `0x0153`, `0x0159`, `0x0175`,
-//! `0x0179`).
+//! Mazda Gen-1 Public CAN i-ELOOP, DC-DC, 12 V battery SOC, regenerative braking, i-stop (SISS),
+//! and cylinder deactivation RX decoders (`0x0108`, `0x0112`, `0x0147`, `0x0149`, `0x0153`,
+//! `0x0159`, `0x015E`, `0x0175`, `0x0179`).
 
-use super::wire::{decode_amp_bool_flag, parse_continuation_pid_mask};
+use super::wire::{decode_amp_bool_flag, parse_continuation_pid_mask, validate_slot0_1b_mask};
 use mzdd_core::bus::{EcoBusDelta, HwBusEvent};
 
 /// Decoded Mazda Gen-1 Public CAN `0x0147` (`MSG_IELOOP_BARS`, 1B mask `0x07`, 4 B).
@@ -261,6 +261,26 @@ impl SissGroupFrame {
     }
 }
 
+/// Decoded Mazda Gen-1 Public CAN `0x015E` (`MSG_BATTERY_SOC`, `CAN 0x4D5`, `mask=0x01`, `9 B`):
+/// `w2 = u16 LE payload[5..=6]` is high-resolution `0.1% / LSB` 12 V battery state-of-charge
+/// (`0..=1000` -> `0.0%..100.0%`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatterySocFrame {
+    pub batt_soc_pct_x10: u16,
+}
+
+impl BatterySocFrame {
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        if !validate_slot0_1b_mask(payload, 9) {
+            return None;
+        }
+        let raw = u16::from_le_bytes([payload[5], payload[6]]);
+        (raw <= 1_000).then_some(Self {
+            batt_soc_pct_x10: raw,
+        })
+    }
+}
+
 /// Decoded Mazda Gen-1 Public CAN `0x0175` (`MSG_IDM_CYL_STATE`, 1B mask, `b1:0xD802` 3 B packed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdmCylStateFrame {
@@ -364,6 +384,16 @@ pub(super) fn rx_siss_group(p: &[u8], out: &mut Vec<HwBusEvent>) {
             istop_deny_brake: sg.deny_brake,
             istop_pt_ready: sg.pt_ready,
             istop_ready: sg.ready,
+            ..EcoBusDelta::default()
+        }));
+    }
+}
+
+pub(super) fn rx_battery_soc(p: &[u8], out: &mut Vec<HwBusEvent>) {
+    if let Some(soc) = BatterySocFrame::decode(p) {
+        out.push(HwBusEvent::EcoUpdate(EcoBusDelta {
+            batt_soc_hires_pct_x10: Some(soc.batt_soc_pct_x10),
+            is_continuous_tick: true,
             ..EcoBusDelta::default()
         }));
     }

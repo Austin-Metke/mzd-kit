@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Mazda Gen-1 Public CAN HUD display config/status (`0x0124`, `0x0134`, `0x0115`, `0x0161`,
-//! `0x0177`, `0x0178`) and HEC/RBCM/SSU/FSC2 customized vehicle settings (`0x0139`, `0x013A`,
-//! `0x013B`, `0x013F`, `0x016E`) decoders + owning [`Hud0134CapsTracker`].
+//! `0x0177`, `0x0178`) and HEC/RBCM/SSU/FSC1/FSC2/CCM customized vehicle settings (`0x0139`,
+//! `0x013A`, `0x013B`, `0x013E`, `0x013F`, `0x0142`, `0x016E`) decoders + owning [`Hud0134CapsTracker`].
 
-use super::wire::{decode_amp_bool_flag, parse_continuation_pid_mask};
+use super::wire::{decode_amp_bool_flag, parse_continuation_pid_mask, validate_slot0_1b_mask};
 use mzd_protocol::{VehicleCapabilitiesEvent, VEH_CAP_BLK_HEC_0134, VEH_CAP_FEAT_HUD_ACTIVE};
 use mzdd_core::bus::{EcoBusDelta, HwBusEvent, VehicleSettingsBusDelta};
 
@@ -165,6 +165,7 @@ pub struct HecCustomised1Frame {
     pub headlight_on_warn_vol: Option<u8>,
     pub ldws_alert_sound: Option<u8>,
     pub turn_signal_vol: Option<u8>,
+    pub sbs_vol: Option<u8>,
     pub ldws_vol: Option<u8>,
     pub bsm_vol: Option<u8>,
     pub fuel_trip_a_sync: Option<u8>,
@@ -186,6 +187,7 @@ impl HecCustomised1Frame {
                     1 => out.headlight_on_warn_vol = Some(v),
                     2 => out.ldws_alert_sound = Some(v),
                     3 => out.turn_signal_vol = Some(v),
+                    4 => out.sbs_vol = Some(v),
                     6 => out.ldws_vol = Some(v),
                     7 => out.bsm_vol = Some(v),
                     9 => {
@@ -203,6 +205,7 @@ impl HecCustomised1Frame {
             && out.headlight_on_warn_vol.is_none()
             && out.ldws_alert_sound.is_none()
             && out.turn_signal_vol.is_none()
+            && out.sbs_vol.is_none()
             && out.ldws_vol.is_none()
             && out.bsm_vol.is_none()
             && out.fuel_trip_a_sync.is_none()
@@ -298,6 +301,32 @@ impl HecCustomised2Frame {
     }
 }
 
+/// Decoded Mazda Gen-1 Public CAN `0x013E` (`MSG_FSC1_CUSTOMISED`, 9 B, 1B mask slot-0 `0xFE75`).
+/// `payload[1]` = LDWS timing (`1..=4`), `payload[2]` = LDWS warning sensitivity (sparse `1|3|4`),
+/// `payload[7]` = camera SCBS mode (`0xDA26`, `1=Off, 2=On`), `payload[8]` = camera SBS/SCBS
+/// alert distance (`0xDA27`, `1=Far, 2=Medium, 3=Near`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fsc1CustomisedFrame {
+    pub ldws_timing: u8,
+    pub ldws_warning_sensitivity: u8,
+    pub scbs_camera_mode: u8,
+    pub scbs_camera_distance: u8,
+}
+
+impl Fsc1CustomisedFrame {
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        if !validate_slot0_1b_mask(payload, 9) {
+            return None;
+        }
+        Some(Self {
+            ldws_timing: payload[1],
+            ldws_warning_sensitivity: payload[2],
+            scbs_camera_mode: payload[7],
+            scbs_camera_distance: payload[8],
+        })
+    }
+}
+
 /// Decoded Mazda Gen-1 Public CAN `0x013F` (`MSG_FSC2_CUSTOMISED`, 3 B, `PID 0xFE78`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Fsc2CustomisedFrame {
@@ -313,6 +342,30 @@ impl Fsc2CustomisedFrame {
         Some(Self {
             hbc_enabled: payload[1],
             hbc_sens: payload[2],
+        })
+    }
+}
+
+/// Decoded Mazda Gen-1 Public CAN `0x0142` (`MSG_CCM_CUSTOMISED`, 6 B, 1B mask slot-0 `0xFE7A`,
+/// fixed `payload[1..=5]`: SBS On/Off, SBS Distance, DRSS On/Off, DRSS Distance, MRCC Distance).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CcmCustomisedFrame {
+    pub sbs_enabled: u8,
+    pub sbs_warning_distance: u8,
+    pub drss_enabled: u8,
+    pub drss_warning_distance: u8,
+}
+
+impl CcmCustomisedFrame {
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        if !validate_slot0_1b_mask(payload, 6) {
+            return None;
+        }
+        Some(Self {
+            sbs_enabled: payload[1],
+            sbs_warning_distance: payload[2],
+            drss_enabled: payload[3],
+            drss_warning_distance: payload[4],
         })
     }
 }
@@ -368,6 +421,7 @@ pub(super) fn rx_hec_customised_1(p: &[u8], out: &mut Vec<HwBusEvent>) {
         hec_headlight_on_warn_vol: hc.headlight_on_warn_vol,
         hec_ldws_alert_sound: hc.ldws_alert_sound,
         hec_turn_signal_vol: hc.turn_signal_vol,
+        hec_sbs_vol: hc.sbs_vol,
         hec_ldws_vol: hc.ldws_vol,
         hec_bsm_vol: hc.bsm_vol,
         hec_fuel_trip_a_sync: hc.fuel_trip_a_sync,
@@ -420,10 +474,34 @@ pub(super) fn rx_hec_customised_2(p: &[u8], out: &mut Vec<HwBusEvent>) {
     }
 }
 
+pub(super) fn rx_fsc1_customised(p: &[u8], out: &mut Vec<HwBusEvent>) {
+    if let Some(f1) = Fsc1CustomisedFrame::decode(p) {
+        out.push(HwBusEvent::VehicleSettingsRx(VehicleSettingsBusDelta {
+            fsc_ldws_timing: Some(f1.ldws_timing),
+            fsc_ldws_warning_sensitivity: Some(f1.ldws_warning_sensitivity),
+            fsc_scbs_camera_mode: Some(f1.scbs_camera_mode),
+            fsc_scbs_camera_distance: Some(f1.scbs_camera_distance),
+            ..VehicleSettingsBusDelta::default()
+        }));
+    }
+}
+
 pub(super) fn rx_fsc2_customised(p: &[u8], out: &mut Vec<HwBusEvent>) {
     if let Some(f2) = Fsc2CustomisedFrame::decode(p) {
         out.push(HwBusEvent::VehicleSettingsRx(VehicleSettingsBusDelta {
             fsc_hbc_enabled: Some(f2.hbc_enabled),
+            ..VehicleSettingsBusDelta::default()
+        }));
+    }
+}
+
+pub(super) fn rx_ccm_customised(p: &[u8], out: &mut Vec<HwBusEvent>) {
+    if let Some(c) = CcmCustomisedFrame::decode(p) {
+        out.push(HwBusEvent::VehicleSettingsRx(VehicleSettingsBusDelta {
+            ccm_sbs_enabled: Some(c.sbs_enabled),
+            ccm_sbs_warning_distance: Some(c.sbs_warning_distance),
+            ccm_drss_enabled: Some(c.drss_enabled),
+            ccm_drss_warning_distance: Some(c.drss_warning_distance),
             ..VehicleSettingsBusDelta::default()
         }));
     }

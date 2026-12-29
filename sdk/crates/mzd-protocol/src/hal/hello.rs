@@ -61,7 +61,7 @@ impl HalHello {
     }
 
     /// Look up the [`VehicleSettingDescriptor`] advertised for a typed [`VehicleSettingKey`]
-    /// (`1..=31`). Always returns `None` for [`VehicleSettingKey::Custom`].
+    /// (`1..=39`). Always returns `None` for [`VehicleSettingKey::Custom`].
     #[inline]
     pub fn setting_descriptor(&self, key: VehicleSettingKey) -> Option<&VehicleSettingDescriptor> {
         if key == VehicleSettingKey::Custom {
@@ -70,7 +70,7 @@ impl HalHello {
         self.vehicle_settings.iter().find(|d| d.key_id == key)
     }
 
-    /// Returns `true` if a typed [`VehicleSettingKey`] (`1..=31`) is verified and accepts live TX
+    /// Returns `true` if a typed [`VehicleSettingKey`] (`1..=39`) is verified and accepts live TX
     /// writes on this vehicle.
     ///
     /// Always returns `false` for [`VehicleSettingKey::Custom`]. When `vehicle_settings`

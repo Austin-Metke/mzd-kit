@@ -429,3 +429,76 @@ fn regen_ctl_only_uses_sna_soc_and_bisg_only_does_not_assert_regen_equip() {
     assert_eq!(eb.ieloop_equipped(), None);
     assert_eq!(sb.persist_ieloop_equipped, None);
 }
+
+#[test]
+fn battery_soc_hires_015e_precedence_and_bf00_fallback() {
+    use mzd_protocol::EEM_VALID_BATT_SOC;
+
+    let mut st = EcoMaintenanceState::new();
+
+    // 1. Out-of-range (>1000) is ignored fail-closed.
+    let bad = st.on_eco_delta(
+        &EcoBusDelta {
+            batt_soc_hires_pct_x10: Some(1_001),
+            ..EcoBusDelta::default()
+        },
+        100,
+    );
+    assert!(bad.emit_eco.is_none());
+
+    // 2. Coarse 0x0123 BF00 (0.5% * 5 -> 65.5%) seeds EEM_VALID_BATT_SOC when 0x015E absent.
+    let s1 = st.on_eco_delta(
+        &EcoBusDelta {
+            batt_soc_coarse_pct_x10: Some(655),
+            is_continuous_tick: true,
+            ..EcoBusDelta::default()
+        },
+        1_000,
+    );
+    let e1 = s1.emit_eco.expect("first batt_soc emits immediately");
+    assert_ne!(e1.valid_mask & EEM_VALID_BATT_SOC, 0);
+    assert_eq!(e1.battery_soc_pct_x10(), Some(655));
+
+    // 3. High-res 0x015E (65.3%) overrides coarse immediately after continuous throttle window.
+    let s2 = st.on_eco_delta(
+        &EcoBusDelta {
+            batt_soc_hires_pct_x10: Some(653),
+            is_continuous_tick: true,
+            ..EcoBusDelta::default()
+        },
+        1_500,
+    );
+    assert_eq!(s2.emit_eco.unwrap().battery_soc_pct_x10(), Some(653));
+
+    // 4. Subsequent quantized 0xBF00 (65.5%) within 15 s hold window MUST NOT jitter 65.3% -> 65.5%!
+    let s3 = st.on_eco_delta(
+        &EcoBusDelta {
+            batt_soc_coarse_pct_x10: Some(655),
+            is_continuous_tick: true,
+            ..EcoBusDelta::default()
+        },
+        16_000,
+    );
+    assert!(s3.emit_eco.is_none());
+    assert_eq!(st.eco_snapshot().unwrap().battery_soc_pct_x10(), Some(653));
+
+    // 5. After 15 s without 0x015E, coarse 0xBF00 seamlessly resumes fallback updates!
+    let s4 = st.on_eco_delta(
+        &EcoBusDelta {
+            batt_soc_coarse_pct_x10: Some(660),
+            is_continuous_tick: true,
+            ..EcoBusDelta::default()
+        },
+        1_500 + BATT_SOC_HIRES_HOLD_MS,
+    );
+    let e4 = s4.emit_eco.expect("coarse fallback resumes after hold");
+    assert_eq!(e4.battery_soc_pct_x10(), Some(660));
+    assert!(
+        s4.eco_flight_log
+            .as_deref()
+            .unwrap_or("")
+            .contains("batt_soc=66.0%"),
+        "flight log should report batt_soc: {:?}",
+        s4.eco_flight_log
+    );
+}

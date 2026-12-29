@@ -5,13 +5,13 @@
 use super::{FlagCursor, SimAction, set_flag_u8};
 use mzd_protocol::{
     DCDC_FLAG_CAPA_DCHRG, DCDC_FLAG_CTL_START, DCDC_FLAG_DIR_CNNCT_RLY, DCDC_FLAG_FORCED_TERM,
-    DCDC_FLAG_RSTRT_SWTCH, EEM_VALID_CLUSTER_AVG, EEM_VALID_DCDC, EEM_VALID_EQUIP_FLAGS,
-    EEM_VALID_FUEL_EQUIP, EEM_VALID_IELOOP_BARS, EEM_VALID_IELOOP_TOTALS, EEM_VALID_IELOOP_WARN,
-    EEM_VALID_REGEN_EQUIP, EEM_VALID_UNITS, EnergyEconomyEvent, MAINT_VALID_FUEL_TYPE,
-    MAINT_VALID_MAINT_WRENCH, MAINT_VALID_OIL_DTR_ACTIVE, MAINT_VALID_OIL_DTR_PCT,
-    MAINT_VALID_OIL_DTR_RESET_ECHO, MAINT_VALID_OIL_DTR_WARN, MAINT_VALID_OIL_LEVEL_MONITOR,
-    MAINT_VALID_OIL_LEVEL_SENS_WARN, MAINT_VALID_OLS_VARIANT, MaintenanceEvent,
-    PowertrainTelemetry, SimInject,
+    DCDC_FLAG_RSTRT_SWTCH, EEM_VALID_BATT_SOC, EEM_VALID_CLUSTER_AVG, EEM_VALID_DCDC,
+    EEM_VALID_EQUIP_FLAGS, EEM_VALID_FUEL_EQUIP, EEM_VALID_IELOOP_BARS, EEM_VALID_IELOOP_TOTALS,
+    EEM_VALID_IELOOP_WARN, EEM_VALID_REGEN_EQUIP, EEM_VALID_UNITS, EnergyEconomyEvent,
+    MAINT_VALID_FUEL_TYPE, MAINT_VALID_MAINT_WRENCH, MAINT_VALID_OIL_DTR_ACTIVE,
+    MAINT_VALID_OIL_DTR_PCT, MAINT_VALID_OIL_DTR_RESET_ECHO, MAINT_VALID_OIL_DTR_WARN,
+    MAINT_VALID_OIL_LEVEL_MONITOR, MAINT_VALID_OIL_LEVEL_SENS_WARN, MAINT_VALID_OLS_VARIANT,
+    MaintenanceEvent, PowertrainTelemetry, SimInject,
 };
 
 fn dcdc_flag_bit(flag: &str) -> Option<u8> {
@@ -107,6 +107,7 @@ pub(super) fn parse_energy_economy(args: &[&str]) -> Result<SimAction, String> {
         svd_fuel_ieloop_raw: 0xFFFF,
         regen_power_iel_raw: 0xFFFF,
         elec_load_iel_raw: 0xFFFF,
+        battery_soc_pct_x10: 0xFFFF,
         ..EnergyEconomyEvent::default()
     };
     let mut dcdc_flags_explicit = false;
@@ -151,6 +152,14 @@ pub(super) fn parse_energy_economy(args: &[&str]) -> Result<SimAction, String> {
                 }
                 eem.cap_soc_pct_warn = v;
                 eem.valid_mask |= EEM_VALID_IELOOP_WARN;
+            }
+            "--batt-soc-x10" => {
+                let v: u16 = cur.next_parsed("--batt-soc-x10", "0..=1000")?;
+                if v > 1_000 {
+                    return Err(format!("--batt-soc-x10 out of range (0..=1000): {v}"));
+                }
+                eem.battery_soc_pct_x10 = v;
+                eem.valid_mask |= EEM_VALID_BATT_SOC;
             }
             "--regen-type" => {
                 eem.regen_type = cur.next_parsed("--regen-type", "u8")?;

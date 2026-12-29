@@ -51,17 +51,13 @@ impl MzdCoreEngine {
         }
     }
 
-    fn handle_bus_vehicle_settings_rx(
+    fn finish_vehicle_settings_step(
         &mut self,
-        delta: &VehicleSettingsBusDelta,
+        policy_changed: bool,
+        vs_step: crate::settings::VehicleSettingsStep,
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) {
-        let policy_changed = self
-            .oem
-            .settings
-            .sync_policy(self.oem.policy.bcm_live_tx, self.oem.policy.hud_live_tx);
-        let vs_step = self.oem.settings.on_rx(delta, now_ms);
         if policy_changed || vs_step.hello_changed {
             out.broadcast_hello = true;
         }
@@ -84,6 +80,31 @@ impl MzdCoreEngine {
             );
         }
         out.hal_events.extend(vs_step.events);
+    }
+
+    fn handle_bus_vehicle_settings_rx(
+        &mut self,
+        delta: &VehicleSettingsBusDelta,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        let policy_changed = self
+            .oem
+            .settings
+            .sync_policy(self.oem.policy.bcm_live_tx, self.oem.policy.hud_live_tx);
+        let vs_step = self.oem.settings.on_rx(delta, now_ms);
+        self.finish_vehicle_settings_step(policy_changed, vs_step, now_ms, out);
+    }
+
+    fn handle_bus_ica_type(&mut self, ica: u8, now_ms: u64, out: &mut EngineStepOutput) {
+        self.warnings
+            .on_bus_ica_type(ica, now_ms, &mut self.flight, out);
+        let policy_changed = self
+            .oem
+            .settings
+            .sync_policy(self.oem.policy.bcm_live_tx, self.oem.policy.hud_live_tx);
+        let vs_step = self.oem.settings.on_ica_type(ica, now_ms);
+        self.finish_vehicle_settings_step(policy_changed, vs_step, now_ms, out);
     }
 
     fn handle_bus_illumination(
@@ -145,6 +166,12 @@ impl MzdCoreEngine {
             &mut self.flight,
             out,
         );
+        let policy_changed = self
+            .oem
+            .settings
+            .sync_policy(self.oem.policy.bcm_live_tx, self.oem.policy.hud_live_tx);
+        let vs_step = self.oem.settings.on_capabilities(delta, now_ms);
+        self.finish_vehicle_settings_step(policy_changed, vs_step, now_ms, out);
     }
 
     fn handle_bus_eco_update(
@@ -204,13 +231,14 @@ impl MzdCoreEngine {
         out.hal_events.push(self.time_sources.record(obs));
     }
 
-    fn handle_bus_hello(&mut self, now_ms: u64) {
+    fn handle_bus_hello(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
         self.set_hal_ready(true);
         self.flight.record(
             now_ms,
             "vip",
             "MSG_SYS_HELLO vbs_tau_probe_tx 0x0144+0x01d5+0x0241+0x0244",
         );
+        self.try_sync_persisted_hud_settings(now_ms, out);
     }
 
     fn handle_bus_vbs_ready(&mut self, now_ms: u64) {
@@ -299,6 +327,7 @@ impl MzdCoreEngine {
             &mut self.flight,
             out,
         );
+        self.try_sync_persisted_hud_settings(now_ms, out);
     }
 
     fn dispatch_bus_event(
@@ -312,7 +341,7 @@ impl MzdCoreEngine {
         // Single-destructure exhaustive match over all `HwBusEvent` variants (zero wildcards).
         let f = &mut self.flight;
         match ev {
-            E::BusHello => self.handle_bus_hello(t),
+            E::BusHello => self.handle_bus_hello(t, o),
             E::VbsReady => self.handle_bus_vbs_ready(t),
             E::HeartbeatRequest => {}
             E::Input(inp) => self.process_input(*inp, t, o),
@@ -390,7 +419,7 @@ impl MzdCoreEngine {
                 self.warnings.on_bus_scbs_control(s, *c, t, f, o);
             }
             E::ScbsOnOff(on) => self.warnings.on_bus_scbs_on_off(*on, t, f, o),
-            E::IcaType(ica) => self.warnings.on_bus_ica_type(*ica, t, f, o),
+            E::IcaType(ica) => self.handle_bus_ica_type(*ica, t, o),
             E::VehicleClockUpdate(d) => self.telem.on_vehicle_clock(d, t, f, o),
             E::VehicleCapabilitiesUpdate(d) => self.handle_bus_capabilities(d, t, o),
             E::ParkingSensorsUpdate(d) => self.telem.on_parking_sensors(d, o),

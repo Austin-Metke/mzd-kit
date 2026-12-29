@@ -503,3 +503,113 @@ fn vehicle_setting_unknown_future_key_id_falls_back_to_custom_in_hello_and_event
         Err(ProtocolError::InvalidField("setting_key_id"))
     ));
 }
+
+#[test]
+fn extended_safety_setting_keys_32_to_39_roundtrip_bounds_and_zero_legacy_mask() {
+    let keys = [
+        (
+            VehicleSettingKey::SbsEnabled,
+            32u16,
+            "sbs_enabled",
+            true,
+            (0, 1),
+        ),
+        (
+            VehicleSettingKey::SbsWarningDistance,
+            33,
+            "sbs_warning_distance",
+            false,
+            (0, 2),
+        ),
+        (
+            VehicleSettingKey::DrssEnabled,
+            34,
+            "drss_enabled",
+            true,
+            (0, 1),
+        ),
+        (
+            VehicleSettingKey::DrssWarningDistance,
+            35,
+            "drss_warning_distance",
+            false,
+            (0, 2),
+        ),
+        (
+            VehicleSettingKey::SbsVolume,
+            36,
+            "sbs_volume",
+            false,
+            (0, 2),
+        ),
+        (
+            VehicleSettingKey::ScbsEnabled,
+            37,
+            "scbs_enabled",
+            true,
+            (0, 1),
+        ),
+        (
+            VehicleSettingKey::LdwsTiming,
+            38,
+            "ldws_timing",
+            false,
+            (0, 3),
+        ),
+        (
+            VehicleSettingKey::LdwsWarningSensitivity,
+            39,
+            "ldws_warning_sensitivity",
+            false,
+            (0, 2),
+        ),
+    ];
+    assert!(VehicleSettingKey::try_from(40).is_err());
+    for (k, id, name, is_bool, bounds) in keys {
+        assert_eq!(k as u16, id);
+        assert_eq!(VehicleSettingKey::try_from(id), Ok(k));
+        assert_eq!(k.as_str(), name);
+        assert_eq!(VehicleSettingKey::from_key_str(name), k);
+        assert_eq!(k.is_bool(), is_bool);
+        assert!(k.requires_parked());
+        assert_eq!(k.mask_bit(), 0);
+        assert_eq!(k.default_bounds(), bounds);
+
+        let desc = k.verified_descriptor(true);
+        assert_eq!(desc.effective_bounds(), bounds);
+        let val = if is_bool {
+            VehicleSettingValue::Bool(true)
+        } else {
+            VehicleSettingValue::Int(bounds.1)
+        };
+        assert!(k.validate_value(val, None).is_ok());
+        let ev = HalFrame::Event(HalEvent::VehicleSetting {
+            key_id: k,
+            key: name.to_owned(),
+            value: val,
+        });
+        assert_eq!(HalFrame::decode(&ev.encode().unwrap()).unwrap(), ev);
+        let cmd = HalFrame::Command {
+            id: u32::from(id),
+            want_ack: true,
+            cmd: HalCommand::SetVehicleSetting {
+                key_id: k,
+                key: String::new(),
+                value: val,
+            },
+        };
+        let expected_cmd = HalFrame::Command {
+            id: u32::from(id),
+            want_ack: true,
+            cmd: HalCommand::SetVehicleSetting {
+                key_id: k,
+                key: name.to_owned(),
+                value: val,
+            },
+        };
+        assert_eq!(
+            HalFrame::decode(&cmd.encode().unwrap()).unwrap(),
+            expected_cmd
+        );
+    }
+}

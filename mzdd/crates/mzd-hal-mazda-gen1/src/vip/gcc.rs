@@ -15,13 +15,14 @@ use mzd_protocol::{
     VEHICLE_CLOCK_FLAG_HAS_GRT, VEHICLE_CLOCK_FLAG_HAS_IG_TIMER, VEHICLE_CLOCK_FLAG_HAS_POWER_MODE,
     VEHICLE_CLOCK_IG_TIMER_SNA, VEHICLE_CLOCK_POWER_MODE_SNA,
 };
-use mzdd_core::bus::{EcoBusDelta, HwBusEvent};
+use mzdd_core::bus::{EcoBusDelta, HwBusEvent, SafetyTrimBusDelta, VehicleSettingsBusDelta};
 
 /// Decoded Mazda Gen-1 Public CAN `0x0123` (`MSG_GCC_TELEMETRY`, little-endian `u16` sub-opcode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GccTelemetryFrame {
     DiagIgTimer {
-        ig_on_timer_s: u16,
+        ig_on_timer_s: Option<u16>,
+        battery_soc_pct_x10: Option<u16>,
     },
     DestDrive {
         destination_region: Option<u8>,
@@ -127,9 +128,15 @@ fn decode_bf_low(subop: u16, payload: &[u8]) -> Option<GccTelemetryFrame> {
                 return None;
             }
             let raw_ig = u16::from_le_bytes([payload[4], payload[5]]);
-            (raw_ig != VEHICLE_CLOCK_IG_TIMER_SNA).then_some(GccTelemetryFrame::DiagIgTimer {
-                ig_on_timer_s: raw_ig,
-            })
+            let ig_on_timer_s = (raw_ig != VEHICLE_CLOCK_IG_TIMER_SNA).then_some(raw_ig);
+            let raw_soc = payload[6];
+            let battery_soc_pct_x10 = (raw_soc <= 200).then_some(u16::from(raw_soc) * 5);
+            (ig_on_timer_s.is_some() || battery_soc_pct_x10.is_some()).then_some(
+                GccTelemetryFrame::DiagIgTimer {
+                    ig_on_timer_s,
+                    battery_soc_pct_x10,
+                },
+            )
         }
         GCC_SUBOP_DEST_DRIVE => {
             if payload.len() < 4 || (payload[2] == 0xff && payload[3] == 0xff) {
@@ -168,11 +175,13 @@ fn decode_bf_high(subop: u16, payload: &[u8]) -> Option<GccTelemetryFrame> {
             let fsc_type = (payload[2] != 0xff).then_some(payload[2]);
             let rvm_type = (payload[3] != 0xff).then_some(payload[3]);
             let lka_type = (payload[8] != 0xff).then_some(payload[8]);
-            (fsc_type.is_some() || lka_type.is_some()).then_some(GccTelemetryFrame::FscRvmLka {
-                fsc_type,
-                rvm_type,
-                lka_type,
-            })
+            (fsc_type.is_some() || rvm_type.is_some() || lka_type.is_some()).then_some(
+                GccTelemetryFrame::FscRvmLka {
+                    fsc_type,
+                    rvm_type,
+                    lka_type,
+                },
+            )
         }
         GCC_SUBOP_ACU_BSM => {
             (payload.len() >= 11 && payload[6] != 0xff).then_some(GccTelemetryFrame::AcuBsm {
@@ -334,18 +343,67 @@ impl GccTelemetryFrame {
     }
 }
 
+fn push_runtime_voltage_clock(
+    global_real_time_ds: Option<u32>,
+    power_mode_raw: u8,
+    now_ms: u64,
+    out: &mut Vec<HwBusEvent>,
+) {
+    if let Some(ds) = global_real_time_ds {
+        out.push(HwBusEvent::GlobalRealTimeDs(ds));
+    }
+    let mut flags = 0u8;
+    if global_real_time_ds.is_some() {
+        flags |= VEHICLE_CLOCK_FLAG_HAS_GRT;
+    }
+    let pm = if power_mode_raw != VEHICLE_CLOCK_POWER_MODE_SNA {
+        flags |= VEHICLE_CLOCK_FLAG_HAS_POWER_MODE;
+        power_mode_raw
+    } else {
+        0
+    };
+    if flags != 0 {
+        out.push(HwBusEvent::VehicleClockUpdate(VehicleClockEvent {
+            observed_mono_ms: now_ms,
+            global_real_time_ds: global_real_time_ds.unwrap_or(0),
+            ig_on_timer_s: 0,
+            flags,
+            power_mode_raw: pm,
+        }));
+    }
+}
+
+fn push_safety_trim_rx(safety_trim: SafetyTrimBusDelta, out: &mut Vec<HwBusEvent>) {
+    out.push(HwBusEvent::VehicleSettingsRx(VehicleSettingsBusDelta {
+        safety_trim,
+        ..VehicleSettingsBusDelta::default()
+    }));
+}
+
 pub(super) fn push_gcc_events(payload: &[u8], now_ms: u64, out: &mut Vec<HwBusEvent>) {
     let Some(frame) = GccTelemetryFrame::decode(payload) else {
         return;
     };
     match frame {
-        GccTelemetryFrame::DiagIgTimer { ig_on_timer_s } => {
-            out.push(HwBusEvent::VehicleClockUpdate(VehicleClockEvent {
-                observed_mono_ms: now_ms,
-                ig_on_timer_s,
-                flags: VEHICLE_CLOCK_FLAG_HAS_IG_TIMER,
-                ..VehicleClockEvent::default()
-            }));
+        GccTelemetryFrame::DiagIgTimer {
+            ig_on_timer_s,
+            battery_soc_pct_x10,
+        } => {
+            if let Some(ig_on_timer_s) = ig_on_timer_s {
+                out.push(HwBusEvent::VehicleClockUpdate(VehicleClockEvent {
+                    observed_mono_ms: now_ms,
+                    ig_on_timer_s,
+                    flags: VEHICLE_CLOCK_FLAG_HAS_IG_TIMER,
+                    ..VehicleClockEvent::default()
+                }));
+            }
+            if let Some(soc_x10) = battery_soc_pct_x10 {
+                out.push(HwBusEvent::EcoUpdate(EcoBusDelta {
+                    batt_soc_coarse_pct_x10: Some(soc_x10),
+                    is_continuous_tick: true,
+                    ..EcoBusDelta::default()
+                }));
+            }
         }
         GccTelemetryFrame::AscIca { ica_type, .. } => {
             if let Some(ica) = ica_type {
@@ -356,60 +414,62 @@ pub(super) fn push_gcc_events(payload: &[u8], now_ms: u64, out: &mut Vec<HwBusEv
             global_real_time_ds,
             power_mode_raw,
             ..
-        } => {
-            if let Some(ds) = global_real_time_ds {
-                out.push(HwBusEvent::GlobalRealTimeDs(ds));
-            }
-            let mut flags = 0u8;
-            if global_real_time_ds.is_some() {
-                flags |= VEHICLE_CLOCK_FLAG_HAS_GRT;
-            }
-            let pm = if power_mode_raw != VEHICLE_CLOCK_POWER_MODE_SNA {
-                flags |= VEHICLE_CLOCK_FLAG_HAS_POWER_MODE;
-                power_mode_raw
-            } else {
-                0
-            };
-            if flags != 0 {
-                out.push(HwBusEvent::VehicleClockUpdate(VehicleClockEvent {
-                    observed_mono_ms: now_ms,
-                    global_real_time_ds: global_real_time_ds.unwrap_or(0),
-                    ig_on_timer_s: 0,
-                    flags,
-                    power_mode_raw: pm,
-                }));
-            }
-        }
+        } => push_runtime_voltage_clock(global_real_time_ds, power_mode_raw, now_ms, out),
         GccTelemetryFrame::RegenAmpRoof {
             regen_type,
             bisg_type,
             ..
-        } => {
-            if regen_type.is_some() || bisg_type.is_some() {
-                out.push(HwBusEvent::EcoUpdate(EcoBusDelta {
-                    regen_type,
-                    bisg_type,
-                    ..EcoBusDelta::default()
-                }));
-            }
+        } if regen_type.is_some() || bisg_type.is_some() => {
+            out.push(HwBusEvent::EcoUpdate(EcoBusDelta {
+                regen_type,
+                bisg_type,
+                ..EcoBusDelta::default()
+            }));
         }
         GccTelemetryFrame::VehicleSpec {
-            engine_fuel_cap, ..
+            engine_fuel_cap: Some(fuel_cap),
+            ..
         } => {
-            if let Some(fuel_cap) = engine_fuel_cap {
-                out.push(HwBusEvent::EcoUpdate(EcoBusDelta {
-                    fuel_type_fallback: Some(fuel_cap),
-                    ..EcoBusDelta::default()
-                }));
-            }
+            out.push(HwBusEvent::EcoUpdate(EcoBusDelta {
+                fuel_type_fallback: Some(fuel_cap),
+                ..EcoBusDelta::default()
+            }));
         }
+        GccTelemetryFrame::DestDrive {
+            destination_region: Some(region),
+            ..
+        } => push_safety_trim_rx(
+            SafetyTrimBusDelta {
+                destination_region: Some(region),
+                ..SafetyTrimBusDelta::default()
+            },
+            out,
+        ),
+        GccTelemetryFrame::PcsMrcc { pcs_mrcc_type } => push_safety_trim_rx(
+            SafetyTrimBusDelta {
+                pcs_mrcc_type: Some(pcs_mrcc_type),
+                ..SafetyTrimBusDelta::default()
+            },
+            out,
+        ),
+        GccTelemetryFrame::FscRvmLka {
+            fsc_type: Some(fsc),
+            ..
+        } => push_safety_trim_rx(
+            SafetyTrimBusDelta {
+                fsc_type: Some(fsc),
+                ..SafetyTrimBusDelta::default()
+            },
+            out,
+        ),
         // Remaining variants project strictly into capabilities / powertrain deltas below.
-        GccTelemetryFrame::DestDrive { .. }
+        GccTelemetryFrame::RegenAmpRoof { .. }
+        | GccTelemetryFrame::VehicleSpec { .. }
+        | GccTelemetryFrame::DestDrive { .. }
+        | GccTelemetryFrame::FscRvmLka { .. }
         | GccTelemetryFrame::ChassisDsc
         | GccTelemetryFrame::LightLiftgate
         | GccTelemetryFrame::EpasPsm { .. }
-        | GccTelemetryFrame::PcsMrcc { .. }
-        | GccTelemetryFrame::FscRvmLka { .. }
         | GccTelemetryFrame::AcuBsm { .. }
         | GccTelemetryFrame::HvacEatc
         | GccTelemetryFrame::OdometerAmbient { .. }

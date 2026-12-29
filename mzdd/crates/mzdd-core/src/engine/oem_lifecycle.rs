@@ -5,7 +5,7 @@ use super::state::MzdCoreEngine;
 use super::types::{err_ack, ok_ack, EngineStepOutput, LifecycleRequest, UsbUpdateRequest};
 use crate::bus::HwBusCommand;
 use crate::power::{evaluate_lifecycle_interlock, evaluate_usb_try_interlock};
-use crate::settings::SettingWriteContext;
+use crate::settings::{is_persisted_hud_key, SettingWriteContext};
 use mzd_protocol::{
     AckStatus, CapabilitySupport, HalAck, HalEvent, HudGuidanceSource, IgnitionState,
     InterlockBlock, MaintenanceAction, MaintenanceActionKind, UsbUpdateMode, VehicleSettingKey,
@@ -137,6 +137,7 @@ impl MzdCoreEngine {
                     if let Some(ev) = setting_ev {
                         out.hal_events.push(ev);
                     }
+                    out.persistence.hw_prefs = true;
                 }
                 ok_ack("hud brightness updated", true)
             }
@@ -202,6 +203,9 @@ impl MzdCoreEngine {
                     key: resolved_key,
                     value,
                 });
+                if is_persisted_hud_key(resolved_id) {
+                    out.persistence.hw_prefs = true;
+                }
                 if self.cfg.virtual_cmu_profile
                     && resolved_id == VehicleSettingKey::DistanceUnitMiles
                 {
@@ -213,6 +217,54 @@ impl MzdCoreEngine {
             }
             Err((status, reason)) => err_ack(status, reason),
         }
+    }
+
+    /// Replay persisted `0x0133` ADD HUD settings strictly once per power cycle once VIP bus
+    /// handshake is ready, HUD TX is verified & enabled, ignition is `Run`, ACC is on, and
+    /// neither Reverse nor stealth/quiesce sleep is active.
+    pub(super) fn try_sync_persisted_hud_settings(
+        &mut self,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        if !self.oem.settings.has_pending_hud_boot_sync()
+            || !self.guest.hal_ready()
+            || self.oem.policy.hud_support != CapabilitySupport::Verified
+            || !self.oem.policy.hud_live_tx
+            || !self.oem.policy.bcm_live_tx
+            || self.power.ignition != IgnitionState::Run
+            || !self.power.acc_on()
+            || self.power.is_stealth_dark()
+            || self.power.is_quiescing()
+            || self.dual_rev.is_effective_reverse()
+        {
+            return;
+        }
+        let _ = self
+            .oem
+            .settings
+            .sync_policy(self.oem.policy.bcm_live_tx, self.oem.policy.hud_live_tx);
+        let (tx_list, events) = self.oem.settings.take_hud_boot_sync_tx(now_ms);
+        if tx_list.is_empty() && events.is_empty() {
+            return;
+        }
+        let mut keys = Vec::with_capacity(tx_list.len());
+        for (key, _val, cmd) in tx_list {
+            keys.push(key.as_str());
+            out.bus_tx.push(cmd);
+        }
+        if !keys.is_empty() {
+            self.flight.record(
+                now_ms,
+                "hud",
+                &format!(
+                    "hud_prefs_boot_sync count={} keys={}",
+                    keys.len(),
+                    keys.join(",")
+                ),
+            );
+        }
+        out.hal_events.extend(events);
     }
 
     pub(super) fn handle_maintenance_action(

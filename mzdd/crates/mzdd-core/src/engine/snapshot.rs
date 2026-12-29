@@ -15,6 +15,7 @@ use mzd_protocol::{
 impl MzdCoreEngine {
     /// Snapshot current single-owner display & audio HW policies for atomic persistence.
     pub fn export_hw_prefs(&self) -> HwPrefs {
+        let hud_prefs = self.oem.settings.persisted_hud_prefs();
         let mut prefs = HwPrefs {
             night_mode: self.backlight.night_policy(),
             day_pct: self.backlight.day_percent(),
@@ -29,6 +30,11 @@ impl MzdCoreEngine {
             camera_ever_detected: self.cam.ever_detected(),
             hud_equipped: self.hud.equipped(),
             ieloop_equipped: self.telem.ieloop_equipped(),
+            hud_active: hud_prefs.active,
+            hud_auto_brightness: hud_prefs.auto_brightness,
+            hud_brightness: hud_prefs.brightness,
+            hud_calibration: hud_prefs.calibration,
+            hud_height: hud_prefs.height,
             eq: self.audio.eq_values().clone(),
         };
         prefs.sanitize(self.audio.max_volume());

@@ -2,10 +2,15 @@
 //! Zero-dependency atomic Layer-1 hardware preference persistence (`hw-prefs.cfg`).
 //!
 //! Persists single-owner Mazda hardware policies (`night_mode`, `day_pct`, `night_pct`,
-//! `night_trim`, `screen_off_timeout`, `wake_for_nav`, per-stream volume, `music_muted`, EQ)
-//! using a flat `key=value` file written atomically via `O_CREAT | O_EXCL | O_NOFOLLOW`
-//! (`0600`) + `fsync` + `rename` + parent dir `fsync`. ZERO `serde`/`serde_json`.
+//! `night_trim`, `screen_off_timeout`, `wake_for_nav`, per-stream volume, `music_muted`, EQ,
+//! equipment flags, and volatile `0x0133` ADD HUD settings) using a flat `key=value` file written
+//! atomically via `O_CREAT | O_EXCL | O_NOFOLLOW` (`0600`) + `fsync` + `rename` + parent dir
+//! `fsync`. ZERO `serde`/`serde_json`.
 
+#[cfg(test)]
+mod tests;
+
+use crate::settings::PersistedHudPrefs;
 use mzd_protocol::{
     AudioEqParam, NightModePolicy, BRIGHTNESS_STEP_MAX, BRIGHTNESS_STEP_MIN, PROMPT_MIN_VOLUME,
 };
@@ -21,7 +26,7 @@ use std::thread;
 /// Hard size cap when reading `hw-prefs.cfg` (`16 KiB` — protects against malformed files).
 const MAX_PREFS_FILE_BYTES: u64 = 16 * 1024;
 
-/// Single-owner Layer-1 persisted display & audio hardware preferences.
+/// Single-owner Layer-1 persisted display, audio, and ADD HUD hardware preferences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HwPrefs {
     pub night_mode: NightModePolicy,
@@ -48,6 +53,16 @@ pub struct HwPrefs {
     /// -> pre-seed `regen_type = 2` + `EEM_VALID_REGEN_EQUIP` on cold boot), `Some(false)`
     /// (explicit `0x0123 BF10 regen_type == 0` non-i-ELOOP car).
     pub ieloop_equipped: Option<bool>,
+    /// Persisted ADD HUD active display toggle (`0x0133 [DD 5D]`), `None` if never set by user.
+    pub hud_active: Option<bool>,
+    /// Persisted ADD HUD auto-brightness toggle (`0x0133 [DD 5F]`), `None` if never set by user.
+    pub hud_auto_brightness: Option<bool>,
+    /// Persisted ADD HUD brightness offset (`-20..=+20`, `0x0133 [DD 60]`), `None` if never set.
+    pub hud_brightness: Option<i8>,
+    /// Persisted ADD HUD auto-brightness calibration (`-2..=+2`, `0x0133 [DD 5E]`), `None` if never set.
+    pub hud_calibration: Option<i8>,
+    /// Persisted ADD HUD vertical height (`-13..=+13`, `0x0133 [DD 5C]`), `None` if never set.
+    pub hud_height: Option<i8>,
     pub eq: BTreeMap<AudioEqParam, i8>,
 }
 
@@ -79,12 +94,29 @@ impl Default for HwPrefs {
             camera_ever_detected: false,
             hud_equipped: None,
             ieloop_equipped: None,
+            hud_active: None,
+            hud_auto_brightness: None,
+            hud_brightness: None,
+            hud_calibration: None,
+            hud_height: None,
             eq,
         }
     }
 }
 
 impl HwPrefs {
+    /// Extract the 5 persisted `0x0133` ADD HUD preference fields as a [`PersistedHudPrefs`].
+    #[inline]
+    pub const fn hud_settings_prefs(&self) -> PersistedHudPrefs {
+        PersistedHudPrefs {
+            active: self.hud_active,
+            auto_brightness: self.hud_auto_brightness,
+            brightness: self.hud_brightness,
+            calibration: self.hud_calibration,
+            height: self.hud_height,
+        }
+    }
+
     /// Sanitize all loaded values into safe hardware bounds.
     pub fn sanitize(&mut self, max_volume: u8) {
         let max_v = max_volume.clamp(PROMPT_MIN_VOLUME, 100);
@@ -96,13 +128,22 @@ impl HwPrefs {
         self.media_vol = self.media_vol.min(max_v);
         self.nav_vol = self.nav_vol.clamp(PROMPT_MIN_VOLUME, max_v);
         self.call_vol = self.call_vol.clamp(PROMPT_MIN_VOLUME, max_v);
+        if let Some(v) = self.hud_brightness {
+            self.hud_brightness = Some(v.clamp(-20, 20));
+        }
+        if let Some(v) = self.hud_calibration {
+            self.hud_calibration = Some(v.clamp(-2, 2));
+        }
+        if let Some(v) = self.hud_height {
+            self.hud_height = Some(v.clamp(-13, 13));
+        }
         for (&param, val) in &mut self.eq {
             *val = param.clamp(*val);
         }
     }
 
     pub fn encode(&self) -> String {
-        let mut out = String::with_capacity(384);
+        let mut out = String::with_capacity(512);
         let mode = match self.night_mode {
             NightModePolicy::Auto => "auto",
             NightModePolicy::Day => "day",
@@ -112,11 +153,7 @@ impl HwPrefs {
         let _ = writeln!(out, "night_mode={mode}");
         let _ = writeln!(out, "day_pct={}", self.day_pct);
         let _ = writeln!(out, "night_pct={}", self.night_pct);
-        if let Some(step) = self.night_trim_step {
-            let _ = writeln!(out, "night_trim={step}");
-        } else {
-            let _ = writeln!(out, "night_trim=none");
-        }
+        write_opt_i8(&mut out, "night_trim", self.night_trim_step);
         let _ = writeln!(out, "screen_off_timeout={}", self.screen_off_timeout_s);
         let _ = writeln!(out, "wake_for_nav={}", u8::from(self.wake_for_nav));
         let _ = writeln!(out, "media_vol={}", self.media_vol);
@@ -128,28 +165,13 @@ impl HwPrefs {
             "camera_ever_detected={}",
             u8::from(self.camera_ever_detected)
         );
-        match self.hud_equipped {
-            Some(true) => {
-                let _ = writeln!(out, "hud_equipped=1");
-            }
-            Some(false) => {
-                let _ = writeln!(out, "hud_equipped=0");
-            }
-            None => {
-                let _ = writeln!(out, "hud_equipped=none");
-            }
-        }
-        match self.ieloop_equipped {
-            Some(true) => {
-                let _ = writeln!(out, "ieloop_equipped=1");
-            }
-            Some(false) => {
-                let _ = writeln!(out, "ieloop_equipped=0");
-            }
-            None => {
-                let _ = writeln!(out, "ieloop_equipped=none");
-            }
-        }
+        write_opt_bool(&mut out, "hud_equipped", self.hud_equipped);
+        write_opt_bool(&mut out, "ieloop_equipped", self.ieloop_equipped);
+        write_opt_bool(&mut out, "hud_active", self.hud_active);
+        write_opt_bool(&mut out, "hud_auto_brightness", self.hud_auto_brightness);
+        write_opt_i8(&mut out, "hud_brightness", self.hud_brightness);
+        write_opt_i8(&mut out, "hud_calibration", self.hud_calibration);
+        write_opt_i8(&mut out, "hud_height", self.hud_height);
         for (&param, &val) in &self.eq {
             let name = match param {
                 AudioEqParam::Bass => "eq_bass",
@@ -175,85 +197,50 @@ impl HwPrefs {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
-            let key = k.trim();
-            let val = v.trim();
-            match key {
-                "night_mode" => match val {
-                    "auto" => prefs.night_mode = NightModePolicy::Auto,
-                    "day" => prefs.night_mode = NightModePolicy::Day,
-                    "night" => prefs.night_mode = NightModePolicy::Night,
-                    _ => {}
-                },
-                "day_pct" => {
-                    if let Ok(n) = val.parse::<u8>() {
-                        prefs.day_pct = n;
-                    }
-                }
-                "night_pct" => {
-                    if let Ok(n) = val.parse::<u8>() {
-                        prefs.night_pct = n;
-                    }
-                }
-                "night_trim" => {
-                    if val == "none" {
-                        prefs.night_trim_step = None;
-                    } else if let Ok(n) = val.parse::<i8>() {
-                        prefs.night_trim_step = Some(n);
-                    }
-                }
-                "screen_off_timeout" => {
-                    if let Ok(n) = val.parse::<u16>() {
-                        prefs.screen_off_timeout_s = n;
-                    }
-                }
-                "wake_for_nav" => {
-                    prefs.wake_for_nav = matches!(val, "1" | "true");
-                }
-                "media_vol" => {
-                    if let Ok(n) = val.parse::<u8>() {
-                        prefs.media_vol = n;
-                    }
-                }
-                "nav_vol" => {
-                    if let Ok(n) = val.parse::<u8>() {
-                        prefs.nav_vol = n;
-                    }
-                }
-                "call_vol" => {
-                    if let Ok(n) = val.parse::<u8>() {
-                        prefs.call_vol = n;
-                    }
-                }
-                "music_muted" => {
-                    prefs.music_muted = matches!(val, "1" | "true");
-                }
-                "camera_ever_detected" => {
-                    prefs.camera_ever_detected = matches!(val, "1" | "true");
-                }
-                "hud_equipped" => match val {
-                    "1" | "true" => prefs.hud_equipped = Some(true),
-                    "0" | "false" => prefs.hud_equipped = Some(false),
-                    "none" => prefs.hud_equipped = None,
-                    _ => {}
-                },
-                "ieloop_equipped" => match val {
-                    "1" | "true" => prefs.ieloop_equipped = Some(true),
-                    "0" | "false" => prefs.ieloop_equipped = Some(false),
-                    "none" => prefs.ieloop_equipped = None,
-                    _ => {}
-                },
-                "eq_bass" => parse_eq(&mut prefs.eq, AudioEqParam::Bass, val),
-                "eq_treble" => parse_eq(&mut prefs.eq, AudioEqParam::Treble, val),
-                "eq_fade" => parse_eq(&mut prefs.eq, AudioEqParam::Fade, val),
-                "eq_balance" => parse_eq(&mut prefs.eq, AudioEqParam::Balance, val),
-                "eq_speed_volume" => parse_eq(&mut prefs.eq, AudioEqParam::SpeedVolume, val),
-                "eq_centerpoint" => parse_eq(&mut prefs.eq, AudioEqParam::Centerpoint, val),
-                "eq_audiopilot" => parse_eq(&mut prefs.eq, AudioEqParam::Audiopilot, val),
-                _ => {}
-            }
+            prefs.apply_kv(k.trim(), v.trim());
         }
         prefs.sanitize(max_volume);
         prefs
+    }
+
+    fn apply_kv(&mut self, key: &str, val: &str) {
+        match key {
+            "night_mode" => match val {
+                "auto" => self.night_mode = NightModePolicy::Auto,
+                "day" => self.night_mode = NightModePolicy::Day,
+                "night" => self.night_mode = NightModePolicy::Night,
+                _ => {}
+            },
+            "day_pct" => parse_u8(&mut self.day_pct, val),
+            "night_pct" => parse_u8(&mut self.night_pct, val),
+            "night_trim" => parse_opt_i8(&mut self.night_trim_step, val),
+            "screen_off_timeout" => {
+                if let Ok(n) = val.parse::<u16>() {
+                    self.screen_off_timeout_s = n;
+                }
+            }
+            "wake_for_nav" => self.wake_for_nav = matches!(val, "1" | "true"),
+            "media_vol" => parse_u8(&mut self.media_vol, val),
+            "nav_vol" => parse_u8(&mut self.nav_vol, val),
+            "call_vol" => parse_u8(&mut self.call_vol, val),
+            "music_muted" => self.music_muted = matches!(val, "1" | "true"),
+            "camera_ever_detected" => self.camera_ever_detected = matches!(val, "1" | "true"),
+            "hud_equipped" => parse_opt_bool(&mut self.hud_equipped, val),
+            "ieloop_equipped" => parse_opt_bool(&mut self.ieloop_equipped, val),
+            "hud_active" => parse_opt_bool(&mut self.hud_active, val),
+            "hud_auto_brightness" => parse_opt_bool(&mut self.hud_auto_brightness, val),
+            "hud_brightness" => parse_opt_i8(&mut self.hud_brightness, val),
+            "hud_calibration" => parse_opt_i8(&mut self.hud_calibration, val),
+            "hud_height" => parse_opt_i8(&mut self.hud_height, val),
+            "eq_bass" => parse_eq(&mut self.eq, AudioEqParam::Bass, val),
+            "eq_treble" => parse_eq(&mut self.eq, AudioEqParam::Treble, val),
+            "eq_fade" => parse_eq(&mut self.eq, AudioEqParam::Fade, val),
+            "eq_balance" => parse_eq(&mut self.eq, AudioEqParam::Balance, val),
+            "eq_speed_volume" => parse_eq(&mut self.eq, AudioEqParam::SpeedVolume, val),
+            "eq_centerpoint" => parse_eq(&mut self.eq, AudioEqParam::Centerpoint, val),
+            "eq_audiopilot" => parse_eq(&mut self.eq, AudioEqParam::Audiopilot, val),
+            _ => {}
+        }
     }
 
     /// Load & sanitize `hw-prefs.cfg` strictly with `O_NOFOLLOW` + regular-file size cap.
@@ -463,130 +450,53 @@ impl Drop for AsyncHwPrefsWriter {
     }
 }
 
-fn parse_eq(eq: &mut BTreeMap<AudioEqParam, i8>, param: AudioEqParam, val: &str) {
-    if let Ok(v) = val.parse::<i8>() {
-        eq.insert(param, v);
+fn write_opt_bool(out: &mut String, key: &str, val: Option<bool>) {
+    match val {
+        Some(true) => {
+            let _ = writeln!(out, "{key}=1");
+        }
+        Some(false) => {
+            let _ = writeln!(out, "{key}=0");
+        }
+        None => {
+            let _ = writeln!(out, "{key}=none");
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn hw_prefs_roundtrip_atomic_save_and_sanitizes_corrupt_values() {
-        let dir = std::env::temp_dir().join(format!("mzd-hwprefs-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("hw-prefs.cfg");
-
-        let mut prefs = HwPrefs {
-            night_mode: NightModePolicy::Night,
-            day_pct: 72,
-            night_pct: 30,
-            night_trim_step: Some(-2),
-            screen_off_timeout_s: 30,
-            wake_for_nav: false,
-            media_vol: 31,
-            nav_vol: 25,
-            call_vol: 40,
-            music_muted: true,
-            camera_ever_detected: true,
-            hud_equipped: Some(true),
-            ieloop_equipped: Some(true),
-            ..HwPrefs::default()
-        };
-        prefs.eq.insert(AudioEqParam::Bass, -3);
-        prefs.eq.insert(AudioEqParam::Centerpoint, 1);
-
-        prefs.save_file_atomic(&path).expect("atomic save");
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-
-        let loaded = HwPrefs::load_file(&path, 63).expect("load");
-        assert_eq!(loaded, prefs);
-        assert!(loaded.camera_ever_detected);
-        assert_eq!(loaded.hud_equipped, Some(true));
-        assert_eq!(loaded.ieloop_equipped, Some(true));
-
-        // Explicit hud_equipped/ieloop_equipped values and legacy hw-prefs.cfg without them
-        // decode cleanly (false / None).
-        let legacy = HwPrefs::decode("version=1\nday_pct=70\n", 63);
-        assert!(!legacy.camera_ever_detected);
-        assert_eq!(legacy.hud_equipped, None);
-        assert_eq!(legacy.ieloop_equipped, None);
-        assert_eq!(legacy.day_pct, 70);
-        let no_hud = HwPrefs::decode("version=1\nhud_equipped=0\nieloop_equipped=false\n", 63);
-        assert_eq!(no_hud.hud_equipped, Some(false));
-        assert_eq!(no_hud.ieloop_equipped, Some(false));
-        let yes_ieloop = HwPrefs::decode("version=1\nieloop_equipped=true\n", 63);
-        assert_eq!(yes_ieloop.ieloop_equipped, Some(true));
-        let unk_hud = HwPrefs::decode("version=1\nhud_equipped=none\nieloop_equipped=none\n", 63);
-        assert_eq!(unk_hud.hud_equipped, None);
-        assert_eq!(unk_hud.ieloop_equipped, None);
-
-        // Corrupt out-of-range values clamp safely, while any representable u16 screen-off timeout is preserved!
-        let corrupt = HwPrefs::decode(
-            "night_trim=-99\nday_pct=250\nscreen_off_timeout=45\nmedia_vol=99\nnav_vol=0\neq_bass=42\n",
-            63,
-        );
-        assert_eq!(corrupt.night_trim_step, Some(-5));
-        assert_eq!(corrupt.day_pct, 100);
-        assert_eq!(corrupt.screen_off_timeout_s, 45);
-        assert_eq!(corrupt.media_vol, 63);
-        assert_eq!(corrupt.nav_vol, PROMPT_MIN_VOLUME);
-        assert_eq!(corrupt.eq.get(&AudioEqParam::Bass), Some(&6));
-
-        // Unparseable screen_off_timeout falls back to 0 (disabled).
-        let bad_timeout = HwPrefs::decode("screen_off_timeout=999999\n", 63);
-        assert_eq!(bad_timeout.screen_off_timeout_s, 0);
-
-        let _ = fs::remove_dir_all(&dir);
+fn write_opt_i8(out: &mut String, key: &str, val: Option<i8>) {
+    if let Some(v) = val {
+        let _ = writeln!(out, "{key}={v}");
+    } else {
+        let _ = writeln!(out, "{key}=none");
     }
+}
 
-    #[test]
-    fn async_hw_prefs_writer_coalesces_burst_flushes_durably_and_rejects_symlink_parent() {
-        use std::os::unix::fs::symlink;
+fn parse_u8(dst: &mut u8, val: &str) {
+    if let Ok(n) = val.parse::<u8>() {
+        *dst = n;
+    }
+}
 
-        let base =
-            std::env::temp_dir().join(format!("mzd-async-prefs-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let real_dir = base.join("system");
-        fs::create_dir_all(&real_dir).unwrap();
-        let path = real_dir.join("hw-prefs.cfg");
+fn parse_opt_bool(dst: &mut Option<bool>, val: &str) {
+    match val {
+        "1" | "true" => *dst = Some(true),
+        "0" | "false" => *dst = Some(false),
+        "none" => *dst = None,
+        _ => {}
+    }
+}
 
-        // Rapid burst of 20 volume detents coalesces onto background mzd-prefs writer;
-        // flush_blocking() guarantees the latest snapshot is durably on disk.
-        let mut writer = AsyncHwPrefsWriter::new();
-        for vol in 23..=42u8 {
-            let prefs = HwPrefs {
-                media_vol: vol,
-                day_pct: 80,
-                ..HwPrefs::default()
-            };
-            writer.submit(path.clone(), prefs);
-        }
-        writer.flush_blocking();
-        let loaded = HwPrefs::load_file(&path, 63).expect("load coalesced prefs");
-        assert_eq!(loaded.media_vol, 42);
-        assert_eq!(loaded.day_pct, 80);
-        drop(writer);
+fn parse_opt_i8(dst: &mut Option<i8>, val: &str) {
+    if val == "none" {
+        *dst = None;
+    } else if let Ok(n) = val.parse::<i8>() {
+        *dst = Some(n);
+    }
+}
 
-        // P2-2: symlinked parent directory fails closed BEFORE writing or touching target!
-        let sym_parent = base.join("sym-system");
-        symlink(&real_dir, &sym_parent).unwrap();
-        let err = HwPrefs::default()
-            .save_file_atomic(&sym_parent.join("must-not-exist.cfg"))
-            .unwrap_err();
-        assert!(
-            err.raw_os_error() == Some(libc::ELOOP) || err.kind() == io::ErrorKind::InvalidInput,
-            "expected ELOOP/InvalidInput on symlink parent, got {err:?}"
-        );
-        assert!(
-            !real_dir.join("must-not-exist.cfg").exists(),
-            "symlinked parent must be rejected BEFORE creating any file"
-        );
-
-        let _ = fs::remove_dir_all(&base);
+fn parse_eq(eq: &mut BTreeMap<AudioEqParam, i8>, param: AudioEqParam, val: &str) {
+    if let Ok(v) = val.parse::<i8>() {
+        eq.insert(param, v);
     }
 }

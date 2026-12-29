@@ -224,7 +224,11 @@ pub struct EcoBusDelta {
     pub dcdc_capa_dchrg: Option<bool>,
     /// `0x0153` (`CAN 0x20A`) bit 10 `p[12]` `DcdcSocChrgOver_U_Rq` (`17` = 12 V cap, `31` = 25 V).
     pub dcdc_soc_chrg_over_u_rq: Option<u8>,
-    /// `true` for high-rate continuous frames (`0x0149`, `0x0153`) that should be rate-limited (`<= 5 Hz`)
+    /// High-res `0x015E` (`mask=0x01`, `CAN 0x4D5`, `p[5..=6]` `u16 LE`) 12 V battery SOC (`0..=1000`, `0.1%/LSB`).
+    pub batt_soc_hires_pct_x10: Option<u16>,
+    /// Coarse `0x0123 0xBF00` (`CAN 0x40A`, `p[6]`, `0.5%/LSB * 5`) 12 V battery SOC (`0..=1000`).
+    pub batt_soc_coarse_pct_x10: Option<u16>,
+    /// `true` for high-rate continuous frames (`0x0149`, `0x0153`, `0x015E`) that should be rate-limited (`<= 5 Hz`)
     /// unless a discrete state transition or new `valid_mask` bit occurs.
     pub is_continuous_tick: bool,
 }
@@ -273,6 +277,8 @@ impl EcoBusDelta {
             && self.dcdc_out_u_rq.is_none()
             && self.dcdc_capa_dchrg.is_none()
             && self.dcdc_soc_chrg_over_u_rq.is_none()
+            && self.batt_soc_hires_pct_x10.is_none()
+            && self.batt_soc_coarse_pct_x10.is_none()
     }
 }
 
@@ -306,16 +312,41 @@ impl MaintBusDelta {
     }
 }
 
+/// As-built `0x0123` GCC safety-trim configuration bytes governing multi-year, multi-trim, and
+/// multi-region vehicle safety settings discovery and wire transport selection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SafetyTrimBusDelta {
+    /// `0x0123 BF01 p[2]` factory destination region (`2/10/12` = NA, `3` = EU, `1/8/9/...` = other).
+    pub destination_region: Option<u8>,
+    /// `0x0123 BF05 p[2]` `PCS_MRCC_Types` (`0..=12`: exact SBS / FOW / DRSS / MRCC configuration).
+    pub pcs_mrcc_type: Option<u8>,
+    /// `0x0123 BF06 p[2]` `FSC_Types` (`2|4|5|7|9|10` = LDW; `11..=13` = LAS).
+    pub fsc_type: Option<u8>,
+    /// `0x0123 BF09 p[7]` `ICA_Types` (`0|1` = none; `2|3` = legacy laser SCBS; `4|5` = camera SCBS).
+    pub ica_type: Option<u8>,
+}
+
+impl SafetyTrimBusDelta {
+    pub const fn is_empty(&self) -> bool {
+        self.destination_region.is_none()
+            && self.pcs_mrcc_type.is_none()
+            && self.fsc_type.is_none()
+            && self.ica_type.is_none()
+    }
+}
+
 /// Raw/decoded vehicle customization & cluster/HUD setting fields observed from VIP SPI CAN frames
-/// (`0x013A`, `0x013B`, `0x0139`, `0x016E`, `0x013F`, `0x0124`, `0x0134`, `0x0115`, `0x0161`,
-/// `0x0177`, `0x0178`).
+/// (`0x013A`, `0x013B`, `0x0139`, `0x016E`, `0x013E`, `0x013F`, `0x0142`, `0x0118`, `0x0124`,
+/// `0x0134`, `0x0115`, `0x0161`, `0x0177`, `0x0178`, plus `0x0123` safety-trim blocks).
 ///
-/// Customization status bytes (`rbcm_*`, `ssu_*`, `hec_*`, `fsc_*`) preserve the exact raw ECU
-/// wire byte (`0x00`/`0xFF` = unsupported/SNA, `1..=254` = equipped) so
-/// [`crate::settings::VehicleSettingsController`] is the single source of truth for `1..=254`
-/// availability gating and non-monotonic LUT decoding.
+/// Customization status bytes (`rbcm_*`, `ssu_*`, `hec_*`, `fsc_*`, `ccm_*`) preserve the exact raw
+/// ECU wire byte (`0x00`/`0xFF` = unsupported/SNA, `1..=254` = equipped; except 0-based `0x0118`
+/// `hec_scbs_enabled_raw` which is strictly trim-gated) so [`crate::settings::VehicleSettingsController`]
+/// is the single source of truth for availability gating and non-monotonic LUT decoding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VehicleSettingsBusDelta {
+    // 0x0123 GCC safety-trim configuration (`BF01`, `BF05`, `BF06`, `BF09`)
+    pub safety_trim: SafetyTrimBusDelta,
     // 0x013A RBCM (`payload[1..=14]`)
     pub rbcm_at5_door_lock: Option<u8>,
     pub rbcm_int_light_timeout: Option<u8>,
@@ -338,14 +369,26 @@ pub struct VehicleSettingsBusDelta {
     pub hec_headlight_on_warn_vol: Option<u8>,
     pub hec_ldws_alert_sound: Option<u8>,
     pub hec_turn_signal_vol: Option<u8>,
+    pub hec_sbs_vol: Option<u8>,
     pub hec_ldws_vol: Option<u8>,
     pub hec_bsm_vol: Option<u8>,
     pub hec_fuel_trip_a_sync: Option<u8>,
     pub hec_afs_enabled: Option<u8>,
     // 0x016E HEC2 (`b1:0xD919` `p[6]`)
     pub hec_bsm_enabled: Option<u8>,
-    // 0x013F FSC2 (`p[1]`)
+    // 0x0118 HEC Illumination (`p[6]` 0-based SCBS On/Off: `0=Off, 1=On`, trim-gated)
+    pub hec_scbs_enabled_raw: Option<u8>,
+    // 0x013E FSC1 (`p[1..=2]` LDWS, `p[7..=8]` camera SCBS) & 0x013F FSC2 (`p[1]`)
+    pub fsc_ldws_timing: Option<u8>,
+    pub fsc_ldws_warning_sensitivity: Option<u8>,
+    pub fsc_scbs_camera_mode: Option<u8>,
+    pub fsc_scbs_camera_distance: Option<u8>,
     pub fsc_hbc_enabled: Option<u8>,
+    // 0x0142 CCM (`p[1..=4]`)
+    pub ccm_sbs_enabled: Option<u8>,
+    pub ccm_sbs_warning_distance: Option<u8>,
+    pub ccm_drss_enabled: Option<u8>,
+    pub ccm_drss_warning_distance: Option<u8>,
     // 0x0124 Cluster units & HUD height/rotation
     pub dist_unit_cfg: Option<u8>,
     pub dist_unit_actl: Option<u8>,
@@ -363,7 +406,8 @@ pub struct VehicleSettingsBusDelta {
 
 impl VehicleSettingsBusDelta {
     pub const fn is_empty(&self) -> bool {
-        self.rbcm_at5_door_lock.is_none()
+        self.safety_trim.is_empty()
+            && self.rbcm_at5_door_lock.is_none()
             && self.rbcm_int_light_timeout.is_none()
             && self.rbcm_int_light_door_open.is_none()
             && self.rbcm_headlight_off_timer.is_none()
@@ -382,12 +426,22 @@ impl VehicleSettingsBusDelta {
             && self.hec_headlight_on_warn_vol.is_none()
             && self.hec_ldws_alert_sound.is_none()
             && self.hec_turn_signal_vol.is_none()
+            && self.hec_sbs_vol.is_none()
             && self.hec_ldws_vol.is_none()
             && self.hec_bsm_vol.is_none()
             && self.hec_fuel_trip_a_sync.is_none()
             && self.hec_afs_enabled.is_none()
             && self.hec_bsm_enabled.is_none()
+            && self.hec_scbs_enabled_raw.is_none()
+            && self.fsc_ldws_timing.is_none()
+            && self.fsc_ldws_warning_sensitivity.is_none()
+            && self.fsc_scbs_camera_mode.is_none()
+            && self.fsc_scbs_camera_distance.is_none()
             && self.fsc_hbc_enabled.is_none()
+            && self.ccm_sbs_enabled.is_none()
+            && self.ccm_sbs_warning_distance.is_none()
+            && self.ccm_drss_enabled.is_none()
+            && self.ccm_drss_warning_distance.is_none()
             && self.dist_unit_cfg.is_none()
             && self.dist_unit_actl.is_none()
             && self.temp_unit_cfg.is_none()

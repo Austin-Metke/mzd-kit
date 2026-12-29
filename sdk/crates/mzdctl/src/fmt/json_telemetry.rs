@@ -86,7 +86,7 @@ pub(super) fn format_gnss_fix_json(fix: &GnssFixObservation) -> String {
 
 pub(super) fn format_energy_economy_json(eem: &EnergyEconomyEvent) -> String {
     format!(
-        "{{\"source\":\"hal\",\"type\":\"energy_economy\",\"valid_mask\":{},\"odo_pulse_total\":{},\"fuel_pulse_total\":{},\"cluster_avg_fuel_raw\":{},\"svd_fuel_rate_raw\":{},\"svd_fuel_ieloop_raw\":{},\"regen_power_iel_raw\":{},\"elec_load_iel_raw\":{},\"istop_flags\":{},\"regen_bar_lvl\":{},\"cap_charge_bar_lvl\":{},\"cap_to_elec_active\":{},\"energy_flow_state\":{},\"cap_soc_level\":{},\"cap_soc_pct_warn\":{},\"siss_status\":{},\"siss_engine_state\":{},\"cyl_state\":{},\"dist_unit_cfg\":{},\"fuel_unit_cfg\":{},\"regen_type\":{},\"bisg_type\":{},\"fuel_type\":{},\"oil_deteriorate_lvl\":{},\"trip_reset_sync_mode\":{},\"dcdc_flags\":{},\"dcdc_out_u_rq\":{},\"dcdc_soc_chrg_over_u_rq\":{},\"regen_ctl_stat\":{}}}",
+        "{{\"source\":\"hal\",\"type\":\"energy_economy\",\"valid_mask\":{},\"odo_pulse_total\":{},\"fuel_pulse_total\":{},\"cluster_avg_fuel_raw\":{},\"svd_fuel_rate_raw\":{},\"svd_fuel_ieloop_raw\":{},\"regen_power_iel_raw\":{},\"elec_load_iel_raw\":{},\"istop_flags\":{},\"regen_bar_lvl\":{},\"cap_charge_bar_lvl\":{},\"cap_to_elec_active\":{},\"energy_flow_state\":{},\"cap_soc_level\":{},\"cap_soc_pct_warn\":{},\"siss_status\":{},\"siss_engine_state\":{},\"cyl_state\":{},\"dist_unit_cfg\":{},\"fuel_unit_cfg\":{},\"regen_type\":{},\"bisg_type\":{},\"fuel_type\":{},\"oil_deteriorate_lvl\":{},\"trip_reset_sync_mode\":{},\"dcdc_flags\":{},\"dcdc_out_u_rq\":{},\"dcdc_soc_chrg_over_u_rq\":{},\"regen_ctl_stat\":{},\"battery_soc_pct_x10\":{}}}",
         eem.valid_mask,
         eem.odo_pulse_total,
         eem.fuel_pulse_total,
@@ -116,6 +116,7 @@ pub(super) fn format_energy_economy_json(eem: &EnergyEconomyEvent) -> String {
         eem.dcdc_out_u_rq,
         eem.dcdc_soc_chrg_over_u_rq,
         eem.regen_ctl_stat,
+        eem.battery_soc_pct_x10,
     )
 }
 

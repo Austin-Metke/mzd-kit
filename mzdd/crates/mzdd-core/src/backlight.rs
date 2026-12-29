@@ -5,8 +5,8 @@
 //! Night (`10..=1500`, NP0=150), and Reverse Camera (`>= 233` Night / `>= 1500` Day / `>= 2500`
 //! stealth pre-wake) LVDS UART1 PWM tables (`0..=10000`) behind a clean `0..=100` percentage API!
 //!
-//! - 2-stage smooth 800 ms fade (`backlight_pct` + `scrim_alpha 0..=255`) to true LED-off (`0`).
-//! - 25 ms smooth wake on Commander/Touch/Nav/Call/Daylight with first-blip wake consumption.
+//! - Smooth `380 ms` `easeOutCubic` fade (`backlight_pct` + `scrim_alpha 0..=255`) to true LED-off (`0`).
+//! - Smooth `300 ms` `easeOutCubic` wake on Commander/Touch/Nav/Call/Daylight with first-blip wake consumption (`0 ms` Reverse bypass).
 //! - Unconditional `0 ms` FMVSS 111 Reverse override (never consumed, never dark).
 
 mod curves;
@@ -435,6 +435,7 @@ impl BacklightController {
                     start_ms: now_ms,
                     start_pwm: self.current_pwm,
                     start_pct: self.current_pct,
+                    start_scrim: self.scrim_alpha,
                 };
             }
         } else {
@@ -515,7 +516,7 @@ impl BacklightController {
         self.has_active_ramp()
     }
 
-    /// Advance auto-screen-off timer, 100 Hz transient scale ramp, and smooth 800 ms / 25 ms ramps.
+    /// Advance auto-screen-off timer, 100 Hz transient scale ramp, and smooth 380 ms / 300 ms ramps.
     pub fn tick(&mut self, now_ms: u64) -> bool {
         let o = self.tick_detailed(now_ms);
         o.pwm_changed || o.display_event_changed
@@ -542,6 +543,7 @@ impl BacklightController {
                 start_ms: now_ms,
                 start_pwm: self.current_pwm,
                 start_pct: self.current_pct,
+                start_scrim: self.scrim_alpha,
             };
         }
 

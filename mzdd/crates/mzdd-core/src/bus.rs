@@ -6,8 +6,8 @@ mod snapshots;
 
 pub use snapshots::{
     format_hex_bytes, AmpStatus1Snapshot, AmpStatus2Snapshot, EcoBusDelta, MaintBusDelta,
-    SoundSelectStatusSnapshot, TauStatusSnapshot, VehicleSettingsBusDelta, TAU_CONNECT_CONNECTED,
-    TAU_CONNECT_DISCONNECTED, TAU_CONNECT_STANDBY,
+    SafetyTrimBusDelta, SoundSelectStatusSnapshot, TauStatusSnapshot, VehicleSettingsBusDelta,
+    TAU_CONNECT_CONNECTED, TAU_CONNECT_DISCONNECTED, TAU_CONNECT_STANDBY,
 };
 
 use mzd_protocol::{

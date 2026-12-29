@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Bidirectional Mazda Gen-1 BCM/SSU/HEC/FSC2/HUD/Units wire <-> [`VehicleSettingValue`] codecs.
+//! Bidirectional Mazda Gen-1 BCM/SSU/HEC/FSC1/FSC2/CCM/HUD/Units wire <-> [`VehicleSettingValue`] codecs.
 
+use super::safety_trim::{SbsDistanceTransport, ScbsArchitecture};
 use super::{
-    DoorLockVariant, MSG_CMU_CONTROL_TX, MSG_FSC2_CUSTOMIZE_TX, MSG_HEC_CUSTOMIZE_TX,
-    MSG_HUD_SETTINGS_TX, MSG_RBCM_CUSTOMIZE_TX, MSG_SSU_CUSTOMIZE_TX,
+    DoorLockVariant, MSG_CCM_CUSTOMIZE_TX, MSG_CMU_CONTROL_TX, MSG_FSC1_CUSTOMIZE_TX,
+    MSG_FSC2_CUSTOMIZE_TX, MSG_HEC_CUSTOMIZE_TX, MSG_HUD_SETTINGS_TX, MSG_RBCM_CUSTOMIZE_TX,
+    MSG_SSU_CUSTOMIZE_TX,
 };
 use crate::bus::HwBusCommand;
 use mzd_protocol::{
@@ -150,7 +152,7 @@ pub(super) const fn make_ctrl3_cmd(msg_id: u16, item: [u8; 2], val: u8) -> HwBus
     }
 }
 
-/// Decode a raw ECU wire byte into a canonical [`VehicleSettingValue`] for any typed key (`1..=31`).
+/// Decode a raw ECU wire byte into a canonical [`VehicleSettingValue`] for any typed key (`1..=39`).
 pub fn decode_setting_wire(
     key: VehicleSettingKey,
     raw: u8,
@@ -168,7 +170,9 @@ pub fn decode_setting_wire(
         | VehicleSettingKey::TempUnitFahrenheit
         | VehicleSettingKey::DrlEnabled
         | VehicleSettingKey::LeavingHomeLight
-        | VehicleSettingKey::AfsEnabled => decode_bool_1_2(raw),
+        | VehicleSettingKey::AfsEnabled
+        | VehicleSettingKey::SbsEnabled
+        | VehicleSettingKey::DrssEnabled => decode_bool_1_2(raw),
         VehicleSettingKey::AutoHeadlightSensitivity => (1..=5)
             .contains(&raw)
             .then_some(VehicleSettingValue::Int(i32::from(raw))),
@@ -218,18 +222,28 @@ pub fn decode_setting_wire(
             2 => Some(VehicleSettingValue::Int(1)),
             _ => None,
         },
-        VehicleSettingKey::KeylessBeepVolume => match raw {
+        VehicleSettingKey::KeylessBeepVolume | VehicleSettingKey::LdwsTiming => match raw {
             1..=4 => Some(VehicleSettingValue::Int(i32::from(raw - 1))),
             _ => None,
         },
         VehicleSettingKey::HeadlightOnWarningVol
         | VehicleSettingKey::BsmVolume
         | VehicleSettingKey::LdwsAlertSound
-        | VehicleSettingKey::LdwsVolume => match raw {
+        | VehicleSettingKey::LdwsVolume
+        | VehicleSettingKey::SbsWarningDistance
+        | VehicleSettingKey::DrssWarningDistance
+        | VehicleSettingKey::SbsVolume => match raw {
             1..=3 => Some(VehicleSettingValue::Int(i32::from(raw - 1))),
             _ => None,
         },
-        VehicleSettingKey::HudActive => match raw {
+        // Sparse wire encoding: 1 = Often (0), 3 = Medium (1), 4 = Rare (2); raw 2 fails closed.
+        VehicleSettingKey::LdwsWarningSensitivity => match raw {
+            1 => Some(VehicleSettingValue::Int(0)),
+            3 => Some(VehicleSettingValue::Int(1)),
+            4 => Some(VehicleSettingValue::Int(2)),
+            _ => None,
+        },
+        VehicleSettingKey::HudActive | VehicleSettingKey::ScbsEnabled => match raw {
             0 => Some(VehicleSettingValue::Bool(false)),
             1 => Some(VehicleSettingValue::Bool(true)),
             _ => None,
@@ -336,6 +350,7 @@ fn encode_hec_tx(key: VehicleSettingKey, value: VehicleSettingValue) -> Option<H
         VehicleSettingKey::HeadlightOnWarningVol => ([0xdd, 0x78], encode_0_to_n_plus_1(value, 2)?),
         VehicleSettingKey::LdwsAlertSound => ([0xdd, 0x79], encode_0_to_n_plus_1(value, 2)?),
         VehicleSettingKey::TurnSignalVolume => ([0xdd, 0x7a], encode_0_to_n_plus_1(value, 1)?),
+        VehicleSettingKey::SbsVolume => ([0xdd, 0x7b], encode_0_to_n_plus_1(value, 2)?),
         VehicleSettingKey::LdwsVolume => ([0xdd, 0x7d], encode_0_to_n_plus_1(value, 2)?),
         VehicleSettingKey::BsmVolume => ([0xdd, 0x7e], encode_0_to_n_plus_1(value, 2)?),
         VehicleSettingKey::FuelTripASync => ([0xdd, 0x80], encode_bool_1_2(value)?),
@@ -347,6 +362,48 @@ fn encode_hec_tx(key: VehicleSettingKey, value: VehicleSettingValue) -> Option<H
         MSG_HEC_CUSTOMIZE_TX,
         0xdd,
         0x76,
+        item,
+        wire,
+    ))
+}
+
+fn encode_fsc1_tx(key: VehicleSettingKey, value: VehicleSettingValue) -> Option<HwBusCommand> {
+    let (item, wire) = match key {
+        VehicleSettingKey::LdwsTiming => ([0xdd, 0x02], encode_0_to_n_plus_1(value, 3)?),
+        VehicleSettingKey::LdwsWarningSensitivity => {
+            let wire = match as_int(value)? {
+                0 => 1,
+                1 => 3,
+                2 => 4,
+                _ => return None,
+            };
+            ([0xdd, 0x03], wire)
+        }
+        VehicleSettingKey::ScbsEnabled => ([0xda, 0x26], encode_bool_1_2(value)?),
+        VehicleSettingKey::SbsWarningDistance => ([0xda, 0x27], encode_0_to_n_plus_1(value, 2)?),
+        _ => return None,
+    };
+    Some(make_group6_cmd(
+        MSG_FSC1_CUSTOMIZE_TX,
+        0xdd,
+        0x01,
+        item,
+        wire,
+    ))
+}
+
+fn encode_ccm_tx(key: VehicleSettingKey, value: VehicleSettingValue) -> Option<HwBusCommand> {
+    let (item, wire) = match key {
+        VehicleSettingKey::SbsEnabled => ([0xdd, 0x31], encode_bool_1_2(value)?),
+        VehicleSettingKey::SbsWarningDistance => ([0xdd, 0x32], encode_0_to_n_plus_1(value, 1)?),
+        VehicleSettingKey::DrssEnabled => ([0xdd, 0x33], encode_bool_1_2(value)?),
+        VehicleSettingKey::DrssWarningDistance => ([0xdd, 0x34], encode_0_to_n_plus_1(value, 2)?),
+        _ => return None,
+    };
+    Some(make_group6_cmd(
+        MSG_CCM_CUSTOMIZE_TX,
+        0xdd,
+        0x30,
         item,
         wire,
     ))
@@ -396,11 +453,31 @@ fn encode_hud_tx(key: VehicleSettingKey, value: VehicleSettingValue) -> Option<H
 }
 
 /// Encode a canonical [`VehicleSettingKey`] + [`VehicleSettingValue`] into its exact verbatim
-/// Mazda Gen-1 VIP SPI TX command (`0x0129`, `0x0135`, `0x012F`, `0x0127`, `0x0133`, or `0x0131`).
+/// Mazda Gen-1 VIP SPI TX command (`0x0125`, `0x0127`, `0x0129`, `0x012D`, `0x012F`, `0x0131`,
+/// `0x0133`, or `0x0135`), using default legacy radar/laser framing for `SbsWarningDistance` and
+/// `ScbsEnabled`.
 pub fn encode_setting_tx(
     key: VehicleSettingKey,
     value: VehicleSettingValue,
     door_lock_variant: Option<DoorLockVariant>,
+) -> Option<HwBusCommand> {
+    encode_setting_tx_for_trim(
+        key,
+        value,
+        door_lock_variant,
+        Some(ScbsArchitecture::LegacyLaser),
+        Some(SbsDistanceTransport::RadarCcm),
+    )
+}
+
+/// Trim-aware TX encoder selecting legacy radar/laser (`0x012D DD 32` / `0x0131 DD 51`) vs
+/// facelift camera FSC (`0x0125 DA 27` / `0x0125 DA 26`) strictly from verified `0x0123` trim.
+pub(super) fn encode_setting_tx_for_trim(
+    key: VehicleSettingKey,
+    value: VehicleSettingValue,
+    door_lock_variant: Option<DoorLockVariant>,
+    scbs_arch: Option<ScbsArchitecture>,
+    sbs_dist_transport: Option<SbsDistanceTransport>,
 ) -> Option<HwBusCommand> {
     match key {
         VehicleSettingKey::Custom => None,
@@ -421,11 +498,15 @@ pub fn encode_setting_tx(
         VehicleSettingKey::HeadlightOnWarningVol
         | VehicleSettingKey::LdwsAlertSound
         | VehicleSettingKey::TurnSignalVolume
+        | VehicleSettingKey::SbsVolume
         | VehicleSettingKey::LdwsVolume
         | VehicleSettingKey::BsmVolume
         | VehicleSettingKey::FuelTripASync
         | VehicleSettingKey::BsmEnabled
         | VehicleSettingKey::AfsEnabled => encode_hec_tx(key, value),
+        VehicleSettingKey::LdwsTiming | VehicleSettingKey::LdwsWarningSensitivity => {
+            encode_fsc1_tx(key, value)
+        }
         VehicleSettingKey::HighBeamControl => Some(make_group6_cmd(
             MSG_FSC2_CUSTOMIZE_TX,
             0xdd,
@@ -433,6 +514,13 @@ pub fn encode_setting_tx(
             [0xdd, 0x0b],
             encode_bool_1_2(value)?,
         )),
+        VehicleSettingKey::SbsEnabled
+        | VehicleSettingKey::DrssEnabled
+        | VehicleSettingKey::DrssWarningDistance => encode_ccm_tx(key, value),
+        VehicleSettingKey::SbsWarningDistance => match sbs_dist_transport? {
+            SbsDistanceTransport::RadarCcm => encode_ccm_tx(key, value),
+            SbsDistanceTransport::CameraFsc => encode_fsc1_tx(key, value),
+        },
         VehicleSettingKey::HudHeight
         | VehicleSettingKey::HudActive
         | VehicleSettingKey::HudCalibration
@@ -449,5 +537,19 @@ pub fn encode_setting_tx(
             [0xdd, 0x4e],
             encode_bool_1_2(value)?,
         )),
+        VehicleSettingKey::ScbsEnabled => match scbs_arch? {
+            ScbsArchitecture::LegacyLaser => {
+                let VehicleSettingValue::Bool(on) = value else {
+                    return None;
+                };
+                Some(make_ctrl3_cmd(
+                    MSG_CMU_CONTROL_TX,
+                    [0xdd, 0x51],
+                    u8::from(on),
+                ))
+            }
+            ScbsArchitecture::CameraFsc => encode_fsc1_tx(key, value),
+            ScbsArchitecture::Absent => None,
+        },
     }
 }

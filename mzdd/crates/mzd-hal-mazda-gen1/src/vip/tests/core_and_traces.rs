@@ -1098,6 +1098,10 @@ fn assert_tier1_015b_0107_and_0123(link: &mut VipLinkState, eng: &mut MzdCoreEng
         )
         .is_empty());
 
+    assert_tier1_0123(link, eng);
+}
+
+fn assert_tier1_0123(link: &mut VipLinkState, eng: &mut MzdCoreEngine) {
     let raw_123_c000 = [0x00, 0xc0, 0x3b, 0xbc, 0x60, 0xc0, 0x07, 0x3a];
     assert_eq!(
         GccTelemetryFrame::decode(&raw_123_c000),
@@ -1139,11 +1143,19 @@ fn assert_tier1_015b_0107_and_0123(link: &mut VipLinkState, eng: &mut MzdCoreEng
     assert_eq!(
         GccTelemetryFrame::decode(&[0x00, 0xbf, 0x04, 0x3d, 0x75, 0x00, 0x85]),
         Some(GccTelemetryFrame::DiagIgTimer {
-            ig_on_timer_s: 0x0075
+            ig_on_timer_s: Some(0x0075),
+            battery_soc_pct_x10: Some(665),
         })
     );
     assert_eq!(
         GccTelemetryFrame::decode(&[0x00, 0xbf, 0x04, 0x3d, 0xff, 0xff, 0x85]),
+        Some(GccTelemetryFrame::DiagIgTimer {
+            ig_on_timer_s: None,
+            battery_soc_pct_x10: Some(665),
+        })
+    );
+    assert_eq!(
+        GccTelemetryFrame::decode(&[0x00, 0xbf, 0x04, 0x3d, 0xff, 0xff, 0xfe]),
         None
     );
     assert_eq!(
