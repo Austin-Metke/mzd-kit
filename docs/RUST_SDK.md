@@ -321,9 +321,9 @@ impl StateShmReader {
     pub fn open_default() -> io::Result<Self>;
     /// Open a specific `state.shm` path read-only (`O_NOFOLLOW`) and map the 64-byte seqlock page.
     pub fn open(path: &Path) -> io::Result<Self>;
-    /// Read a consistent 64-byte snapshot with zero syscalls (`< 50 ns` host / `< 200 ns` ARMv7).
+    /// Read a consistent 64-byte snapshot with zero syscalls in the uncontended fast path
     pub fn try_read(&self) -> Option<StateSnapshot>;
-    /// Read a consistent snapshot, falling back to `MzdStateShm::default()` if uninitialized.
+    /// Read a consistent snapshot, falling back to `MzdStateShm::default()` if uninitialized
     pub fn read(&self) -> StateSnapshot;
 }
 ```
