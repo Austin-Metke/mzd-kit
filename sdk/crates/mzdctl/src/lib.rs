@@ -338,6 +338,10 @@ pub fn run_watch<W1: Write, W2: Write>(
             Ok(cli) => {
                 cli.set_nonblocking(true)
                     .map_err(|e| format!("failed to set hal.sock non-blocking: {e}"))?;
+                // Identify as a read-only utility peer so disconnecting `watch` with 0 Guests
+                // connected never increments Guest crash-loop recovery (`want_ack = false` avoids
+                // injecting an Ack line into watch stdout).
+                let _ = cli.send_cmd(0, false, HalCommand::Ping);
                 Some(cli)
             }
             Err(e) => {
@@ -498,6 +502,13 @@ fn drain_hal<W: Write>(
             }
         }
         match hal.try_recv() {
+            Ok(Some(HalFrame::Ack { id: 0, ref ack }))
+                if ack.status == AckStatus::UnknownOpcode =>
+            {
+                // Older `mzdd` builds reply `Ack(UnknownOpcode, id=0)` to the utility `CmdPing`
+                // handshake; suppress it so `watch` output remains pure event frames.
+                continue;
+            }
             Ok(Some(frame)) => {
                 let line = if json {
                     format_hal_frame_json(&frame)

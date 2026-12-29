@@ -212,7 +212,7 @@ for dp, _, files in os.walk(stage):
             buckets["OpenSSL (crypto+ssl)"] += sz
         elif fn in ("hostapd", "iw") or fn.startswith("libnl-"):
             buckets["Wi-Fi AP (hostapd+iw+libnl)"] += sz
-        elif fn in ("dbus-daemon", "bluetoothd", "btmgmt") or any(fn.startswith(k) for k in ("libdbus", "libglib", "libpcre2", "libsystemd", "libgcrypt", "libgpg-error", "libzstd", "liblz4", "libdw", "libelf", "libreadline", "libtinfo", "libcap", "liblzma")):
+        elif fn in ("dbus-daemon", "bluetoothd") or any(fn.startswith(k) for k in ("libdbus", "libglib", "libpcre2", "libsystemd", "libgcrypt", "libgpg-error", "libzstd", "liblz4", "libdw", "libelf", "libcap", "liblzma")):
             buckets["BT + D-Bus (+transitive)"] += sz
         elif fn.startswith("libstdc++"):
             buckets["libstdc++"] += sz

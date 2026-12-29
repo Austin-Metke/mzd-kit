@@ -227,6 +227,7 @@ pub enum HalOpcode {
     CmdUsbUpdate = 0x0167,
     CmdDumpFlightRecorder = 0x0168,
     CmdEnterBootMenu = 0x0169,
+    CmdPing = 0x016A,
     CmdCameraTestPattern = 0x0170,
 
     // Simulator-only injection (real `mzdd` ALWAYS returns `AckStatus::Unsupported`)
@@ -314,6 +315,7 @@ impl TryFrom<u16> for HalOpcode {
             0x0167 => Ok(Self::CmdUsbUpdate),
             0x0168 => Ok(Self::CmdDumpFlightRecorder),
             0x0169 => Ok(Self::CmdEnterBootMenu),
+            0x016A => Ok(Self::CmdPing),
             0x0170 => Ok(Self::CmdCameraTestPattern),
             0x0F00 => Ok(Self::CmdSimInject),
             other => Err(other),

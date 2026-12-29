@@ -239,6 +239,7 @@ pub(super) fn encode_command(
         HalCommand::UsbUpdate { mode } => cmd_frame(HalOpcode::CmdUsbUpdate, f, id, &[*mode as u8]),
         HalCommand::DumpFlightRecorder => cmd_frame(HalOpcode::CmdDumpFlightRecorder, f, id, &[]),
         HalCommand::EnterBootMenu => cmd_frame(HalOpcode::CmdEnterBootMenu, f, id, &[]),
+        HalCommand::Ping => cmd_frame(HalOpcode::CmdPing, f, id, &[]),
         HalCommand::CameraTestPattern { enabled } => {
             cmd_byte(HalOpcode::CmdCameraTestPattern, f, id, u8::from(*enabled))
         }

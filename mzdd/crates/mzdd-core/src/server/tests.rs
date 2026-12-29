@@ -1616,3 +1616,80 @@ fn bt_pairing_events_capability_gating_shields_legacy_clients_and_delivers_to_op
     drop(srv);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn utility_bt_info_handshake_never_arms_crash_loop_banner_with_zero_guests() {
+    use crate::engine::DrmFailoverMode;
+
+    let dir = unique_tmp_dir("bt-util-no-crash");
+    let guest_dir = dir.join("guest");
+    let rev = Arc::new(DualSourceReverse::new());
+    let eng = MzdCoreEngine::new(EngineConfig::default(), rev);
+    let mut srv = MzdRuntimeServer::bind(&dir, guest_dir, eng).expect("bind server");
+    let shm = StateShmReader::open(&dir.join(STATE_SHM_FILE)).expect("open shm");
+
+    for run in 0..5u32 {
+        let mut cli = HalClient::connect(&dir.join(HAL_SOCK_FILE)).expect("connect utility");
+        cli.set_nonblocking(true).unwrap();
+        let _ = srv.poll_sockets();
+
+        let want_ack = run % 2 == 0;
+        let req_id = if want_ack { 1 } else { 0 };
+        cli.send_cmd(req_id, want_ack, HalCommand::Ping)
+            .expect("send utility Ping");
+        let _ = srv.poll_sockets();
+
+        let mut saw_bt = false;
+        let mut saw_ack = false;
+        while let Ok(Some(frame)) = cli.try_recv() {
+            match frame {
+                HalFrame::Event(HalEvent::Bluetooth { .. }) => saw_bt = true,
+                HalFrame::Ack { id: 1, ack } if want_ack => {
+                    assert_eq!(ack.status, AckStatus::Ok);
+                    saw_ack = true;
+                }
+                HalFrame::Ack { .. } if !want_ack => {
+                    panic!("run {run}: want_ack=false Ping must NOT emit Ack");
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_bt, "run {run}: connect burst must deliver EvtBluetooth");
+        assert_eq!(
+            saw_ack, want_ack,
+            "run {run}: Ping ack presence must match want_ack"
+        );
+
+        drop(cli);
+        thread::sleep(Duration::from_millis(5));
+        let _ = srv.poll_sockets();
+
+        assert_eq!(
+            srv.engine.drm_failover_mode(),
+            DrmFailoverMode::Off,
+            "run {run}: transient utility peer must NEVER arm CrashLoopBanner"
+        );
+        let snap = shm.read();
+        assert!(!snap.is_crash_recovery());
+        assert!(!snap.is_drm_failover());
+    }
+
+    let (_, dump) = srv
+        .engine
+        .handle_command(HalCommand::DumpFlightRecorder, 10_000);
+    let log: String = dump
+        .unicast_events
+        .into_iter()
+        .filter_map(|ev| match ev {
+            HalEvent::FlightRecorder { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !log.contains("guest exited before CmdGuestReady"),
+        "utility peer disconnects must NOT log false guest crashes:\n{log}"
+    );
+
+    drop(srv);
+    let _ = fs::remove_dir_all(&dir);
+}

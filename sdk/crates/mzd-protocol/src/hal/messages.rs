@@ -374,6 +374,8 @@ pub enum HalCommand {
     },
     DumpFlightRecorder,
     EnterBootMenu,
+    /// Zero-side-effect utility ping (`0x016A`) identifying read-only CLI peers.
+    Ping,
     CameraTestPattern {
         enabled: bool,
     },

@@ -563,6 +563,7 @@ impl MzdCoreEngine {
             C::Uninstall => self.handle_uninstall(t, o),
             C::UsbUpdate { mode } => self.handle_usb_update(mode, t, o),
             C::DumpFlightRecorder => self.handle_dump_flight_recorder(o),
+            C::Ping => ok_ack("pong", false),
             C::CameraTestPattern { .. } => self.handle_camera_test_pattern(rev),
             C::SimInject(inj) => self.handle_sim_inject_cmd(inj, t, o),
         };

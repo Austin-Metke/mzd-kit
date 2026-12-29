@@ -593,6 +593,7 @@ static void emit_constants_and_layouts(void) {
     ADD_U64("MZD_OP_CMD_USB_UPDATE", MZD_OP_CMD_USB_UPDATE);
     ADD_U64("MZD_OP_CMD_DUMP_FLIGHT_REC", MZD_OP_CMD_DUMP_FLIGHT_REC);
     ADD_U64("MZD_OP_CMD_ENTER_BOOT_MENU", MZD_OP_CMD_ENTER_BOOT_MENU);
+    ADD_U64("MZD_OP_CMD_PING", MZD_OP_CMD_PING);
     ADD_U64("MZD_OP_CMD_CAM_TEST_PATTERN", MZD_OP_CMD_CAM_TEST_PATTERN);
     ADD_U64("MZD_OP_CMD_SIM_INJECT", MZD_OP_CMD_SIM_INJECT);
 
@@ -2080,6 +2081,7 @@ static void emit_hal_commands(void) {
     emit_hal_frame("cmd_usb_update_legacy_0b", MZD_OP_CMD_USB_UPDATE, cack, 0u, 45u, NULL, 0u);
     emit_hal_frame("cmd_dump_flight_rec", MZD_OP_CMD_DUMP_FLIGHT_REC, cack, 0u, 39u, NULL, 0u);
     emit_hal_frame("cmd_enter_boot_menu", MZD_OP_CMD_ENTER_BOOT_MENU, cack, 0u, 46u, NULL, 0u);
+    emit_hal_frame("cmd_ping", MZD_OP_CMD_PING, cack, 0u, 47u, NULL, 0u);
 
     /* 0x0170 CameraTestPattern */
     emit_hal_frame("cmd_cam_test_pattern", MZD_OP_CMD_CAM_TEST_PATTERN, cack, 0u, 40u, b1, 4u);
@@ -3108,6 +3110,7 @@ const EXPECTED_CONSTANTS: &[(&str, u64)] = &[
         "MZD_OP_CMD_ENTER_BOOT_MENU",
         HalOpcode::CmdEnterBootMenu as u64,
     ),
+    ("MZD_OP_CMD_PING", HalOpcode::CmdPing as u64),
     (
         "MZD_OP_CMD_CAM_TEST_PATTERN",
         HalOpcode::CmdCameraTestPattern as u64,
@@ -5243,6 +5246,7 @@ fn assert_command_frames_part3(records: &mut HashMap<String, Vec<u8>>) {
             HalCommand::DumpFlightRecorder,
         ),
         ("cmd_enter_boot_menu", 46, true, HalCommand::EnterBootMenu),
+        ("cmd_ping", 47, true, HalCommand::Ping),
         (
             "cmd_cam_test_pattern",
             40,

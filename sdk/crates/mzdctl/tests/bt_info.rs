@@ -2,8 +2,9 @@
 //! Unit and local Unix-socket integration tests for `mzdctl bt info` / `mzdctl bt-info`.
 
 use mzd_protocol::{
-    endpoint_path, BluetoothDevice, CapabilitySupport, GuestStorageBacking, GuestStorageInfo,
-    HalEvent, HalHello, HalServer, ReverseSource, VehicleRegion, HAL_SOCK_FILE,
+    endpoint_path, AckStatus, BluetoothDevice, CapabilitySupport, GuestStorageBacking,
+    GuestStorageInfo, HalAck, HalCommand, HalEvent, HalFrame, HalHello, HalServer, ReverseSource,
+    VehicleRegion, HAL_SOCK_FILE,
 };
 use mzdctl::cli::{parse_args, Action};
 use mzdctl::{
@@ -196,6 +197,103 @@ fn format_bt_info_json_and_fallback_cover_fields() {
     }
 }
 
+fn serve_one_bt_info_client(hal_srv: &HalServer, legacy_unknown_opcode: bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut conn = loop {
+        if let Some(c) = hal_srv.accept_nonblocking().unwrap() {
+            break c;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for mzdctl");
+        thread::sleep(Duration::from_millis(2));
+    };
+    conn.send_hello(HalHello {
+        board_id: "sim-bench".into(),
+        display: [800, 480],
+        has_backup_camera: true,
+        has_carplay: true,
+        has_tuner: true,
+        has_hud: false,
+        hud_support: CapabilitySupport::Unsupported,
+        hud_live_tx_enabled: false,
+        bose_amp: true,
+        max_volume: 63,
+        region: VehicleRegion::NorthAmerica,
+        boot1_bytes: 0,
+        verified_eq_mask: 0,
+        verified_bcm_mask: 0,
+        audio_eq: vec![],
+        vehicle_settings: vec![],
+        guest_storage: GuestStorageInfo {
+            path: "/var/lib/mzd/guest/test".into(),
+            backing: GuestStorageBacking::Memory,
+            quota_bytes: 4_194_304,
+        },
+    })
+    .unwrap();
+    conn.send_event(HalEvent::Reverse {
+        engaged: false,
+        source: ReverseSource::Sim,
+    })
+    .unwrap();
+    conn.send_event(HalEvent::Bluetooth {
+        adapter_name: "Mazda Greenlight".into(),
+        discoverable: false,
+        remaining_s: 0,
+        pairable: false,
+        bt_ready: true,
+        devices: vec![BluetoothDevice {
+            address: "02:00:5E:00:53:15".into(),
+            name: "Road Phone".into(),
+            connected: false,
+            connecting: false,
+        }],
+        fault: None,
+    })
+    .unwrap();
+    // Verify mzdctl sends a zero-side-effect Ping (want_ack=true) before closing
+    // so real mzdd marks sent_utility_cmd=true and never arms CrashLoopBanner.
+    let frame = loop {
+        if let Some(f) = conn.try_recv().unwrap() {
+            break f;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for mzdctl utility ping command"
+        );
+        thread::sleep(Duration::from_millis(2));
+    };
+    match frame {
+        HalFrame::Command {
+            id,
+            want_ack: true,
+            cmd: HalCommand::Ping,
+        } => {
+            if legacy_unknown_opcode {
+                conn.send_ack(
+                    0,
+                    HalAck {
+                        status: AckStatus::UnknownOpcode,
+                        detail: "unknown opcode".into(),
+                        persisted: false,
+                    },
+                )
+                .unwrap();
+            } else {
+                conn.send_ack(
+                    id,
+                    HalAck {
+                        status: AckStatus::Ok,
+                        detail: "pong".into(),
+                        persisted: false,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        other => panic!("expected Ping utility handshake, got {other:?}"),
+    }
+}
+
 #[test]
 fn run_bt_info_reads_connect_burst_bluetooth_event_over_hal_sock() {
     let dir = temp_test_dir("ipc");
@@ -203,60 +301,8 @@ fn run_bt_info_reads_connect_burst_bluetooth_event_over_hal_sock() {
     let hal_srv = HalServer::bind(&sock_path).unwrap();
 
     let server = thread::spawn(move || {
-        for _ in 0..2 {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            let conn = loop {
-                if let Some(c) = hal_srv.accept_nonblocking().unwrap() {
-                    break c;
-                }
-                assert!(Instant::now() < deadline, "timed out waiting for mzdctl");
-                thread::sleep(Duration::from_millis(2));
-            };
-            conn.send_hello(HalHello {
-                board_id: "sim-bench".into(),
-                display: [800, 480],
-                has_backup_camera: true,
-                has_carplay: true,
-                has_tuner: true,
-                has_hud: false,
-                hud_support: CapabilitySupport::Unsupported,
-                hud_live_tx_enabled: false,
-                bose_amp: true,
-                max_volume: 63,
-                region: VehicleRegion::NorthAmerica,
-                boot1_bytes: 0,
-                verified_eq_mask: 0,
-                verified_bcm_mask: 0,
-                audio_eq: vec![],
-                vehicle_settings: vec![],
-                guest_storage: GuestStorageInfo {
-                    path: "/var/lib/mzd/guest/test".into(),
-                    backing: GuestStorageBacking::Memory,
-                    quota_bytes: 4_194_304,
-                },
-            })
-            .unwrap();
-            conn.send_event(HalEvent::Reverse {
-                engaged: false,
-                source: ReverseSource::Sim,
-            })
-            .unwrap();
-            conn.send_event(HalEvent::Bluetooth {
-                adapter_name: "Mazda Greenlight".into(),
-                discoverable: false,
-                remaining_s: 0,
-                pairable: false,
-                bt_ready: true,
-                devices: vec![BluetoothDevice {
-                    address: "02:00:5E:00:53:15".into(),
-                    name: "Road Phone".into(),
-                    connected: false,
-                    connecting: false,
-                }],
-                fault: None,
-            })
-            .unwrap();
-        }
+        serve_one_bt_info_client(&hal_srv, false);
+        serve_one_bt_info_client(&hal_srv, true);
     });
 
     // 1. Text mode with injected MGMT controller info.

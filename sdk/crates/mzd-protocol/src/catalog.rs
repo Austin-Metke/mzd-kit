@@ -1995,6 +1995,7 @@ pub const fn hal_command_opcode(cmd: &HalCommand) -> HalOpcode {
         HalCommand::UsbUpdate { .. } => HalOpcode::CmdUsbUpdate,
         HalCommand::DumpFlightRecorder => HalOpcode::CmdDumpFlightRecorder,
         HalCommand::EnterBootMenu => HalOpcode::CmdEnterBootMenu,
+        HalCommand::Ping => HalOpcode::CmdPing,
         HalCommand::CameraTestPattern { .. } => HalOpcode::CmdCameraTestPattern,
         HalCommand::SimInject(_) => HalOpcode::CmdSimInject,
     }
@@ -2096,6 +2097,7 @@ pub const ALL_HAL_OPCODES: &[HalOpcode] = &[
     HalOpcode::CmdUsbUpdate,
     HalOpcode::CmdDumpFlightRecorder,
     HalOpcode::CmdEnterBootMenu,
+    HalOpcode::CmdPing,
     HalOpcode::CmdCameraTestPattern,
     HalOpcode::CmdSimInject,
 ];
@@ -2799,6 +2801,15 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_details: "Interlock-guarded reboot/handover into standalone `mzd-boot` menu (stationary `0 km/h`, `ACC ON`, not Reverse)",
             site_brief: "interlock-guarded entry into standalone mzd-boot menu",
             capability: CapabilityId::LifecycleStockRevertAndUpdate,
+        },
+        HalOpcode::CmdPing => HalOpcodeMeta {
+            opcode: op,
+            wire_name: "CmdPing",
+            is_command: true,
+            payload_spec: "`0 B`",
+            wire_details: "Zero-side-effect utility ping; identifies read-only CLI peers (`mzdctl bt info`, `mzdctl watch`) so disconnect never increments Guest crash-loop failover",
+            site_brief: "zero-side-effect read-only utility peer handshake",
+            capability: CapabilityId::DiagnosticsFlightRecorder,
         },
         HalOpcode::CmdCameraTestPattern => HalOpcodeMeta {
             opcode: op,

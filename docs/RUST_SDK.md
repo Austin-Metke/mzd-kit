@@ -911,6 +911,7 @@ pub enum HalOpcode {
     CmdUsbUpdate = 0x0167,
     CmdDumpFlightRecorder = 0x0168,
     CmdEnterBootMenu = 0x0169,
+    CmdPing = 0x016A,
     CmdCameraTestPattern = 0x0170,
     CmdSimInject = 0x0F00,
 }
@@ -2245,6 +2246,8 @@ pub enum HalCommand {
     UsbUpdate { mode: UsbUpdateMode },
     DumpFlightRecorder,
     EnterBootMenu,
+    /// Zero-side-effect utility ping (`0x016A`) identifying read-only CLI peers.
+    Ping,
     CameraTestPattern { enabled: bool },
     /// Simulator-only signal injection (`0x0F00`); real `mzdd` ALWAYS replies `Unsupported`.
     SimInject(SimInject),

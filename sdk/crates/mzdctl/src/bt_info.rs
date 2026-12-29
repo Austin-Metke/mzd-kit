@@ -3,13 +3,16 @@
 //!
 //! Reads the connect-burst `HalEvent::Bluetooth` (`0x000C`) cached in RAM by `mzdd` over
 //! `/run/mzd/hal.sock` (zero HCI air probes, zero D-Bus traffic, zero `serde`, zero LinkKeys)
-//! and on Linux supplements it with a read-only kernel `AF_BLUETOOTH` MGMT `MGMT_OP_READ_INFO`
-//! (`0x0004`) snapshot for `hci0` (`BD_ADDR`, 24-bit Class of Device, `Powered`, `Connectable`,
-//! `FastConnectable`).
+//! while completing a zero-side-effect `HalCommand::Ping` (`0x016A`) ACK handshake so `mzdd`
+//! classifies this transient CLI connection as a utility peer (never incrementing
+//! `consec_crashes_without_ready` when no Guest is connected). On Linux it also enriches the
+//! snapshot with a read-only kernel `AF_BLUETOOTH` MGMT `MGMT_OP_READ_INFO` (`0x0004`) query
+//! for `hci0` (`BD_ADDR`, 24-bit Class of Device, `Powered`, `Connectable`, `FastConnectable`).
 
 use crate::fmt::{format_bt_devices_json, json_escape, opt_json_str};
 use mzd_protocol::{
-    endpoint_path, BluetoothDevice, HalClient, HalEvent, HalFrame, ProtocolError, HAL_SOCK_FILE,
+    endpoint_path, AckStatus, BluetoothDevice, HalClient, HalCommand, HalEvent, HalFrame,
+    ProtocolError, HAL_SOCK_FILE,
 };
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -70,6 +73,16 @@ pub struct BtInfoSnapshot {
     pub pairable: bool,
     pub fault: Option<String>,
     pub devices: Vec<BluetoothDevice>,
+}
+
+struct HalBluetoothFields {
+    adapter_name: String,
+    bt_ready: bool,
+    discoverable: bool,
+    remaining_s: u16,
+    pairable: bool,
+    fault: Option<String>,
+    devices: Vec<BluetoothDevice>,
 }
 
 /// Parse a Linux `struct mgmt_rp_read_info` payload (`>= 20` bytes) returned by `MGMT_OP_READ_INFO`.
@@ -136,6 +149,55 @@ pub fn decode_mgmt_read_info_frame(
 }
 
 #[cfg(target_os = "linux")]
+fn write_mgmt_cmd_eintr(fd: libc::c_int, cmd: &[u8; MGMT_HDR_SIZE]) -> bool {
+    loop {
+        // SAFETY: `cmd` is a valid 6-byte stack buffer; `fd` is an open bound MGMT socket.
+        let wr = unsafe { libc::write(fd, cmd.as_ptr().cast::<libc::c_void>(), cmd.len()) };
+        if wr < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        // Linux `hci_mgmt_cmd()` returns either `cmd.len()` or `0` (early-queued CMD_STATUS).
+        return wr == 0 || wr == cmd.len() as isize;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn poll_mgmt_readable(fd: libc::c_int, deadline: Instant) -> bool {
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return false;
+        }
+        let rem_ms = rem.as_millis().min(250) as libc::c_int;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` points to a single valid stack `pollfd` struct.
+        let prc = unsafe { libc::poll(&mut pfd, 1, rem_ms.max(1)) };
+        if prc < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        if prc == 0 {
+            return false;
+        }
+        if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            return false;
+        }
+        if (pfd.revents & libc::POLLIN) != 0 {
+            return true;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn probe_linux_hci0_mgmt_info(timeout: Duration) -> Option<BtControllerMgmtInfo> {
     const AF_BLUETOOTH: libc::c_int = 31;
     const BTPROTO_HCI: libc::c_int = 1;
@@ -191,37 +253,13 @@ fn probe_linux_hci0_mgmt_info(timeout: Duration) -> Option<BtControllerMgmtInfo>
 
     // `MGMT_OP_READ_INFO (0x0004)`, `hci_index = 0`, `param_len = 0`.
     let cmd: [u8; MGMT_HDR_SIZE] = [0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
-    // SAFETY: `cmd` is a valid 6-byte stack buffer; `fd` is a bound MGMT socket.
-    let wr = unsafe { libc::write(fd, cmd.as_ptr().cast::<libc::c_void>(), cmd.len()) };
-    // Linux `hci_mgmt_cmd()` returns either `cmd.len()` or `0` (early-queued CMD_STATUS).
-    if wr != 0 && wr != cmd.len() as isize {
+    if !write_mgmt_cmd_eintr(fd, &cmd) {
         return None;
     }
 
     let deadline = Instant::now() + timeout.min(Duration::from_millis(250));
     let mut buf = [0u8; 512];
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        let rem_ms = (deadline - now).as_millis().min(250) as libc::c_int;
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `pfd` points to a single valid `pollfd` struct.
-        let prc = unsafe { libc::poll(&mut pfd, 1, rem_ms.max(1)) };
-        if prc < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return None;
-        }
-        if prc == 0 {
-            return None;
-        }
+    while poll_mgmt_readable(fd, deadline) {
         // SAFETY: `buf` is a writable 512-byte buffer; `fd` is open and non-blocking.
         let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
         if n < 0 {
@@ -238,6 +276,7 @@ fn probe_linux_hci0_mgmt_info(timeout: Duration) -> Option<BtControllerMgmtInfo>
             return res.ok();
         }
     }
+    None
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -339,13 +378,9 @@ pub fn run_bt_info<W: Write>(
     json: bool,
     stdout: &mut W,
 ) -> Result<(), String> {
-    run_bt_info_with_controller(
-        run_dir,
-        probe_linux_hci0_mgmt_info(timeout),
-        timeout,
-        json,
-        stdout,
-    )
+    run_bt_info_inner(run_dir, timeout, json, stdout, || {
+        probe_linux_hci0_mgmt_info(timeout)
+    })
 }
 
 /// Testable entry point allowing deterministic controller metadata injection without a real HCI.
@@ -356,70 +391,21 @@ pub fn run_bt_info_with_controller<W: Write>(
     json: bool,
     stdout: &mut W,
 ) -> Result<(), String> {
-    let path = endpoint_path(run_dir, HAL_SOCK_FILE);
-    let mut client = HalClient::connect(&path)
-        .map_err(|e| format!("failed to connect to {}: {e}", path.display()))?;
-    client
-        .set_nonblocking(true)
-        .map_err(|e| format!("failed to set hal.sock non-blocking: {e}"))?;
+    run_bt_info_inner(run_dir, timeout, json, stdout, move || controller)
+}
 
-    let deadline = Instant::now() + timeout;
+fn poll_hal_readable(fd: libc::c_int, deadline: Instant, timeout: Duration) -> Result<(), String> {
     loop {
-        loop {
-            match client.try_recv() {
-                Ok(Some(HalFrame::Event(HalEvent::Bluetooth {
-                    adapter_name,
-                    discoverable,
-                    remaining_s,
-                    pairable,
-                    bt_ready,
-                    devices,
-                    fault,
-                }))) => {
-                    let snap = BtInfoSnapshot {
-                        controller,
-                        adapter_name,
-                        bt_ready,
-                        discoverable,
-                        remaining_s,
-                        pairable,
-                        fault,
-                        devices,
-                    };
-                    if json {
-                        let _ = writeln!(stdout, "{}", format_bt_info_json(&snap));
-                    } else {
-                        let _ = write!(stdout, "{}", format_bt_info_text(&snap));
-                    }
-                    return Ok(());
-                }
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(
-                    ProtocolError::InvalidField(_)
-                    | ProtocolError::UnknownOpcode(_)
-                    | ProtocolError::Tlv(_),
-                ) => {
-                    // Forward-compat: skip unrelated connect-burst / newer-daemon frames.
-                    continue;
-                }
-                Err(ProtocolError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Err("hal.sock closed before Bluetooth snapshot arrived".to_string());
-                }
-                Err(e) => return Err(format!("hal.sock recv failed: {e}")),
-            }
-        }
-
-        let now = Instant::now();
-        if now >= deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
             return Err(format!(
                 "timed out after {} ms waiting for Bluetooth snapshot",
                 timeout.as_millis()
             ));
         }
-        let rem_ms = (deadline - now).as_millis().min(250) as libc::c_int;
+        let rem_ms = rem.as_millis().min(250) as libc::c_int;
         let mut pfd = libc::pollfd {
-            fd: client.raw_fd(),
+            fd,
             events: libc::POLLIN,
             revents: 0,
         };
@@ -432,5 +418,129 @@ pub fn run_bt_info_with_controller<W: Write>(
             }
             return Err(format!("poll(hal.sock) failed: {err}"));
         }
+        if rc == 0 {
+            continue;
+        }
+        if (pfd.revents & libc::POLLIN) != 0 {
+            return Ok(());
+        }
+        if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            return Err(format!(
+                "hal.sock closed before Bluetooth snapshot arrived (revents=0x{:x})",
+                pfd.revents
+            ));
+        }
+    }
+}
+
+fn drain_bt_frames(
+    client: &mut HalClient,
+    req_id: u32,
+    bt: &mut Option<HalBluetoothFields>,
+    ack_seen: &mut bool,
+) -> Result<(), String> {
+    loop {
+        if *ack_seen && bt.is_some() {
+            return Ok(());
+        }
+        match client.try_recv() {
+            Ok(Some(HalFrame::Event(HalEvent::Bluetooth {
+                adapter_name,
+                discoverable,
+                remaining_s,
+                pairable,
+                bt_ready,
+                devices,
+                fault,
+            }))) => {
+                *bt = Some(HalBluetoothFields {
+                    adapter_name,
+                    bt_ready,
+                    discoverable,
+                    remaining_s,
+                    pairable,
+                    fault,
+                    devices,
+                });
+            }
+            Ok(Some(HalFrame::Ack { id, ack }))
+                if (id == req_id && ack.status == AckStatus::Ok)
+                    || (ack.status == AckStatus::UnknownOpcode && (id == req_id || id == 0)) =>
+            {
+                *ack_seen = true;
+            }
+            Ok(Some(HalFrame::Ack { id, ack })) if id == req_id => {
+                return Err(format!(
+                    "utility ping rejected ({:?}: {})",
+                    ack.status, ack.detail
+                ));
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(()),
+            Err(
+                ProtocolError::InvalidField(_)
+                | ProtocolError::UnknownOpcode(_)
+                | ProtocolError::Tlv(_),
+            ) => {
+                // Forward-compat: skip unrelated connect-burst / newer-daemon frames.
+                continue;
+            }
+            Err(ProtocolError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                return Err("hal.sock closed before Bluetooth snapshot arrived".to_string());
+            }
+            Err(e) => return Err(format!("hal.sock recv failed: {e}")),
+        }
+    }
+}
+
+fn run_bt_info_inner<W: Write>(
+    run_dir: &Path,
+    timeout: Duration,
+    json: bool,
+    stdout: &mut W,
+    probe_controller: impl FnOnce() -> Option<BtControllerMgmtInfo>,
+) -> Result<(), String> {
+    let path = endpoint_path(run_dir, HAL_SOCK_FILE);
+    let mut client = HalClient::connect(&path)
+        .map_err(|e| format!("failed to connect to {}: {e}", path.display()))?;
+    client
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to set hal.sock non-blocking: {e}"))?;
+
+    // Identify as a read-only utility peer before disconnecting so `mzdd` sets
+    // `sent_utility_cmd = true` and never counts `mzdctl bt info` as a crashed unready Guest
+    // when no primary Guest is connected. Older `mzdd` builds reply `Ack(UnknownOpcode, id=0)`,
+    // which is accepted for backward compatibility.
+    let req_id: u32 = 1;
+    client
+        .send_cmd(req_id, true, HalCommand::Ping)
+        .map_err(|e| format!("failed to send utility ping command: {e}"))?;
+
+    let deadline = Instant::now() + timeout;
+    let mut bt: Option<HalBluetoothFields> = None;
+    let mut ack_seen = false;
+    loop {
+        drain_bt_frames(&mut client, req_id, &mut bt, &mut ack_seen)?;
+        if ack_seen {
+            if let Some(fields) = bt.take() {
+                let snap = BtInfoSnapshot {
+                    controller: probe_controller(),
+                    adapter_name: fields.adapter_name,
+                    bt_ready: fields.bt_ready,
+                    discoverable: fields.discoverable,
+                    remaining_s: fields.remaining_s,
+                    pairable: fields.pairable,
+                    fault: fields.fault,
+                    devices: fields.devices,
+                };
+                if json {
+                    let _ = writeln!(stdout, "{}", format_bt_info_json(&snap));
+                } else {
+                    let _ = write!(stdout, "{}", format_bt_info_text(&snap));
+                }
+                return Ok(());
+            }
+        }
+        poll_hal_readable(client.raw_fd(), deadline, timeout)?;
     }
 }

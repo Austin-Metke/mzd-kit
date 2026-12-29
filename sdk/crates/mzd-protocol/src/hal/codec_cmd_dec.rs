@@ -272,6 +272,7 @@ pub(super) fn decode_command(op: HalOpcode, payload: &[u8]) -> Result<HalCommand
         },
         HalOpcode::CmdDumpFlightRecorder => Ok(HalCommand::DumpFlightRecorder),
         HalOpcode::CmdEnterBootMenu => Ok(HalCommand::EnterBootMenu),
+        HalOpcode::CmdPing => Ok(HalCommand::Ping),
         HalOpcode::CmdCameraTestPattern => {
             require_len(payload, 4)?;
             Ok(HalCommand::CameraTestPattern {

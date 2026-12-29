@@ -95,6 +95,51 @@ fn mzd_check_live_conformance_passes_against_mzd_vm() {
     let _ = fs::remove_dir_all(&run_dir);
 }
 
+fn assert_utility_bt_info_and_watch_never_arm_crash_loop(
+    shm: &StateShmReader,
+    run_ctl: &impl Fn(&[&str]) -> (u8, String, String),
+) {
+    for i in 0..4 {
+        let args: &[&str] = if i % 2 == 0 {
+            &["bt", "info"]
+        } else {
+            &["--json", "bt-info"]
+        };
+        let (c, out, err) = run_ctl(args);
+        assert_eq!(c, 0, "mzdctl bt info run {i} failed: {err}");
+        let expected = if i % 2 == 0 {
+            "Adapter:"
+        } else {
+            "\"adapter_name\":"
+        };
+        assert!(out.contains(expected), "bt info run {i}: {out}");
+        assert!(
+            !shm.read().is_crash_recovery() && !shm.read().is_drm_failover(),
+            "run {i}: mzdctl bt info must NEVER arm CrashLoopBanner with 0 Guests"
+        );
+    }
+    for i in 0..2 {
+        let (c, out, err) = run_ctl(&["watch", "--hal-only", "--json", "--count", "2"]);
+        assert_eq!(c, 0, "mzdctl watch run {i} failed: {err}");
+        assert_eq!(out.lines().count(), 2, "watch output={out}");
+        assert!(
+            !out.contains("\"type\":\"ack\""),
+            "watch utility Ping must not emit Ack into stdout: {out}"
+        );
+    }
+    let (c, diag_out, err) = run_ctl(&["diag"]);
+    assert_eq!(c, 0, "mzdctl diag failed: {err}");
+    assert!(
+        !diag_out.contains("guest exited before CmdGuestReady"),
+        "mzdctl bt info / watch must not log false unready-guest crashes:\n{diag_out}"
+    );
+    thread::sleep(Duration::from_millis(25));
+    assert!(
+        !shm.read().is_crash_recovery() && !shm.read().is_drm_failover(),
+        "post-drain: mzdctl bt info / watch must NEVER arm CrashLoopBanner with 0 Guests"
+    );
+}
+
 #[test]
 fn mzdctl_cli_interoperates_1_to_1_with_mzd_vm_wire_protocol() {
     let run_dir = temp_dir("mzdctl-interop");
@@ -119,6 +164,11 @@ fn mzdctl_cli_interoperates_1_to_1_with_mzd_vm_wire_protocol() {
     assert_eq!(c, 0, "mzdctl status failed: {err}");
     assert!(out.contains("volume"), "status={out}");
 
+    // 1b. Repeated `mzdctl bt info` and `mzdctl watch --hal` with 0 Guests connected must never
+    // arm CrashLoopBanner.
+    let shm = StateShmReader::open(&endpoint_path(&run_dir, STATE_SHM_FILE)).unwrap();
+    assert_utility_bt_info_and_watch_never_arm_crash_loop(&shm, &run_ctl);
+
     // 2. vol 35
     let (c, _, err) = run_ctl(&["vol", "35"]);
     assert_eq!(c, 0, "mzdctl vol 35 failed: {err}");
@@ -126,7 +176,6 @@ fn mzdctl_cli_interoperates_1_to_1_with_mzd_vm_wire_protocol() {
     // 3. theme night MUST set NIGHT_MODE, theme day (NightModePolicy::Day=1) MUST clear it!
     let (c, _, err) = run_ctl(&["theme", "night"]);
     assert_eq!(c, 0, "mzdctl theme night failed: {err}");
-    let shm = StateShmReader::open(&endpoint_path(&run_dir, STATE_SHM_FILE)).unwrap();
     assert!(shm.read().has_flag(MzdFlags::NIGHT_MODE));
     assert_eq!(shm.read().volume, 35);
 

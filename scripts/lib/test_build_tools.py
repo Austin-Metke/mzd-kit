@@ -154,6 +154,53 @@ class PatchBaseCpioTests(unittest.TestCase):
         ir_bench2 = {e.raw_name: e.data for e in pbc.parse_newc_cpio(m_bench2["initramfs/base.cpio"])}
         self.assertEqual(ir_bench2["usr/bin/mzd-check"], updated_chk)
 
+        # Wrapper scripts/patch-base-overlay.sh must accept and forward --include-bench-tools.
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        wrapper = os.path.join(repo_root, "scripts", "patch-base-overlay.sh")
+        help_res = subprocess.run([wrapper, "--help"], capture_output=True, text=True, check=True)
+        self.assertIn("--include-bench-tools", help_res.stdout)
+
+        out_wrap_prod = os.path.join(self.tmp, "wrap-prod.tar")
+        subprocess.run(
+            [
+                wrapper,
+                "--in-container",
+                "--base",
+                base_tar,
+                "--bins-dir",
+                bins_dir,
+                "--out",
+                out_wrap_prod,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        _, m_wp = pbc.read_base_tar(out_wrap_prod)
+        ir_wp = {e.raw_name: e.data for e in pbc.parse_newc_cpio(m_wp["initramfs/base.cpio"])}
+        self.assertNotIn("usr/bin/mzd-check", ir_wp)
+
+        out_wrap_bench = os.path.join(self.tmp, "wrap-bench.tar")
+        subprocess.run(
+            [
+                wrapper,
+                "--in-container",
+                "--base",
+                base_tar,
+                "--bins-dir",
+                bins_dir,
+                "--include-bench-tools",
+                "--out",
+                out_wrap_bench,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        _, m_wb = pbc.read_base_tar(out_wrap_bench)
+        ir_wb = {e.raw_name: e.data for e in pbc.parse_newc_cpio(m_wb["initramfs/base.cpio"])}
+        self.assertEqual(ir_wb["usr/bin/mzd-check"], new_chk)
+
     def test_init_dir_stages_init_and_all_modular_sh_helpers(self) -> None:
         base_tar = self._make_two_stage_base()
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

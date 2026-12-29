@@ -14,6 +14,7 @@
 #     --base <mzd-kit-base.tar.zst> \
 #     [--bins-dir <DIR>] \
 #     [--init-dir <bsp/mazda-gen1/init>] \
+#     [--include-bench-tools] \
 #     --out <OUT.tar.zst> \
 #     [--in-container]
 
@@ -28,9 +29,10 @@ BINS_DIR=""
 INIT_DIR=""
 OUT_TAR=""
 IN_CONTAINER=0
+INCLUDE_BENCH_TOOLS=0
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -69,6 +71,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --in-container)
       IN_CONTAINER=1
+      shift
+      ;;
+    --include-bench-tools)
+      INCLUDE_BENCH_TOOLS=1
       shift
       ;;
     -h|--help)
@@ -139,6 +145,7 @@ if [[ "${IN_CONTAINER}" -eq 1 ]]; then
   )
   [[ -n "${BINS_DIR}" ]] && PY_ARGS+=(--bins-dir "${BINS_DIR}")
   [[ -n "${INIT_DIR}" ]] && PY_ARGS+=(--init-dir "${INIT_DIR}")
+  [[ "${INCLUDE_BENCH_TOOLS}" -eq 1 ]] && PY_ARGS+=(--include-bench-tools)
   python3 "${PY_ARGS[@]}"
   if [[ ! -f "${OUT_TAR}" || -L "${OUT_TAR}" || ! -s "${OUT_TAR}" ]]; then
     echo "ERROR: expected non-empty regular non-symlink output bundle missing: ${OUT_TAR}" >&2
@@ -186,6 +193,7 @@ PY_INNER_ARGS=(
 )
 [[ -n "${BINS_DIR}" ]] && PY_INNER_ARGS+=(--bins-dir /tmp/patch-in/bins)
 [[ -n "${INIT_DIR}" ]] && PY_INNER_ARGS+=(--init-dir /tmp/patch-in/init)
+[[ "${INCLUDE_BENCH_TOOLS}" -eq 1 ]] && PY_INNER_ARGS+=(--include-bench-tools)
 
 CID=""
 cleanup_container() {
