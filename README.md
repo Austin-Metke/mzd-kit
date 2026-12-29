@@ -9,7 +9,9 @@
 </p>
 
 <p align="center">
-  An unopinionated set of standard hardware APIs and tools for building your own Gen-1 Mazda OS from scratch. Your code owns the screen directly with native 60&nbsp;fps GPU rendering in Rust, C, C++, or whatever language you prefer — zero webviews, zero UI framework lock-in, and zero compositor tax. Build and test with confidence on your laptop so it works in the car with minimal back-and-forth — safe by default, and always with zero brick risk.
+  An unopinionated set of standard APIs and tools for building your own Gen-1 Mazda OS from scratch.<br/>
+  Direct 60&nbsp;fps GPU rendering in Rust, C, C++, or any language — zero webviews, zero UI lock-in, zero compositor tax.<br/>
+  Test on your laptop so it works in the car with minimal back-and-forth — safe by default, always zero brick risk.
 </p>
 
 > [!WARNING]
@@ -36,17 +38,15 @@
 </table>
 
 <p align="center">
-  <sub><em>Same 7″ Gen-1 Mazda screen — four completely different ground-up OSes running on <code>mzd-kit</code> (real captures, zero mockups).</em></sub>
+  <sub><em>Same 7″ screen — four real OSes built from scratch on <code>mzd-kit</code>.</em></sub>
 </p>
 
 ---
 
-## Why `mzd-kit`
-
-- **Standard Hardware APIs, Zero Opinionation:** Clean binary C-ABI (`/run/mzd/*` Unix sockets + shared memory) and Rust SDK (`mzd-protocol`, `mzd-display`, `mzd-dmabuf-egl`) exposing Commander knob, touchscreen, steering buttons, backup camera DMA-BUF frames, Bose/TAU DSP & AM/FM tuner, CAN vehicle telemetry, Active Driving Display (HUD), Bluetooth, GNSS, Wi-Fi, and power lifecycle. Build in Rust, C/C++, Go, Zig, Python, or any language you prefer — or skip `mzdd` entirely and drive hardware directly via `libmzd` (`mzd-hal-mazda-gen1` / `mzdd-core`).
-- **Zero UI, Compositor, or Sandbox Lock-In:** Direct native DRM/GBM/GLES2 (`imx-drm` + `etnaviv`) and full Linux root. No forced window manager, no webview, no widget toolkit, no guest sandbox, and no capability stripping — write raw OpenGL ES, Slint, LVGL, SDL, a track telemetry dash, or a minimalist clock.
-- **Safe by Default, Overridable on Purpose:** Even a blank OS gets automatic FMVSS-111 backup camera takeover, day/night display brightness, hardware watchdog keepalive, and clean ACC-OFF power-down out of the box. Opt out explicitly whenever your OS wants full control — with zero interference from `mzd-kit`.
-- **Complete Laptop-to-Car Toolchain:** Simulate locally in `mzd-vm`, verify ABI and safety invariants with `mzd-check`, pack a FAT32 Live-USB with `mzd-pack` to **Try** without touching flash or **Install** alongside Stock (`~3.15 s` cold boot), and **Restore Factory** back to 0-byte-diff bone-stock Mazda Connect anytime.
+- **Standard hardware APIs, zero opinionation:** C-ABI (`/run/mzd/*`) & Rust SDK for Commander knob, touchscreen, camera, Bose/TAU audio, CAN telemetry, HUD, BT & power — or bypass `mzdd` via `libmzd`.
+- **Full Linux freedom:** Direct DRM/GLES2 and plain root — no forced UI, compositor, or sandbox.
+- **Safe by default, overridable on purpose:** Auto backup camera, brightness, watchdog & clean ACC-OFF out of the box, with true opt-outs.
+- **Laptop-to-car workflow:** Simulate in `mzd-vm`, verify with `mzd-check`, **Try** from USB or **Install** (`~3.15 s` boot), and **Restore Factory** anytime with 0-byte diff.
 
 ## Quickstart (AI Agent Prompt)
 
