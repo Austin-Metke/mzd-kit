@@ -167,14 +167,7 @@ impl MzdCoreEngine {
                     &format!("scale=100% ramp=0ms pwm={eff_pwm} (guest disconnect)"),
                 );
             }
-            self.hud.clear_for_safety(
-                "guest_disconnect",
-                &mut self.oem,
-                &mut self.hud_tx,
-                now_ms,
-                &mut self.flight,
-                &mut out,
-            );
+            self.clear_hud_for_safety("guest_disconnect", now_ms, &mut out);
             if self.drm.take_boot_menu_yield_if_ready() && !self.dual_rev.is_effective_reverse() {
                 self.activate_boot_menu_handover(now_ms, &mut out);
             }
@@ -259,14 +252,7 @@ impl MzdCoreEngine {
             }
         }
         if is_primary || remaining_clients == 0 || self.hud.is_nav_owner_client(client_id) {
-            self.hud.clear_for_safety(
-                "guest_disconnect",
-                &mut self.oem,
-                &mut self.hud_tx,
-                now_ms,
-                &mut self.flight,
-                &mut out,
-            );
+            self.clear_hud_for_safety("guest_disconnect", now_ms, &mut out);
         }
 
         if self.drm.is_boot_menu_yield_pending()
@@ -348,14 +334,7 @@ impl MzdCoreEngine {
         }
         self.guest.clear_backlight_scale_owner();
         let _ = self.backlight.reset_transient_scale();
-        self.hud.clear_for_safety(
-            "guest_evicted",
-            &mut self.oem,
-            &mut self.hud_tx,
-            now_ms,
-            &mut self.flight,
-            out,
-        );
+        self.clear_hud_for_safety("guest_evicted", now_ms, out);
         self.drm.on_primary_cleared();
     }
 

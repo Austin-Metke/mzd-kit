@@ -495,8 +495,14 @@ impl NavWakeTracker {
         self.last_special = None;
     }
 
+    fn edge_special(&mut self, ev: SpecialNavEvent) -> bool {
+        let is_fresh = self.last_special != Some(ev);
+        self.last_special = Some(ev);
+        is_fresh
+    }
+
     /// Return `true` when `maneuver` / `distance_m` represents an approaching turn
-    /// (`1..=NAV_WAKE_APPROACH_DIST_M`) or a fresh arrival/reroute edge.
+    /// (`1..=NAV_WAKE_APPROACH_DIST_M`) or a fresh rerouting/arrival edge (`0 m` arrival).
     pub(super) fn evaluate(&mut self, maneuver: &str, distance_m: u32) -> bool {
         let trimmed = maneuver.trim();
         if trimmed.is_empty()
@@ -506,21 +512,26 @@ impl NavWakeTracker {
             self.last_special = None;
             return false;
         }
-        let special = if trimmed.eq_ignore_ascii_case("rerouting") {
-            Some(SpecialNavEvent::Rerouting)
-        } else if trimmed.eq_ignore_ascii_case("arrived")
-            || trimmed.eq_ignore_ascii_case("arrive")
+        if trimmed.eq_ignore_ascii_case("rerouting")
+            || trimmed.eq_ignore_ascii_case("offroute")
+            || trimmed.eq_ignore_ascii_case("off_route")
+        {
+            return self.edge_special(SpecialNavEvent::Rerouting);
+        }
+        if trimmed.eq_ignore_ascii_case("arrived") {
+            return self.edge_special(SpecialNavEvent::Arrived);
+        }
+        if trimmed.eq_ignore_ascii_case("arrive")
+            || trimmed.eq_ignore_ascii_case("arriveleft")
+            || trimmed.eq_ignore_ascii_case("arriveright")
             || trimmed.eq_ignore_ascii_case("arrive_left")
             || trimmed.eq_ignore_ascii_case("arrive_right")
         {
-            Some(SpecialNavEvent::Arrived)
-        } else {
-            None
-        };
-        if let Some(ev) = special {
-            let is_fresh_edge = self.last_special != Some(ev);
-            self.last_special = Some(ev);
-            return is_fresh_edge;
+            if distance_m == 0 {
+                return self.edge_special(SpecialNavEvent::Arrived);
+            }
+            self.last_special = None;
+            return distance_m <= NAV_WAKE_APPROACH_DIST_M;
         }
         self.last_special = None;
         distance_m > 0 && distance_m <= NAV_WAKE_APPROACH_DIST_M

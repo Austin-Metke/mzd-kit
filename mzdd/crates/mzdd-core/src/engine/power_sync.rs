@@ -54,14 +54,7 @@ impl MzdCoreEngine {
                     out.persistence.guest_storage_sync = true;
                     out.desired_pwm = Some(self.effective_lvds_pwm());
                     self.audio.tau_gate.on_acc_off();
-                    self.hud.clear_for_safety(
-                        "shutdown",
-                        &mut self.oem,
-                        &mut self.hud_tx,
-                        now_ms,
-                        &mut self.flight,
-                        out,
-                    );
+                    self.clear_hud_for_safety("shutdown", now_ms, out);
                     self.hud_tx.on_power_sleep();
                     if !self.dual_rev.is_effective_reverse() {
                         self.audio.set_stealth_muted(true);
@@ -112,14 +105,7 @@ impl MzdCoreEngine {
                     self.backlight.set_stealth_dark(stealth_dark);
                     self.audio.set_stealth_muted(stealth_muted);
                     if stealth_dark {
-                        self.hud.clear_for_safety(
-                            "stealth",
-                            &mut self.oem,
-                            &mut self.hud_tx,
-                            now_ms,
-                            &mut self.flight,
-                            out,
-                        );
+                        self.clear_hud_for_safety("stealth", now_ms, out);
                         self.hud_tx.on_power_sleep();
                     }
                     out.desired_pwm = Some(self.effective_lvds_pwm());
@@ -177,14 +163,7 @@ impl MzdCoreEngine {
                 out.hal_events.push(self.power.to_hal_event(now_ms));
             }
             if rev_now {
-                self.hud.clear_for_safety(
-                    "reverse",
-                    &mut self.oem,
-                    &mut self.hud_tx,
-                    now_ms,
-                    &mut self.flight,
-                    out,
-                );
+                self.clear_hud_for_safety("reverse", now_ms, out);
             }
             out.hal_events.push(HalEvent::Reverse {
                 engaged: rev_now,
@@ -243,14 +222,7 @@ impl MzdCoreEngine {
             self.audio.tau_gate.on_acc_off();
             self.audio_sync.clear_deferred();
             self.oem.settings.clear_pending_tx();
-            self.hud.clear_for_safety(
-                "acc_off",
-                &mut self.oem,
-                &mut self.hud_tx,
-                now_ms,
-                &mut self.flight,
-                out,
-            );
+            self.clear_hud_for_safety("acc_off", now_ms, out);
             self.hud_tx.on_power_sleep();
         }
         // Keep backlight wake tied strictly to physical ACC-ON (`self.power.acc_on()`), not

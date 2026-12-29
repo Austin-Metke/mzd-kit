@@ -393,32 +393,32 @@ fn nav_wake_rerouting_and_arrived_edge_trigger_without_spam_rewake() {
     let _ = bl.tick(11_000 + DIM_FADE_MS);
     assert!(bl.is_screen_off());
 
-    // Fresh "rerouting" edge wakes auto-dimmed screen cleanly.
-    assert!(bl.on_nav_maneuver("Rerouting", 0, 12_000));
+    // Fresh "OffRoute" (real CarPlay/Native wire token) wakes auto-dimmed screen cleanly.
+    assert!(bl.on_nav_maneuver("OffRoute", 0, 12_000));
     assert!(!bl.is_screen_off());
     let _ = bl.tick(12_000 + WAKE_RAMP_MS);
 
-    // Repeated identical "rerouting" ticks do NOT perpetually hold awake or re-wake after auto-dim!
+    // Repeated rerouting ticks ("rerouting" / "OffRoute") do NOT hold awake or re-wake after dim.
     assert!(!bl.on_nav_maneuver("rerouting", 0, 18_000));
     let _ = bl.tick(22_000);
     assert!(bl.is_screen_off());
     let _ = bl.tick(22_000 + DIM_FADE_MS);
-    assert!(!bl.on_nav_maneuver("rerouting", 0, 23_000));
+    assert!(!bl.on_nav_maneuver("OffRoute", 0, 23_000));
     assert!(bl.is_screen_off());
 
-    // Distinct "arrive_right" / "arrived" edge wakes auto-dimmed screen, then stays quiet on spam.
-    assert!(bl.on_nav_maneuver("arrive_right", 0, 24_000));
+    // Distinct 0 m PascalCase "ArriveRight" edge wakes auto-dimmed screen, then stays quiet on spam.
+    assert!(bl.on_nav_maneuver("ArriveRight", 0, 24_000));
     assert!(!bl.is_screen_off());
     let _ = bl.tick(24_000 + WAKE_RAMP_MS);
-    assert!(!bl.on_nav_maneuver("arrived", 0, 30_000));
+    assert!(!bl.on_nav_maneuver("ArriveLeft", 0, 30_000));
     let _ = bl.tick(34_000);
     assert!(bl.is_screen_off());
     assert!(!bl.on_nav_maneuver("arrived", 0, 35_000));
     assert!(bl.is_screen_off());
 
-    // Clearing guidance resets the edge so a new trip's arrival wakes again.
+    // Clearing guidance resets the edge so a new trip's 0 m "ArriveLeft" wakes again.
     bl.on_nav_cleared();
-    assert!(bl.on_nav_maneuver("arrived", 0, 36_000));
+    assert!(bl.on_nav_maneuver("ArriveLeft", 0, 36_000));
     assert!(!bl.is_screen_off());
 
     // wake_for_nav=false suppresses all nav wakes.
@@ -426,5 +426,40 @@ fn nav_wake_rerouting_and_arrived_edge_trigger_without_spam_rewake() {
     let _ = bl.tick(46_000);
     assert!(bl.is_screen_off());
     assert!(!bl.on_nav_maneuver("left", 100, 47_000));
+    assert!(bl.is_screen_off());
+}
+
+#[test]
+fn nav_wake_final_leg_arrive_with_nonzero_distance_is_distance_gated() {
+    let mut bl = BacklightController::new(false);
+    assert!(bl.on_can_illumination(true, 0, 1_000));
+    bl.set_auto_screen_off(10, Some(true), 1_000);
+    let _ = bl.tick(11_000);
+    let _ = bl.tick(11_000 + DIM_FADE_MS);
+    assert!(bl.is_screen_off());
+
+    // Final leg 5 km out ("Arrive" / "ArriveLeft" with distance_m > 500): stays off and MUST NOT
+    // prematurely latch SpecialNavEvent::Arrived!
+    assert!(!bl.on_nav_maneuver("Arrive", 5_000, 12_000));
+    assert!(!bl.on_nav_maneuver("ArriveLeft", 1_200, 15_000));
+    assert!(bl.is_screen_off());
+
+    // Entering <= 500 m wakes cleanly and keeps awake past timeout_s during final approach.
+    assert!(bl.on_nav_maneuver("Arrive", 450, 20_000));
+    assert!(!bl.is_screen_off());
+    let _ = bl.tick(20_000 + WAKE_RAMP_MS);
+    assert!(!bl.on_nav_maneuver("Arrive", 250, 26_000));
+    assert!(!bl.on_nav_maneuver("ArriveRight", 100, 32_000));
+    let _ = bl.tick(38_000);
+    assert!(!bl.is_screen_off());
+
+    // Reaching 0 m fires a fresh arrival edge; repeated 0 m spam does NOT re-wake after auto-dim.
+    let _ = bl.tick(42_000);
+    assert!(bl.is_screen_off());
+    assert!(bl.on_nav_maneuver("Arrive", 0, 43_000));
+    assert!(!bl.is_screen_off());
+    let _ = bl.tick(53_000);
+    assert!(bl.is_screen_off());
+    assert!(!bl.on_nav_maneuver("Arrive", 0, 54_000));
     assert!(bl.is_screen_off());
 }

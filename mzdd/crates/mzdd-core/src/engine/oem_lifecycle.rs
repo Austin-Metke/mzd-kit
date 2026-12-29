@@ -21,6 +21,37 @@ pub(super) struct HudNavUpdate<'a> {
 }
 
 impl MzdCoreEngine {
+    pub(super) fn clear_hud_for_safety(
+        &mut self,
+        reason: &str,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        self.backlight.on_nav_cleared();
+        self.hud.clear_for_safety(
+            reason,
+            &mut self.oem,
+            &mut self.hud_tx,
+            now_ms,
+            &mut self.flight,
+            out,
+        );
+    }
+
+    fn apply_nav_wake(
+        &mut self,
+        maneuver: &str,
+        distance_m: u32,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        if self.backlight.on_nav_maneuver(maneuver, distance_m, now_ms) {
+            out.desired_pwm = Some(self.effective_lvds_pwm());
+            out.hal_events
+                .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
+        }
+    }
+
     pub(super) fn handle_set_hud_nav(
         &mut self,
         nav: HudNavUpdate<'_>,
@@ -38,11 +69,7 @@ impl MzdCoreEngine {
         } = nav;
         match self.oem.set_hud_nav(source, rev) {
             Ok(()) => {
-                if self.backlight.on_nav_maneuver(maneuver, distance_m, now_ms) {
-                    out.desired_pwm = Some(self.effective_lvds_pwm());
-                    out.hal_events
-                        .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
-                }
+                self.apply_nav_wake(maneuver, distance_m, now_ms, out);
                 self.hud.set_nav_owner_client(client_id);
                 let hud_tx_allowed = self.oem.policy.hud_live_tx
                     && self.power.acc_on()
@@ -84,7 +111,12 @@ impl MzdCoreEngine {
                 self.hud.sync_owner_in_status(&self.oem, out);
                 ok_ack("hud guidance updated", false)
             }
-            Err(status) => err_ack(status, "hud guidance rejected"),
+            Err(status) => {
+                if matches!(status, AckStatus::Unsupported | AckStatus::DisabledByPolicy) {
+                    self.apply_nav_wake(maneuver, distance_m, now_ms, out);
+                }
+                err_ack(status, "hud guidance rejected")
+            }
         }
     }
 
@@ -174,7 +206,12 @@ impl MzdCoreEngine {
                 self.hud.sync_owner_in_status(&self.oem, out);
                 ok_ack("hud cleared", false)
             }
-            Err(status) => err_ack(status, "hud clear rejected"),
+            Err(status) => {
+                if status == AckStatus::Unsupported {
+                    self.backlight.on_nav_cleared();
+                }
+                err_ack(status, "hud clear rejected")
+            }
         }
     }
 

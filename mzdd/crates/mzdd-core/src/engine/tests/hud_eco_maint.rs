@@ -1406,3 +1406,98 @@ fn assert_verified_hud_off_reset_and_tsr_isolation(
     assert_eq!(eng.hud_status().guidance_owner(), None);
     assert_eq!(eng.hud_status().tsr(), Some((1, 1)));
 }
+
+#[test]
+fn non_hud_vehicle_wakes_auto_off_display_on_approaching_nav_and_clears_on_clear_hud() {
+    use mzd_protocol::HudGuidanceSource;
+
+    // Default EngineConfig has hud_support = Unsupported, hud_live_tx = false (non-HUD vehicle).
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let _ = eng.on_bus_events(
+        &[HwBusEvent::Illumination {
+            night_mode: true,
+            dimmer_level: 0,
+        }],
+        1_000,
+    );
+    let _ = eng.handle_command(
+        HalCommand::SetScreenOffTimeout {
+            seconds: 10,
+            wake_for_nav: Some(true),
+        },
+        1_000,
+    );
+    let _ = eng.tick(11_000);
+    let _ = eng.tick(11_000 + crate::backlight::DIM_FADE_MS);
+    assert!(eng.backlight.is_screen_off());
+
+    // Highway cruise (> 500 m) keeps AutoOff display asleep even on non-HUD car.
+    let (ack_far, out_far) = eng.handle_command(
+        HalCommand::SetHudNav {
+            source: HudGuidanceSource::Carplay,
+            maneuver: "Right".into(),
+            distance_m: 3_000,
+            road: None,
+            speed_limit_kph: None,
+        },
+        12_000,
+    );
+    assert_eq!(ack_far.status, AckStatus::Unsupported);
+    assert!(eng.backlight.is_screen_off());
+    assert!(out_far.desired_pwm.is_none());
+
+    // Approaching turn (<= 500 m) wakes 7" display even though HUD hardware is Unsupported!
+    let (ack_near, out_near) = eng.handle_command(
+        HalCommand::SetHudNav {
+            source: HudGuidanceSource::Carplay,
+            maneuver: "Right".into(),
+            distance_m: 300,
+            road: None,
+            speed_limit_kph: None,
+        },
+        13_000,
+    );
+    assert_eq!(ack_near.status, AckStatus::Unsupported);
+    assert!(!eng.backlight.is_screen_off());
+    assert!(out_near.desired_pwm.is_some());
+
+    // Auto-dim again, verify OffRoute wakes once, ClearHud resets edge, and second OffRoute wakes!
+    let _ = eng.tick(23_000);
+    let _ = eng.tick(23_000 + crate::backlight::DIM_FADE_MS);
+    assert!(eng.backlight.is_screen_off());
+    let (ack_or1, _) = eng.handle_command(
+        HalCommand::SetHudNav {
+            source: HudGuidanceSource::Carplay,
+            maneuver: "OffRoute".into(),
+            distance_m: 0,
+            road: None,
+            speed_limit_kph: None,
+        },
+        24_000,
+    );
+    assert_eq!(ack_or1.status, AckStatus::Unsupported);
+    assert!(!eng.backlight.is_screen_off());
+
+    let _ = eng.tick(34_000);
+    let _ = eng.tick(34_000 + crate::backlight::DIM_FADE_MS);
+    assert!(eng.backlight.is_screen_off());
+    let (ack_clr, _) = eng.handle_command(
+        HalCommand::ClearHud {
+            source: HudGuidanceSource::Carplay,
+        },
+        35_000,
+    );
+    assert_eq!(ack_clr.status, AckStatus::Unsupported);
+    let (ack_or2, _) = eng.handle_command(
+        HalCommand::SetHudNav {
+            source: HudGuidanceSource::Carplay,
+            maneuver: "OffRoute".into(),
+            distance_m: 0,
+            road: None,
+            speed_limit_kph: None,
+        },
+        36_000,
+    );
+    assert_eq!(ack_or2.status, AckStatus::Unsupported);
+    assert!(!eng.backlight.is_screen_off());
+}
