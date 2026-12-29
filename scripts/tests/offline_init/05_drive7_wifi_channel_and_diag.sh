@@ -54,10 +54,12 @@ D7_PICK6=$(printf 'BSS aa:01:02:03:04:05(on wlan0)\n\tfreq: 2462\n\tsignal: -52.
 assert_eq "$D7_PICK6" "selected=6 ch1=1/-58 ch6=1/-85 ch11=1/-52" \
     "Drive #7: Ch 11 & Ch 1 strong vs Ch 6 weak selects Ch 6"
 
-# 18c: /init quiet-channel auto-scan default (fallback Ch 11), zero-DAD wlan0, LAA BMAC & static_lease udhcpd wiring
+# 18c: /init quiet-channel auto-scan default (fallback Ch 11), IPv4-only wlan0 SoftAP, LAA BMAC & static_lease udhcpd wiring
 SCAN_LINE=$(grep -n 'iw dev wlan0 scan' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
 PERSIST_WAIT_LINE=$(grep -n '\[ -f /run/mzd-init/persist-ready \]' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
-NODAD_LINE=$(grep -n 'configure_wlan0_ipv6_nodad' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+IPV4_ONLY_LINE=$(grep -n 'configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
+IPV4_ONLY_LAST_LINE=$(grep -n 'configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0' "${INIT_DIR}/lib-init-radio.sh" | tail -n 1 | cut -d: -f1)
+IPV4_ONLY_COUNT=$(grep -c 'configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0' "${INIT_DIR}/lib-init-radio.sh")
 WLAN_UP_LINE=$(grep -n 'ip link set wlan0 up' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
 HOSTAPD_LINE=$(grep -n '/usr/sbin/hostapd -B' "${INIT_DIR}/lib-init-radio.sh" | head -n 1 | cut -d: -f1)
 if grep -Fq 'channel=${WIFI_CH}' "${INIT_ALL[@]}" \
@@ -70,12 +72,15 @@ if grep -Fq 'channel=${WIFI_CH}' "${INIT_ALL[@]}" \
     && grep -Fq 'BT_FIRST=$(printf "%02x" $(( (0x$FIRST_HEX | 0x02) & 0xfe ))' "${INIT_ALL[@]}" \
     && grep -Fq 'generate_udhcpd_conf /tmp/udhcpd.conf' "${INIT_ALL[@]}" \
     && grep -Fq 'udhcpd_fast_args /bin/udhcpd' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'configure_wlan0_ipv6_nodad' "${INIT_ALL[@]}" \
+    && ! grep -Eq '/proc/sys/net/ipv6/conf/(eth0|all|default|lo)' "${INIT_ALL[@]}" \
     && [ -n "$SCAN_LINE" ] && [ -n "$PERSIST_WAIT_LINE" ] && [ "$SCAN_LINE" -lt "$PERSIST_WAIT_LINE" ] \
-    && [ -n "$NODAD_LINE" ] && [ -n "$WLAN_UP_LINE" ] && [ "$NODAD_LINE" -lt "$WLAN_UP_LINE" ] \
-    && [ -n "$HOSTAPD_LINE" ] && [ "$NODAD_LINE" -lt "$HOSTAPD_LINE" ]; then
-    pass "Wave 24B Trial E2 Wi-Fi Fix: /init defaults to Ch 11 fallback + quiet-channel scan before persist-ready, sets LAA BMAC, wlan0 IPv6 nodad before UP/hostapd & static_lease udhcpd.conf"
+    && [ -n "$IPV4_ONLY_LINE" ] && [ -n "$WLAN_UP_LINE" ] && [ "$IPV4_ONLY_LINE" -lt "$WLAN_UP_LINE" ] \
+    && [ -n "$HOSTAPD_LINE" ] && [ -n "$IPV4_ONLY_LAST_LINE" ] && [ "$IPV4_ONLY_LAST_LINE" -lt "$HOSTAPD_LINE" ] \
+    && [ "$IPV4_ONLY_COUNT" -ge 4 ]; then
+    pass "Wave 24B Trial E2 Wi-Fi Fix: /init defaults to Ch 11 fallback + quiet-channel scan before persist-ready, sets LAA BMAC, IPv4-only wlan0 SoftAP (disable_ipv6=1 at all 4 bring-up/scan sites before UP/hostapd) & static_lease udhcpd.conf"
 else
-    fail "Wave 24B Trial E2 Wi-Fi Fix: /init missing Ch 11 default, scan guard, LAA BMAC, nodad ordering, or static_lease udhcpd wiring (scan=${SCAN_LINE}, persist=${PERSIST_WAIT_LINE}, nodad=${NODAD_LINE}, up=${WLAN_UP_LINE}, hostapd=${HOSTAPD_LINE})"
+    fail "Wave 24B Trial E2 Wi-Fi Fix: /init missing Ch 11 default, scan guard, LAA BMAC, IPv4-only wlan0 ordering, or static_lease udhcpd wiring (scan=${SCAN_LINE}, persist=${PERSIST_WAIT_LINE}, ipv4_first=${IPV4_ONLY_LINE}, ipv4_last=${IPV4_ONLY_LAST_LINE}, ipv4_cnt=${IPV4_ONLY_COUNT}, up=${WLAN_UP_LINE}, hostapd=${HOSTAPD_LINE})"
 fi
 
 # 18c-2: parse_cmdline defaults fast single-fw boot (MZD_WIFI_AUTO_CHANNEL=0) + Ch 11 (off Apple AWDL Ch 6),
@@ -107,19 +112,37 @@ assert_eq "$MZD_WIFI_CHANNEL" "11" "Wave 24B Trial E2 Wi-Fi Fix: invalid non-1/6
 assert_eq "$MZD_WIFI_CHANNEL_EXPLICIT" "0" "Wave 24B Trial E2 Wi-Fi Fix: invalid wifi_channel leaves MZD_WIFI_CHANNEL_EXPLICIT=0"
 assert_eq "$MZD_WIFI_AUTO_CHANNEL" "0" "Wave 24B Trial E2 Wi-Fi Fix: non-0/1 wifi_auto_channel fails closed to default 0"
 
-# 18c-3: configure_wlan0_ipv6_nodad writes 0 strictly to all 5 wlan0 IPv6 DAD knobs
+# 18c-3: configure_wlan0_ipv4_only writes 1 strictly to wlan0/disable_ipv6, leaves other knobs
+#        and sibling interfaces (eth0) untouched, and refuses symlinks fail-closed
 W2_IPV6_DIR="${TMP_ROOT}/w2-ipv6-wlan0"
-mkdir -p "$W2_IPV6_DIR"
-for k in disable_ipv6 accept_dad dad_transmits enhanced_dad autoconf; do
-    printf '1\n' > "${W2_IPV6_DIR}/${k}"
+W2_ETH0_DIR="${TMP_ROOT}/w2-ipv6-eth0"
+mkdir -p "$W2_IPV6_DIR" "$W2_ETH0_DIR"
+printf '0\n' > "${W2_IPV6_DIR}/disable_ipv6"
+printf '0\n' > "${W2_ETH0_DIR}/disable_ipv6"
+for k in accept_dad dad_transmits enhanced_dad autoconf; do
+    printf '0\n' > "${W2_IPV6_DIR}/${k}"
 done
-configure_wlan0_ipv6_nodad "$W2_IPV6_DIR"
-W2_NODAD_OK=1
-for k in disable_ipv6 accept_dad dad_transmits enhanced_dad autoconf; do
+configure_wlan0_ipv4_only "$W2_IPV6_DIR"
+W2_IPV4_OK=1
+[ "$(cat "${W2_IPV6_DIR}/disable_ipv6" 2>/dev/null || echo err)" = "1" ] || W2_IPV4_OK=0
+[ "$(cat "${W2_ETH0_DIR}/disable_ipv6" 2>/dev/null || echo err)" = "0" ] || W2_IPV4_OK=0
+for k in accept_dad dad_transmits enhanced_dad autoconf; do
     v=$(cat "${W2_IPV6_DIR}/${k}" 2>/dev/null || echo "err")
-    [ "$v" = "0" ] || W2_NODAD_OK=0
+    [ "$v" = "0" ] || W2_IPV4_OK=0
 done
-assert_eq "$W2_NODAD_OK" "1" "Wave2 Fast-Boot: configure_wlan0_ipv6_nodad sets disable_ipv6/accept_dad/dad_transmits/enhanced_dad/autoconf=0"
+# Symlinked disable_ipv6 file and symlinked conf dir must both be rejected fail-closed
+W2_IPV6_SYM_DIR="${TMP_ROOT}/w2-ipv6-symfile"
+W2_IPV6_SYM_TGT="${TMP_ROOT}/w2-ipv6-symtarget"
+mkdir -p "$W2_IPV6_SYM_DIR"
+printf '0\n' > "$W2_IPV6_SYM_TGT"
+ln -sf "$W2_IPV6_SYM_TGT" "${W2_IPV6_SYM_DIR}/disable_ipv6"
+configure_wlan0_ipv4_only "$W2_IPV6_SYM_DIR"
+[ "$(cat "$W2_IPV6_SYM_TGT" 2>/dev/null || echo err)" = "0" ] || W2_IPV4_OK=0
+W2_IPV6_DIRLINK="${TMP_ROOT}/w2-ipv6-dirlink"
+ln -s "$W2_ETH0_DIR" "$W2_IPV6_DIRLINK"
+configure_wlan0_ipv4_only "$W2_IPV6_DIRLINK"
+[ "$(cat "${W2_ETH0_DIR}/disable_ipv6" 2>/dev/null || echo err)" = "0" ] || W2_IPV4_OK=0
+assert_eq "$W2_IPV4_OK" "1" "IPv4-only wlan0 SoftAP: configure_wlan0_ipv4_only sets disable_ipv6=1 strictly on wlan0, leaves eth0/other knobs untouched, and rejects symlinks fail-closed"
 
 # 18c-4: generate_udhcpd_conf validates, deduplicates, caps static_lease entries & rejects symlinks
 W2_BASE_CONF="${TMP_ROOT}/w2-base-udhcpd.conf"
@@ -504,10 +527,12 @@ if grep -Fq 'interworking=1' "${INIT_ALL[@]}" \
     && ! grep -Fq 'MZD_WIFI_CHANNEL="6"' "${FAST_ALL[@]}" \
     && ! grep -Fq 'selected=6' "${INIT_ALL[@]}" \
     && ! grep -Fq 'selected=6' "${RT_ALL[@]}" \
+    && grep -Fq 'configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'configure_wlan0_ipv6_nodad' "${INIT_ALL[@]}" \
     && grep -Fq 'tcp_low_latency 1' "${INIT_ALL[@]}" \
     && grep -Fq 'tcp_rmem "4096 262144 1048576"' "${INIT_ALL[@]}" \
     && grep -Fq 'tcp_wmem "4096 65536 770048"' "${INIT_ALL[@]}"; then
-    pass "Wave 24B Trial E2 Golden RF/AP Invariant: /init enforces 802.11u interworking=1 (internet=0/asra=0/esr=0/uesa=0/venue=10:1/ant=4), default Ch 11 (zero Ch 6 defaults/fallbacks), beacon_int=40, uapsd=0, zero pre-hostapd iw power_save off, AP EDCA tx_queue_data*, wpa_group_rekey=86400, tcp_low_latency=1, and bounded tcp_rmem/wmem"
+    pass "Wave 24B Trial E2 Golden RF/AP Invariant: /init enforces 802.11u interworking=1 (internet=0/asra=0/esr=0/uesa=0/venue=10:1/ant=4), default Ch 11 (zero Ch 6 defaults/fallbacks), beacon_int=40, uapsd=0, zero pre-hostapd iw power_save off, AP EDCA tx_queue_data*, wpa_group_rekey=86400, IPv4-only wlan0 SoftAP, tcp_low_latency=1, and bounded tcp_rmem/wmem"
 else
     fail "Wave 24B Trial E2 Golden RF/AP Invariant: /init hostapd/sysctl/channel template violated golden RF/AP gate!"
 fi

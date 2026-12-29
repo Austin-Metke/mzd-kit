@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# mzd-kit — PID-1 Wi-Fi AP (`hostapd`/`udhcpd`) & BlueZ Stack Bring-Up Helpers.
+# mzd-kit: PID-1 Wi-Fi AP (`hostapd`/`udhcpd`) & BlueZ Stack Bring-Up Helpers.
 
 # Idempotent Wi-Fi AP + udhcpd bring-up (default persisted/Ch 11 off Apple 2.4 GHz AWDL social Ch 6:
 # Ch 11 + interworking=1 + mmc1=CPU0, single WL1285Q firmware upload, opt-in
-# quiet-channel scan via `mzd.wifi_auto_channel=1`, IPv6 nodad before UP/hostapd, static_lease +
-# notify_file lease-sync hook, and 30 s inactivity eviction).
+# quiet-channel scan via `mzd.wifi_auto_channel=1`, IPv4-only wlan0 SoftAP before UP/hostapd,
+# static_lease + notify_file lease-sync hook, and 30 s inactivity eviction).
 # Optional arg `$1`: nice level (`0` normal, `5` early parallel).
 start_wifi_ap_stack() {
     _wap_nice="${1:-0}"
@@ -26,10 +26,10 @@ start_wifi_ap_stack() {
         i=$((i + 1))
     done
     if [ -d /sys/class/net/wlan0 ]; then
-        # Warm Fast-Connect (#3 / #26 AC #4): disable IPv6 DAD (`dad_transmits=0` et al.) strictly
-        # on isolated local CarPlay AP wlan0 BEFORE bringing the link UP so fe80:: transitions
-        # non-tentative in <1 ms (instant IPv6 mDNS at t+0 ms!).
-        configure_wlan0_ipv6_nodad /proc/sys/net/ipv6/conf/wlan0
+        # Disable IPv6 (`disable_ipv6=1`) strictly on isolated local CarPlay SoftAP wlan0 BEFORE
+        # bringing the link UP so iOS negotiates IPv4 CarPlay and preserves WMM AC_VO (0xC0) QoS
+        # tagging on UDP TimeSync replies (leaves eth0/loopback/system IPv6 untouched).
+        configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0
 
         WIFI_CH="11"
         case "${MZD_WIFI_CHANNEL:-11}" in
@@ -42,7 +42,7 @@ start_wifi_ap_stack() {
             scan_t0=$(awk '{printf "%.0f", $1 * 1000}' /proc/uptime 2>/dev/null || echo 0)
             if [ -x /usr/bin/iw ]; then
                 /usr/bin/iw dev wlan0 set type managed 2>/dev/null || true
-                configure_wlan0_ipv6_nodad /proc/sys/net/ipv6/conf/wlan0
+                configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0
                 ip link set wlan0 up 2>/dev/null || true
                 scan_out=/tmp/wifi-scan.tmp
                 rm -f "$scan_out" 2>/dev/null || true
@@ -88,9 +88,9 @@ start_wifi_ap_stack() {
             && mv -f /run/mzd-init/wifi-auto-channel.tmp /run/mzd-init/wifi-auto-channel 2>/dev/null || true
         init_log "$WIFI_AUTO_LINE"
 
-        # Switch to AP interface type, re-assert IPv6 nodad & assign IPv4 while DOWN before hostapd
+        # Switch to AP interface type, re-assert IPv4-only wlan0 & assign IPv4 while DOWN before hostapd
         [ -x /usr/bin/iw ] && /usr/bin/iw dev wlan0 set type __ap 2>/dev/null || true
-        configure_wlan0_ipv6_nodad /proc/sys/net/ipv6/conf/wlan0
+        configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0
         ip addr replace 192.168.100.1/24 dev wlan0 2>/dev/null || ip addr add 192.168.100.1/24 dev wlan0 2>/dev/null || true
 
         # Wait for persistent Wi-Fi PSK, BlueZ MAC & DHCP static_lease cache before starting hostapd.
@@ -215,8 +215,8 @@ HEOF
                 for p in /sys/kernel/debug/ieee80211/phy*/wlcore/sleep_auth; do
                     [ -w "$p" ] && echo 0 > "$p" 2>/dev/null || true
                 done
-                # Re-assert wlan0 IPv6 nodad (`dad_transmits=0`) strictly before hostapd raises wlan0 IFF_UP!
-                configure_wlan0_ipv6_nodad /proc/sys/net/ipv6/conf/wlan0
+                # Re-assert IPv4-only wlan0 (`disable_ipv6=1`) strictly before hostapd raises wlan0 IFF_UP!
+                configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0
                 # Launch hostapd (`nice +5` during early parallel boot -> promoted to `nice 0` at `guest_warmed`,
                 # or `nice 0` directly once `/run/mzd-init/guest-warmed-done` exists so late-starting daemons
                 # on cold Reverse / slow SDIO can NEVER stay stranded at `nice +5`!).

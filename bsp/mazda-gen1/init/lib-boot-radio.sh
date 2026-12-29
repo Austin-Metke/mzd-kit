@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# mzd-kit — Early BT BD_ADDR Sync, CarPlay DHCP/IPv6 Fast-Connect & Steady-State Helpers.
+# mzd-kit: Early BT BD_ADDR Sync, CarPlay DHCP / IPv4-Only SoftAP & Steady-State Helpers.
 
 # Deterministically program TI WL1285Q BD_ADDR via in-tree `mzd-carrier bt-addr` (#47/#50):
 #   1. Resolve expected Mazda adapter BD_ADDR (/var/lib/bluetooth bonded dir or wlan0 MAC - 1).
@@ -76,19 +76,20 @@ validate_unicast_client_mac() {
     return 0
 }
 
-# Disable IPv6 Duplicate Address Detection strictly on the isolated local CarPlay AP interface
-# (default /proc/sys/net/ipv6/conf/wlan0) BEFORE bringing the link UP so fe80:: transitions
-# non-tentative in <1 ms instead of waiting 1.0-1.5 s for DAD expiry.
-# Usage: configure_wlan0_ipv6_nodad [proc_ipv6_conf_dir]
-configure_wlan0_ipv6_nodad() {
-    nd_dir="${1:-/proc/sys/net/ipv6/conf/wlan0}"
-    [ -d "$nd_dir" ] || return 0
-    for nd_knob in disable_ipv6 accept_dad dad_transmits enhanced_dad autoconf; do
-        nd_file="${nd_dir}/${nd_knob}"
-        if [ -w "$nd_file" ]; then
-            printf '0\n' > "$nd_file" 2>/dev/null || true
-        fi
-    done
+# Disable IPv6 strictly on the isolated local CarPlay SoftAP interface
+# (default /proc/sys/net/ipv6/conf/wlan0) BEFORE bringing the link UP or launching hostapd.
+# When wlan0 advertises IPv6 link-local (fe80::), iOS negotiates Wireless CarPlay over IPv6 and
+# drops WMM AC_VO (0xC0) QoS tagging on UDP TimeSync replies, inflating idle TimeSync ~11x and
+# Event RF latency ~2.8x. Keeping wlan0 IPv4-only guarantees IPv4 CarPlay transport (paired with
+# ~30 ms static_lease DHCP ACK) while leaving eth0, loopback, and the rest of the system untouched.
+# Usage: configure_wlan0_ipv4_only [proc_ipv6_conf_dir]
+configure_wlan0_ipv4_only() {
+    v4_dir="${1:-/proc/sys/net/ipv6/conf/wlan0}"
+    [ -d "$v4_dir" ] && [ ! -L "$v4_dir" ] || return 0
+    v4_file="${v4_dir}/disable_ipv6"
+    if [ -f "$v4_file" ] && [ ! -L "$v4_file" ] && [ -w "$v4_file" ]; then
+        printf '1\n' > "$v4_file" 2>/dev/null || true
+    fi
     return 0
 }
 

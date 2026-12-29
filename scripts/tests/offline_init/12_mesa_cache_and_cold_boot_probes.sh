@@ -505,7 +505,7 @@ if [ -n "$INIT_FRAME1_GATE_LN" ] && [ -n "$W12_DBUS_LN" ] && [ -n "$W12_WAP_UNPA
     && [ "$W12_PROMOTE_LN" -gt "$W12_BTSTACK_UNPAIRED_LN" ] \
     && printf '%s\n' "$W12_BTSTACK_BODY" | grep -Fq 'sync_bt_public_addr /var/lib/bluetooth' \
     && grep -Fq 'launch_p4_rw_promotion 150000' "${INIT_ALL[@]}" \
-    && grep -Fq 'configure_wlan0_ipv6_nodad /proc/sys/net/ipv6/conf/wlan0' "${INIT_ALL[@]}"; then
+    && grep -Fq 'configure_wlan0_ipv4_only /proc/sys/net/ipv6/conf/wlan0' "${INIT_ALL[@]}"; then
     pass "Wave 12/13A/25B Fixes 3 & 4 (21k-3): unpaired RO radio bring-up (dbus/hostapd/bt-addr @ nice 0) spawns before 150 ms-staggered p4 remount,rw while bluetoothd + unpaired cprxd stay gated on p4-rw-ready"
 else
     fail "Wave 12/13A/25B Fixes 3 & 4 (21k-3): ordering failed (gate=${INIT_FRAME1_GATE_LN} dbus=${W12_DBUS_LN} wap=${W12_WAP_UNPAIRED_LN} btstack=${W12_BTSTACK_UNPAIRED_LN} promote=${W12_PROMOTE_LN})"

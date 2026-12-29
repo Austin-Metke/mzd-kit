@@ -20,6 +20,18 @@ pub(crate) const HOSTAPD_CTRL_SOCK_PATH: &str = "/var/run/hostapd/wlan0";
 pub(crate) const BUSYBOX_BIN_PATH: &str = "/bin/busybox";
 pub(crate) const IW_BIN_PATH: &str = "/usr/bin/iw";
 pub(crate) const WIFI_AP_IP_CIDR: &str = "192.168.100.1/24";
+pub(crate) const WLAN0_DISABLE_IPV6_PATH: &str = "/proc/sys/net/ipv6/conf/wlan0/disable_ipv6";
+
+/// Enforce IPv4-only mode strictly on `wlan0` by writing `1` to `disable_ipv6` (symlink-safe).
+/// Keeping the isolated CarPlay SoftAP IPv4-only guarantees iOS preserves WMM AC_VO (`0xC0`)
+/// tagging on UDP TimeSync replies while leaving `eth0`, loopback, and system IPv6 untouched.
+pub(crate) fn enforce_wlan0_ipv4_only_at(path: &Path) -> bool {
+    if is_regular_non_symlink_file(path) {
+        std::fs::write(path, b"1\n").is_ok()
+    } else {
+        false
+    }
+}
 
 /// Immediately signal `hostapd` (`SIGTERM` -> 802.11 Deauth to connected phones) on ACC-OFF.
 pub(crate) fn stop_hostapd_for_acc_off() -> Option<libc::pid_t> {
@@ -161,17 +173,10 @@ fn recover_wifi_ap_blocking(
         return;
     }
 
-    // 2. Clean stale PID/control socket files (non-symlink only) and re-assert IPv6 nodad + IFF_UP.
+    // 2. Clean stale PID/control socket files (non-symlink only) and re-assert IPv4-only wlan0 + IFF_UP.
     remove_non_symlink_if_exists(Path::new(HOSTAPD_PID_PATH));
     remove_non_symlink_if_exists(Path::new(HOSTAPD_CTRL_SOCK_PATH));
-    for sysctl in [
-        "/proc/sys/net/ipv6/conf/wlan0/dad_transmits",
-        "/proc/sys/net/ipv6/conf/wlan0/accept_dad",
-    ] {
-        if is_regular_non_symlink_file(Path::new(sysctl)) {
-            let _ = std::fs::write(sysctl, b"0\n");
-        }
-    }
+    let _ = enforce_wlan0_ipv4_only_at(Path::new(WLAN0_DISABLE_IPV6_PATH));
     if let Err(e) = bring_wlan0_up_ioctl() {
         eprintln!("mzdd: WARNING: AP recovery failed to raise wlan0 IFF_UP: {e}");
     }
@@ -245,5 +250,52 @@ fn recover_wifi_ap_blocking(
         if let Err(e) = bring_wlan0_down_ioctl() {
             eprintln!("mzdd: WARNING: AP double-bounce teardown wlan0 down failed: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("mzd-wifi-ap-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn enforce_wlan0_ipv4_only_writes_one_and_rejects_symlinks() {
+        assert_eq!(
+            WLAN0_DISABLE_IPV6_PATH,
+            "/proc/sys/net/ipv6/conf/wlan0/disable_ipv6"
+        );
+        let dir = unique_tmp_dir("ipv4-only");
+        let regular = dir.join("disable_ipv6");
+        std::fs::write(&regular, b"0\n").expect("seed disable_ipv6");
+        assert!(enforce_wlan0_ipv4_only_at(&regular));
+        assert_eq!(
+            std::fs::read_to_string(&regular).expect("read disable_ipv6"),
+            "1\n"
+        );
+
+        let target = dir.join("eth0_disable_ipv6");
+        std::fs::write(&target, b"0\n").expect("seed symlink target");
+        let link = dir.join("disable_ipv6_link");
+        symlink(&target, &link).expect("create symlink");
+        assert!(!enforce_wlan0_ipv4_only_at(&link));
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read target"),
+            "0\n"
+        );
+
+        assert!(!enforce_wlan0_ipv4_only_at(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
