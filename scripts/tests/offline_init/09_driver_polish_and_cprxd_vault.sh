@@ -118,12 +118,12 @@ else
 fi
 
 # 17e. Item 3 + Wave 10 dormant hotplug flight-recorder behavioral proof:
-#      (a) Starts DORMANT with NO MZD_DRIVE_DIAG -> ZERO RAM telemetry rows, ZERO iw/bluetoothctl/
+#      (a) Starts DORMANT with NO MZD_DRIVE_DIAG -> ZERO RAM telemetry rows, ZERO iw/bt-info/
 #          i2cdump probes, and ZERO USB writes while unarmed!
 #      (b) Mid-drive hotplug of regular MZD_DRIVE_DIAG -> arms immediately (attach snapshot +
 #          full 4 MiB logs + .prev rotated logs, ZERO secrets) to boot-001/ & latest/
 #      (c) Mid-drive unplug -> detaches gracefully & returns to dormant (ZERO new telemetry rows,
-#          ZERO new iw/bluetoothctl/i2cdump probes, ZERO USB writes)
+#          ZERO new iw/bt-info/i2cdump probes, ZERO USB writes)
 #      (d) Mid-drive replug -> re-arms cleanly and flushes updated logs to boot-002/ & latest/
 #      (e) Symlinked MZD_DRIVE_DIAG on hotplug -> rejected fail-closed (no boot-003/)
 #      (f) SIGTERM while dormant -> exits cleanly with ZERO shutdown probes!
@@ -149,9 +149,9 @@ cat > "${HP_BIN}/iw" << EOF
 echo "iw \$*" >> "$HP_PROBE_LOG"
 exit 0
 EOF
-cat > "${HP_BIN}/bluetoothctl" << EOF
+cat > "${HP_BIN}/bt-info" << EOF
 #!/bin/sh
-echo "bluetoothctl \$*" >> "$HP_PROBE_LOG"
+echo "bt-info \$*" >> "$HP_PROBE_LOG"
 exit 0
 EOF
 cat > "${HP_BIN}/i2cdump-spy" << EOF
@@ -159,7 +159,7 @@ cat > "${HP_BIN}/i2cdump-spy" << EOF
 echo "i2cdump \$*" >> "$HP_PROBE_LOG"
 exit 0
 EOF
-chmod +x "${HP_BIN}/iw" "${HP_BIN}/bluetoothctl" "${HP_BIN}/i2cdump-spy"
+chmod +x "${HP_BIN}/iw" "${HP_BIN}/bt-info" "${HP_BIN}/i2cdump-spy"
 
 PATH="${TMP_ROOT}/d7-bin:${PATH}" \
 MZD_CMUBOOT_LOCK_DIR="${DP_DIR}/hp.lock" \
@@ -175,7 +175,7 @@ MZD_DIAG_SHM_CAM="${DP_DIR}/hp-no-shm" \
 MZD_DIAG_LOG_SRC_DIR="$HP_LOGS" \
 MZD_DIAG_RUN_DIR="$HP_RUN" \
 MZD_DIAG_IW_CMD="${HP_BIN}/iw" \
-MZD_DIAG_BTCTL_CMD="${HP_BIN}/bluetoothctl" \
+MZD_DIAG_BT_INFO_CMD="${HP_BIN}/bt-info" \
 MZD_DIAG_I2CDUMP_CMD="${HP_BIN}/i2cdump-spy" \
 MZD_DIAG_CODEC_I2CDUMP_CMD="${HP_BIN}/i2cdump-spy" \
 MZD_DIAG_DORMANT_POLL_US=50000 \

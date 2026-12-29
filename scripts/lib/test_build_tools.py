@@ -115,6 +115,45 @@ class PatchBaseCpioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ANTI-SKEW GUARDRAIL"):
             pbc.patch_base_bundle(base_tar, bins_skew, None, os.path.join(self.tmp, "out.tar"))
 
+    def test_bench_only_mzd_check_not_injected_into_prod_base_unless_opted_in(self) -> None:
+        base_tar = self._make_two_stage_base()
+        bins_dir = os.path.join(self.tmp, "bins-with-check")
+        os.makedirs(bins_dir)
+        new_cli = make_arm32_elf(b"NEW_MZD_BOOT_CLI")
+        new_chk = make_arm32_elf(b"NEW_MZD_CHECK")
+        write_bytes(os.path.join(bins_dir, "mzd-boot"), new_cli)
+        write_bytes(os.path.join(bins_dir, "mzd-check"), new_chk)
+
+        # Default prod patch updates mzd-boot but never injects bench-only usr/bin/mzd-check.
+        out_prod = os.path.join(self.tmp, "out-prod.tar")
+        self.assertEqual(pbc.patch_base_bundle(base_tar, bins_dir, None, out_prod), 0)
+        _, m_prod = pbc.read_base_tar(out_prod)
+        ir_prod = {e.raw_name: e.data for e in pbc.parse_newc_cpio(m_prod["initramfs/base.cpio"])}
+        self.assertEqual(ir_prod["bin/mzd-boot"], new_cli)
+        self.assertNotIn("usr/bin/mzd-check", ir_prod)
+
+        # Explicit opt-in injects usr/bin/mzd-check; patching a bench bundle replaces it in-place.
+        out_bench = os.path.join(self.tmp, "out-bench.tar")
+        self.assertEqual(
+            pbc.patch_base_bundle(base_tar, bins_dir, None, out_bench, include_bench_tools=True),
+            0,
+        )
+        _, m_bench = pbc.read_base_tar(out_bench)
+        ir_bench = {e.raw_name: e.data for e in pbc.parse_newc_cpio(m_bench["initramfs/base.cpio"])}
+        self.assertEqual(ir_bench["usr/bin/mzd-check"], new_chk)
+
+        updated_chk = make_arm32_elf(b"UPDATED_MZD_CHECK")
+        bins_chk_only = os.path.join(self.tmp, "bins-check-only")
+        os.makedirs(bins_chk_only)
+        write_bytes(os.path.join(bins_chk_only, "mzd-check"), updated_chk)
+        with self.assertRaisesRegex(ValueError, "include-bench-tools"):
+            pbc.patch_base_bundle(base_tar, bins_chk_only, None, os.path.join(self.tmp, "fail.tar"))
+        out_bench2 = os.path.join(self.tmp, "out-bench2.tar")
+        self.assertEqual(pbc.patch_base_bundle(out_bench, bins_chk_only, None, out_bench2), 0)
+        _, m_bench2 = pbc.read_base_tar(out_bench2)
+        ir_bench2 = {e.raw_name: e.data for e in pbc.parse_newc_cpio(m_bench2["initramfs/base.cpio"])}
+        self.assertEqual(ir_bench2["usr/bin/mzd-check"], updated_chk)
+
     def test_init_dir_stages_init_and_all_modular_sh_helpers(self) -> None:
         base_tar = self._make_two_stage_base()
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

@@ -396,13 +396,29 @@ echo "MZDD_PID=$(svc_pid mzdd)"
 echo "GUEST_PID=$(svc_pid mzd-guest)"
 {sha_checks}
 echo "STATUS_JSON=$(/usr/bin/mzdctl status --json 2>/dev/null || echo ERR)"
+MZD_CHECK_BIN=""
+if [ -x /tmp/hil/mzd-check ]; then
+  MZD_CHECK_BIN=/tmp/hil/mzd-check
+elif [ -x /usr/bin/mzd-check ]; then
+  MZD_CHECK_BIN=/usr/bin/mzd-check
+fi
 echo "--- MZD_CHECK_LIVE_START ---"
-/usr/bin/mzd-check live --require-healthy 2>&1
-echo "MZD_CHECK_RC=$?"
+if [ -n "$MZD_CHECK_BIN" ]; then
+  "$MZD_CHECK_BIN" live --require-healthy 2>&1
+  echo "MZD_CHECK_RC=$?"
+else
+  echo "mzd-check missing (/tmp/hil/mzd-check and /usr/bin/mzd-check absent)"
+  echo "MZD_CHECK_RC=127"
+fi
 echo "--- MZD_CHECK_LIVE_END ---"
 echo "--- MZD_CHECK_SIM_START ---"
-/usr/bin/mzd-check live --test-sim-interlocks 2>&1
-echo "MZD_CHECK_SIM_RC=$?"
+if [ -n "$MZD_CHECK_BIN" ]; then
+  "$MZD_CHECK_BIN" live --test-sim-interlocks 2>&1
+  echo "MZD_CHECK_SIM_RC=$?"
+else
+  echo "mzd-check missing (/tmp/hil/mzd-check and /usr/bin/mzd-check absent)"
+  echo "MZD_CHECK_SIM_RC=127"
+fi
 echo "--- MZD_CHECK_SIM_END ---"
 echo "=== HIL_PHASE1_END ==="
 """

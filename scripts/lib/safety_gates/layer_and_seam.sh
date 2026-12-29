@@ -61,7 +61,8 @@ gate_12_layer_decoupling() {
 
   local -a safe_boot_srcs=()
   local f d dir_n abs_rs safe_boot_src
-  for f in boot/crates/mzd-boot-kexec/src/{sha256,toob,zimage}.rs \
+  for f in boot/crates/mzd-boot-layout/src/sha256.rs \
+           boot/crates/mzd-boot-kexec/src/{toob,zimage}.rs \
            boot/crates/mzd-boot-menu/src/{font_inter,png}.rs; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
       safe_boot_srcs+=("${f}")

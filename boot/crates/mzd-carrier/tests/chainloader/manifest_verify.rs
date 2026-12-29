@@ -88,9 +88,10 @@ fn digest_hex_validation() {
     assert!(d.ct_eq(&Sha256::hash_bytes(b"abc")));
     assert!(!d.ct_eq(&Sha256::hash_bytes(b"abd")));
 
-    assert!(Digest::from_hex("short").is_err());
-    assert!(Digest::from_hex(&"g".repeat(64)).is_err());
-    assert!(Digest::from_hex(&format!(" {} ", "a".repeat(62))).is_err());
+    assert!(Digest::from_hex_strict("short").is_err());
+    assert!(Digest::from_hex_strict(&"g".repeat(64)).is_err());
+    assert!(Digest::from_hex_strict(&format!(" {} ", "a".repeat(62))).is_err());
+    assert!(Digest::from_hex_strict(&format!(" {upper} ")).is_err());
 }
 
 #[test]

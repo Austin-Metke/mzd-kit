@@ -23,6 +23,7 @@ pub mod mzd1;
 pub mod os_meta;
 pub mod recovery;
 mod relfs;
+pub mod sha256;
 pub mod two_stage_mbr;
 
 pub use mbr::{parse_factory_mbr_sector, DiskGeometry, FactoryMbrLayout, MbrPartition};

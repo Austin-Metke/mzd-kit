@@ -239,7 +239,6 @@ root = "/tmp/stage-root"
 req_bins = [
     "usr/bin/amixer",
     "usr/bin/aplay",
-    "usr/bin/bluetoothctl",
     "usr/bin/btmgmt",
     "usr/bin/btattach",
     "usr/bin/media-ctl",

@@ -503,7 +503,7 @@ launch_alsa &
 
         # 5f-2. Opt-in Flight-Recorder & Hotplug USB/SD Auto-Diag Collector (strictly nice +10):
         #       - On Path A boots, runs in dormant `--auto-scan` hotplug mode (`sleep 5` pure-shell
-        #         watcher, ZERO `dd`/`iw`/`wlcore`/`bluetoothctl`/`i2cdump` and ZERO storage writes
+        #         watcher, ZERO `dd`/`iw`/`wlcore`/`bt-info`/`i2cdump` and ZERO storage writes
         #         until a removable FAT32 USB/SD carrying regular non-symlink `MZD_DRIVE_DIAG` is
         #         plugged in at boot OR mid-drive!).
         #       - On legacy non-Path-A CMUBOOT boots, keeps fixed-device single-USB probing.

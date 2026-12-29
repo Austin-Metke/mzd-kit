@@ -115,7 +115,7 @@ fn format_eq_json(eq: &BTreeMap<AudioEqParam, i8>) -> String {
     eq_json
 }
 
-fn format_bt_devices_json(devices: &[BluetoothDevice]) -> String {
+pub fn format_bt_devices_json(devices: &[BluetoothDevice]) -> String {
     let mut devs = String::from("[");
     for (idx, d) in devices.iter().enumerate() {
         if idx > 0 {

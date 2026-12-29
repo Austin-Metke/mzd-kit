@@ -269,7 +269,7 @@ pub(super) fn parse_seek(args: &[&str]) -> Result<HalCommand, ParseError> {
 pub(super) fn parse_bt(args: &[&str]) -> Result<HalCommand, ParseError> {
     if args.is_empty() {
         return Err(err(
-            "usage: mzdctl bt <pair|cancel|clear|connect <addr>|disconnect <addr>|forget <addr>>",
+            "usage: mzdctl bt <info|pair|cancel|clear|connect <addr>|disconnect <addr>|forget <addr>>",
         ));
     }
     match args[0].to_ascii_lowercase().as_str() {
@@ -301,7 +301,7 @@ pub(super) fn parse_bt(args: &[&str]) -> Result<HalCommand, ParseError> {
             address: require_bt_addr(args, "forget")?,
         }),
         other => Err(err(format!(
-            "unknown bt subcommand '{other}' (expected pair|cancel|clear|connect|disconnect|forget)"
+            "unknown bt subcommand '{other}' (expected info|pair|cancel|clear|connect|disconnect|forget)"
         ))),
     }
 }

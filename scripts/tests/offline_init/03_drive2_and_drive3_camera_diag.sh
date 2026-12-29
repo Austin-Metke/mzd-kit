@@ -41,7 +41,9 @@ else
     fail "Drive #2/#5 + Wave 25: /init still runs racing i2cset/blocking i2cdump/media-ctl -p, lacks BT/PSK/diag wiring, or still calls v4l2-ctl"
 fi
 
-if grep -Fq 'usr/bin/bluetoothctl' "${BUILD_ALL[@]}" \
+if ! grep -Fq 'usr/bin/bluetoothctl' "${BUILD_ALL[@]}" \
+    && grep -Fq '"libreadline"' "${BUILD_ALL[@]}" \
+    && grep -Fq '"libtinfo"' "${BUILD_ALL[@]}" \
     && grep -Fq 'usr/bin/media-ctl' "${BUILD_ALL[@]}" \
     && grep -Fq 'usr/bin/mzd-cam' "${BUILD_ALL[@]}" \
     && grep -Fq 'usr/bin/mzd-persist' "${BUILD_ALL[@]}" \
@@ -50,9 +52,9 @@ if grep -Fq 'usr/bin/bluetoothctl' "${BUILD_ALL[@]}" \
     && grep -Fq 'etc/bluetooth/main.conf' "${BUILD_ALL[@]}" \
     && grep -Fq 'AutoEnable = true' "${BUILD_ALL[@]}" \
     && grep -Fq 'drive-diag.sh' "${BUILD_ALL[@]}"; then
-    pass "Drive #2: build-base-image.sh stages bluetoothctl, main.conf (AutoEnable), media-ctl, mzd-cam, mzd-persist & drive-diag.sh (zero legacy symlinks)"
+    pass "Drive #2: build-base-image.sh drops bluetoothctl/readline/tinfo and stages main.conf (AutoEnable), media-ctl, mzd-cam, mzd-persist & drive-diag.sh (zero legacy symlinks)"
 else
-    fail "Drive #2: build-base-image.sh missing required RAM initramfs staging, BlueZ main.conf, or still has legacy greenlight-* symlinks"
+    fail "Drive #2: build-base-image.sh missing required RAM initramfs staging, BlueZ main.conf, slim readline/tinfo guard, or still has legacy greenlight-* symlinks"
 fi
 
 # 13b: P0-C race fix — concurrent ensure_atomic_wifi_psk callers observe the EXACT same PSK & 0600 mode
@@ -370,34 +372,20 @@ with open(sys.argv[1], "w") as f:
         f.write(pad)
     f.write('{"ts_ms":90000,"marker":"T90_END"}\n')
 PYEOF
-cat > "${TMP_ROOT}/mock-btctl-d3.sh" << 'EOF'
+cat > "${TMP_ROOT}/mock-bt-info-d3.sh" << 'EOF'
 #!/bin/sh
-while IFS= read -r line; do
-    case "$line" in
-        show)
-            echo "Controller 02:00:5E:00:53:37 (public)"
-            echo "	Name: Mazda Greenlight"
-            ;;
-        devices)
-            echo "Device 02:00:5E:00:53:15 Test iPhone"
-            ;;
-        "devices Paired")
-            echo "Device 02:00:5E:00:53:15 Test iPhone"
-            ;;
-        info\ *)
-            mac="${line#info }"
-            echo "Device ${mac} (public)"
-            echo "	Name: Test iPhone"
-            echo "	Paired: yes"
-            echo "	Bonded: yes"
-            ;;
-        quit)
-            break
-            ;;
-    esac
-done
+echo "Controller 02:00:5E:00:53:37"
+echo "  Adapter: Mazda Greenlight"
+echo "  Ready: yes"
+echo "  Discoverable: no (0s)"
+echo "  Pairable: no"
+echo "  Paired devices: 1"
+echo "Device 02:00:5E:00:53:15 Test iPhone"
+echo "  Paired: yes"
+echo "  Connected: yes"
+echo "  Connecting: no"
 EOF
-chmod +x "${TMP_ROOT}/mock-btctl-d3.sh"
+chmod +x "${TMP_ROOT}/mock-bt-info-d3.sh"
 
 MZD_CMUBOOT_LOCK_DIR="$D3_LOCK" \
 MZD_DIAG_STAGE_DIR="$D3_STAGE" \
@@ -406,7 +394,7 @@ MZD_DIAG_REVERSE_FILE="${TMP_ROOT}/no-rev-d3" \
 MZD_DIAG_GPIO43_FILE="${TMP_ROOT}/no-g43-d3" \
 MZD_DIAG_SHM_CAM="${TMP_ROOT}/no-shm-d3" \
 MZD_DIAG_LOG_SRC_DIR="$D3_LOGS" \
-MZD_DIAG_BTCTL_CMD="${TMP_ROOT}/mock-btctl-d3.sh" \
+MZD_DIAG_BT_INFO_CMD="${TMP_ROOT}/mock-bt-info-d3.sh" \
 MZD_DIAG_BLUEZ_DIR="$D3_BLUEZ" \
 MZD_DIAG_I2CDUMP_CMD="${TMP_ROOT}/mock-i2cdump.sh" \
     sh "${INIT_DIR}/drive-diag.sh" --dir "$D3_USB" --once >/dev/null 2>&1
@@ -420,14 +408,14 @@ else
 fi
 
 D3_BT_OUT="${D3_USB}/mzd-drive-logs/latest/bt-wifi-alsa.txt"
-if grep -Fq '=== bluetoothctl devices Paired ===' "$D3_BT_OUT" 2>/dev/null \
-    && grep -Fq '=== bluetoothctl info 02:00:5E:00:53:15 ===' "$D3_BT_OUT" 2>/dev/null \
+if grep -Fq '=== mzdctl bt info ===' "$D3_BT_OUT" 2>/dev/null \
+    && grep -Fq 'Controller 02:00:5E:00:53:37' "$D3_BT_OUT" 2>/dev/null \
+    && grep -Fq 'Device 02:00:5E:00:53:15 Test iPhone' "$D3_BT_OUT" 2>/dev/null \
     && grep -Fq 'Paired: yes' "$D3_BT_OUT" 2>/dev/null \
     && grep -Fq '=== /var/lib/bluetooth listing' "$D3_BT_OUT" 2>/dev/null \
-    && grep -Fq '02:00:5E:00:53:15' "$D3_BT_OUT" 2>/dev/null \
     && ! grep -rn 'DEADBEEFCAFEBABE' "${D3_USB}/mzd-drive-logs" >/dev/null 2>&1; then
-    pass "Drive #3: drive-diag.sh logs bluetoothctl devices Paired, info <MAC> & BlueZ dir listing with ZERO LinkKey leak"
+    pass "Drive #3: drive-diag.sh logs mzdctl bt info & BlueZ dir listing with ZERO LinkKey leak"
 else
-    fail "Drive #3: drive-diag.sh missing BT paired/info/listing diagnostics or leaked LinkKey!"
+    fail "Drive #3: drive-diag.sh missing BT info/listing diagnostics or leaked LinkKey!"
 fi
 

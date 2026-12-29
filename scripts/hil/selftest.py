@@ -358,6 +358,8 @@ def run_selftest() -> int:
         idx_up = next(i for i, c in enumerate(http_cmds) if "ip link set eth0 up" in c)
         assert idx_cold < idx_up, http_cmds
         assert "/tmp/hil/eth0_cold" in sc_map["phase1_preflight.sh"]
+        assert "/tmp/hil/mzd-check" in sc_map["phase1_preflight.sh"]
+        assert "/usr/bin/mzd-check" in sc_map["phase1_preflight.sh"]
         if prof == "composed":
             # P2-1: phase4_pair_coex.sh must scan only lines appended AFTER CP_L0
             assert "CP_L0=" in sc_map["phase4_pair_coex.sh"]

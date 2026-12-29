@@ -65,6 +65,7 @@ INIT_SH_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.sh$")
 INIT_SCRIPT_MODE = 0o100755
 
 STATIC_MUSL_BINS = frozenset({"mzd-boot", "mzd-carrier", "option-a2-ffx00"})
+BENCH_ONLY_INITRAMFS_PATHS = frozenset({"usr/bin/mzd-check"})
 
 
 @dataclass
@@ -608,6 +609,7 @@ def patch_base_bundle(
     bins_dir: str | None,
     init_dir: str | None,
     out_path: str,
+    include_bench_tools: bool = False,
 ) -> int:
     initramfs_repl, stage2_repl = collect_replacements(bins_dir, init_dir)
     prefix, members = read_base_tar(base_path)
@@ -624,6 +626,17 @@ def patch_base_bundle(
 
     raw_cpio, ir_fmt = decompress_blob(members[ir_rel], ir_rel)
     entries = parse_newc_cpio(raw_cpio)
+    if not include_bench_tools:
+        existing_ir_norms = {normalize_cpio_path(e.raw_name) for e in entries}
+        initramfs_repl = {
+            k: v
+            for k, v in initramfs_repl.items()
+            if k not in BENCH_ONLY_INITRAMFS_PATHS or k in existing_ir_norms
+        }
+        if not initramfs_repl:
+            raise ValueError(
+                "nothing to patch after filtering bench-only tools (pass --include-bench-tools to inject usr/bin/mzd-check)"
+            )
     patched_entries, actions = patch_cpio_entries(entries, initramfs_repl)
     new_cpio = build_newc_cpio(patched_entries)
     new_ir_bytes = compress_blob(new_cpio, ir_fmt)
@@ -671,9 +684,20 @@ def main() -> int:
     parser.add_argument("--bins-dir", default=None, help="Directory of ARMv7 binaries to patch")
     parser.add_argument("--init-dir", default=None, help="Directory of bsp/mazda-gen1/init scripts")
     parser.add_argument("--out", required=True, help="Output mzd-kit-base-*.tar.{zst,gz,tar}")
+    parser.add_argument(
+        "--include-bench-tools",
+        action="store_true",
+        help="Allow injecting bench-only tools (e.g. usr/bin/mzd-check) into non-bench base bundles",
+    )
     args = parser.parse_args()
     try:
-        return patch_base_bundle(args.base, args.bins_dir, args.init_dir, args.out)
+        return patch_base_bundle(
+            args.base,
+            args.bins_dir,
+            args.init_dir,
+            args.out,
+            include_bench_tools=args.include_bench_tools,
+        )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

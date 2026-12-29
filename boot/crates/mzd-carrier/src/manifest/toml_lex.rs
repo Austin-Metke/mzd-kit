@@ -161,7 +161,7 @@ pub(super) fn parse_digest_field(
     field: &str,
 ) -> Result<Digest, ManifestError> {
     let s = parse_string(val, line_no, field)?;
-    Digest::from_hex(&s).map_err(|source| ManifestError::InvalidDigest {
+    Digest::from_hex_strict(&s).map_err(|source| ManifestError::InvalidDigest {
         field: field.to_string(),
         source,
     })

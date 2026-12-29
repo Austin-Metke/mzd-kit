@@ -3,12 +3,12 @@
 # mzd-kit — Reproducible Single-Stage Mazda Connect Gen-1 CMU Base Image Builder
 #
 # Builds:
-#   1. `mzdd`, `mzdctl`, `mzd-check`, `mzd-persist`, `mzd-boot`, `mzd-carrier` (ARMv7 Rust release)
+#   1. `mzdd`, `mzdctl`, `mzd-persist`, `mzd-boot`, `mzd-carrier` (ARMv7 Rust release; plus opt-in `--bench` `mzd-check`)
 #   2. `mzd-vpu` & `mzd-cam` (in-repo C/C++ CODA960 VPU + ADV7182/IPU2 VDIC zero-copy DMABUF daemons)
 #   3. Fast-boot single-stage RAM-resident `initramfs` (uncompressed `.cpio` compressed ONCE by
 #      `CONFIG_KERNEL_LZ4=y` — carries static `mzd-carrier` (with native `bt-addr`), `mzd-boot`,
 #      slim `hostapd`/`dbus-daemon`/`bluetoothd`, `iw`, `amixer`, `aplay`, `mzd-vpu`, `mzd-cam`,
-#      `mzd-persist`, `mzdd`, `mzdctl`, `mzd-check` (100% CarPlay-free base; guest OSes and optional
+#      `mzd-persist`, `mzdd`, `mzdctl` (100% CarPlay-free base; `mzd-check` is opt-in `--bench`/host-only; guest OSes and optional
 #      sidecars such as `cprxd` compose via `mzd-pack` into `/bin/mzd-guest` & `/etc/mzd/services.d/`).
 #      & offline `/init` for both 1-partition FAT32 Live USB and `mzd-boot` Phase 2B!)
 #   4. Mainline Linux 7.3.7 LZ4 `zImage + DTB` (imx-drm KMS + imx-ldb + panel-lvds + CODA960 + CAAM TRNG + PM/GPC)
@@ -357,7 +357,7 @@ Usage: $(basename "$0") [--check-deps] [--bench] [--fastboot-emmc-boot1] [--kern
 Options:
   --check-deps                 Verify all required Docker images, volumes, and host blobs without building.
   --bench                      Opt-in lab/bench build: appends 'greenlight.bench=1 greenlight.telnet=1' to
-                               built DTB /chosen/bootargs (NEVER set in default production builds!).
+                               built DTB /chosen/bootargs and stages /usr/bin/mzd-check (NEVER set in default production builds!).
   --fastboot-emmc-boot1        Opt-in Phase 2B Split-TOOB Fast-Boot build (Issue #52): builds kernel-only
                                type=0 zImage + imx6q-mazda-cmu-fastboot.dtb (usdhc3 guarded by kernel-hard-RO
                                mazda,boot1-only-rw) + external type=1 Zstd initrd (.cpio.zst). Default SD-only

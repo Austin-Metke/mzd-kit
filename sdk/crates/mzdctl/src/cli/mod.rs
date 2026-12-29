@@ -32,6 +32,7 @@ pub enum Action {
     Version,
     Status,
     Diag,
+    BtInfo,
     Watch {
         hal: bool,
         input: bool,
@@ -88,8 +89,8 @@ COMMANDS:
                                       speed_volume|centerpoint|audiopilot)
   tune <fm|am> <khz>                  Tune radio frequency (kHz)
   seek <up|down>                      Seek radio station
-  bt <pair|cancel|clear|connect <addr>|disconnect <addr>|forget <addr>>
-                                      Control Bluetooth pairing/devices
+  bt <info|pair|cancel|clear|connect <addr>|disconnect <addr>|forget <addr>>
+                                      Inspect or control Bluetooth adapter/devices (alias: bt-info)
   coex <wifi|bt>                      Set WL1285Q radio coex priority
   reboot-stock                        Request safe reboot to Stock OS
   enter-boot-menu                     Request safe entry into standalone mzd-boot menu
@@ -131,6 +132,10 @@ fn dispatch_subcommand(cmd: &str, sub: &[&str]) -> Result<Action, ParseError> {
             require_no_args("diag", sub)?;
             Ok(Action::Diag)
         }
+        "bt-info" => {
+            require_no_args("bt-info", sub)?;
+            Ok(Action::BtInfo)
+        }
         "watch" => parse_watch(sub),
         "vol" | "set-volume" => Ok(Action::Commands(vec![parse_vol(sub)?])),
         "mute" | "set-mute" => Ok(Action::Commands(vec![parse_mute(sub)?])),
@@ -143,7 +148,17 @@ fn dispatch_subcommand(cmd: &str, sub: &[&str]) -> Result<Action, ParseError> {
         "eq" | "set-eq" => Ok(Action::Commands(vec![parse_eq(sub)?])),
         "tune" | "tune-radio" => Ok(Action::Commands(vec![parse_tune(sub)?])),
         "seek" | "seek-radio" => Ok(Action::Commands(vec![parse_seek(sub)?])),
-        "bt" => Ok(Action::Commands(vec![parse_bt(sub)?])),
+        "bt" => {
+            if sub
+                .first()
+                .is_some_and(|s| s.eq_ignore_ascii_case("info") || s.eq_ignore_ascii_case("status"))
+            {
+                require_no_args("bt info", &sub[1..])?;
+                Ok(Action::BtInfo)
+            } else {
+                Ok(Action::Commands(vec![parse_bt(sub)?]))
+            }
+        }
         "coex" | "radio-coex" => Ok(Action::Commands(vec![parse_coex(sub)?])),
         "reboot-stock" => {
             require_no_args("reboot-stock", sub)?;

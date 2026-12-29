@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Zero-dependency Bluetooth adapter and paired-device snapshot (`mzdctl bt info` / `mzdctl bt-info`).
+//!
+//! Reads the connect-burst `HalEvent::Bluetooth` (`0x000C`) cached in RAM by `mzdd` over
+//! `/run/mzd/hal.sock` (zero HCI air probes, zero D-Bus traffic, zero `serde`, zero LinkKeys)
+//! and on Linux supplements it with a read-only kernel `AF_BLUETOOTH` MGMT `MGMT_OP_READ_INFO`
+//! (`0x0004`) snapshot for `hci0` (`BD_ADDR`, 24-bit Class of Device, `Powered`, `Connectable`,
+//! `FastConnectable`).
+
+use crate::fmt::{format_bt_devices_json, json_escape, opt_json_str};
+use mzd_protocol::{
+    endpoint_path, BluetoothDevice, HalClient, HalEvent, HalFrame, ProtocolError, HAL_SOCK_FILE,
+};
+use std::fmt::Write as _;
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const MGMT_HDR_SIZE: usize = 6;
+const MGMT_OP_READ_INFO: u16 = 0x0004;
+const MGMT_EV_CMD_COMPLETE: u16 = 0x0001;
+const MGMT_EV_CMD_STATUS: u16 = 0x0002;
+const MGMT_STATUS_SUCCESS: u8 = 0x00;
+
+/// Linux `include/net/bluetooth/mgmt.h` controller setting bits (`current_settings`).
+pub const MGMT_SETTING_POWERED: u32 = 1 << 0;
+pub const MGMT_SETTING_CONNECTABLE: u32 = 1 << 1;
+pub const MGMT_SETTING_FAST_CONNECTABLE: u32 = 1 << 2;
+pub const MGMT_SETTING_DISCOVERABLE: u32 = 1 << 3;
+pub const MGMT_SETTING_BONDABLE: u32 = 1 << 4;
+
+/// Kernel Bluetooth controller metadata returned by read-only `MGMT_OP_READ_INFO (0x0004)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BtControllerMgmtInfo {
+    pub address: String,
+    pub class_of_device: u32,
+    pub current_settings: u32,
+}
+
+impl BtControllerMgmtInfo {
+    pub const fn powered(&self) -> bool {
+        (self.current_settings & MGMT_SETTING_POWERED) != 0
+    }
+
+    pub const fn connectable(&self) -> bool {
+        (self.current_settings & MGMT_SETTING_CONNECTABLE) != 0
+    }
+
+    pub const fn fast_connectable(&self) -> bool {
+        (self.current_settings & MGMT_SETTING_FAST_CONNECTABLE) != 0
+    }
+
+    pub const fn discoverable(&self) -> bool {
+        (self.current_settings & MGMT_SETTING_DISCOVERABLE) != 0
+    }
+
+    pub const fn bondable(&self) -> bool {
+        (self.current_settings & MGMT_SETTING_BONDABLE) != 0
+    }
+}
+
+/// Decoded Bluetooth diagnostic snapshot (strictly zero LinkKeys or secrets).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BtInfoSnapshot {
+    pub controller: Option<BtControllerMgmtInfo>,
+    pub adapter_name: String,
+    pub bt_ready: bool,
+    pub discoverable: bool,
+    pub remaining_s: u16,
+    pub pairable: bool,
+    pub fault: Option<String>,
+    pub devices: Vec<BluetoothDevice>,
+}
+
+/// Parse a Linux `struct mgmt_rp_read_info` payload (`>= 20` bytes) returned by `MGMT_OP_READ_INFO`.
+///
+/// Layout (`include/net/bluetooth/mgmt.h`):
+/// `bdaddr[6]` (LE) + `version[1]` + `manufacturer[2]` + `supported_settings[4]` +
+/// `current_settings[4]` + `dev_class[3]` (LSB-first: minor, major, service).
+pub fn parse_mgmt_read_info_reply(data: &[u8]) -> Option<BtControllerMgmtInfo> {
+    if data.len() < 20 {
+        return None;
+    }
+    let bd = &data[0..6];
+    if bd.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let address = format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        bd[5], bd[4], bd[3], bd[2], bd[1], bd[0]
+    );
+    let current_settings = u32::from_le_bytes([data[13], data[14], data[15], data[16]]);
+    let class_of_device = ((data[19] as u32) << 16) | ((data[18] as u32) << 8) | (data[17] as u32);
+    Some(BtControllerMgmtInfo {
+        address,
+        class_of_device,
+        current_settings,
+    })
+}
+
+/// Match a raw kernel MGMT frame against `MGMT_OP_READ_INFO (0x0004)` for `expected_index`.
+///
+/// Returns `Some(Ok(info))` on `CMD_COMPLETE(Success)`, `Some(Err(status))` on an error reply,
+/// or `None` when the frame belongs to another event/opcode/index and reading should continue.
+pub fn decode_mgmt_read_info_frame(
+    raw: &[u8],
+    expected_index: u16,
+) -> Option<Result<BtControllerMgmtInfo, u8>> {
+    if raw.len() < MGMT_HDR_SIZE {
+        return None;
+    }
+    let event = u16::from_le_bytes([raw[0], raw[1]]);
+    let index = u16::from_le_bytes([raw[2], raw[3]]);
+    let param_len = u16::from_le_bytes([raw[4], raw[5]]) as usize;
+    if index != expected_index || raw.len() < MGMT_HDR_SIZE + param_len || param_len < 3 {
+        return None;
+    }
+    let params = &raw[MGMT_HDR_SIZE..MGMT_HDR_SIZE + param_len];
+    let cmd_op = u16::from_le_bytes([params[0], params[1]]);
+    if cmd_op != MGMT_OP_READ_INFO {
+        return None;
+    }
+    let status = params[2];
+    match event {
+        MGMT_EV_CMD_COMPLETE => {
+            if status != MGMT_STATUS_SUCCESS {
+                return Some(Err(status));
+            }
+            parse_mgmt_read_info_reply(&params[3..])
+                .map(Ok)
+                .or(Some(Err(0x03)))
+        }
+        MGMT_EV_CMD_STATUS => Some(Err(status)),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_hci0_mgmt_info(timeout: Duration) -> Option<BtControllerMgmtInfo> {
+    const AF_BLUETOOTH: libc::c_int = 31;
+    const BTPROTO_HCI: libc::c_int = 1;
+    const HCI_DEV_NONE: u16 = 0xffff;
+    const HCI_CHANNEL_CONTROL: u16 = 3;
+
+    #[repr(C)]
+    struct SockAddrHci {
+        hci_family: u16,
+        hci_dev: u16,
+        hci_channel: u16,
+    }
+
+    struct FdGuard(libc::c_int);
+    impl Drop for FdGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is an owned descriptor returned by `socket(2)`.
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+
+    // SAFETY: Standard Linux `AF_BLUETOOTH` non-blocking CLOEXEC control socket creation.
+    let fd = unsafe {
+        libc::socket(
+            AF_BLUETOOTH,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            BTPROTO_HCI,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let _guard = FdGuard(fd);
+
+    let addr = SockAddrHci {
+        hci_family: AF_BLUETOOTH as u16,
+        hci_dev: HCI_DEV_NONE,
+        hci_channel: HCI_CHANNEL_CONTROL,
+    };
+    // SAFETY: `addr` is a valid `sockaddr_hci` initialized with exact byte size.
+    let bind_rc = unsafe {
+        libc::bind(
+            fd,
+            (&addr as *const SockAddrHci).cast::<libc::sockaddr>(),
+            std::mem::size_of::<SockAddrHci>() as libc::socklen_t,
+        )
+    };
+    if bind_rc < 0 {
+        return None;
+    }
+
+    // `MGMT_OP_READ_INFO (0x0004)`, `hci_index = 0`, `param_len = 0`.
+    let cmd: [u8; MGMT_HDR_SIZE] = [0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
+    // SAFETY: `cmd` is a valid 6-byte stack buffer; `fd` is a bound MGMT socket.
+    let wr = unsafe { libc::write(fd, cmd.as_ptr().cast::<libc::c_void>(), cmd.len()) };
+    // Linux `hci_mgmt_cmd()` returns either `cmd.len()` or `0` (early-queued CMD_STATUS).
+    if wr != 0 && wr != cmd.len() as isize {
+        return None;
+    }
+
+    let deadline = Instant::now() + timeout.min(Duration::from_millis(250));
+    let mut buf = [0u8; 512];
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let rem_ms = (deadline - now).as_millis().min(250) as libc::c_int;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` points to a single valid `pollfd` struct.
+        let prc = unsafe { libc::poll(&mut pfd, 1, rem_ms.max(1)) };
+        if prc < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if prc == 0 {
+            return None;
+        }
+        // SAFETY: `buf` is a writable 512-byte buffer; `fd` is open and non-blocking.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
+        if n < 0 {
+            let kind = io::Error::last_os_error().kind();
+            if kind == io::ErrorKind::WouldBlock || kind == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if n == 0 {
+            return None;
+        }
+        if let Some(res) = decode_mgmt_read_info_frame(&buf[..n as usize], 0) {
+            return res.ok();
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn probe_linux_hci0_mgmt_info(_timeout: Duration) -> Option<BtControllerMgmtInfo> {
+    None
+}
+
+/// Format a [`BtInfoSnapshot`] as human-readable text suitable for `drive-diag.sh` and operators.
+pub fn format_bt_info_text(snap: &BtInfoSnapshot) -> String {
+    let mut out = String::new();
+    let ctrl = snap
+        .controller
+        .as_ref()
+        .map(|c| c.address.as_str())
+        .unwrap_or("unknown");
+    let _ = writeln!(out, "Controller {ctrl}");
+    let _ = writeln!(out, "  Adapter: {}", snap.adapter_name);
+    if let Some(ref c) = snap.controller {
+        let _ = writeln!(out, "  Class: 0x{:08x}", c.class_of_device);
+        let _ = writeln!(out, "  Powered: {}", yes_no(c.powered()));
+        let _ = writeln!(out, "  Connectable: {}", yes_no(c.connectable()));
+        let _ = writeln!(out, "  FastConnectable: {}", yes_no(c.fast_connectable()));
+    }
+    let _ = writeln!(out, "  Ready: {}", yes_no(snap.bt_ready));
+    let _ = writeln!(
+        out,
+        "  Discoverable: {} ({}s)",
+        yes_no(snap.discoverable),
+        snap.remaining_s
+    );
+    let _ = writeln!(out, "  Pairable: {}", yes_no(snap.pairable));
+    if let Some(ref fault) = snap.fault {
+        let _ = writeln!(out, "  Fault: {fault}");
+    }
+    let _ = writeln!(out, "  Paired devices: {}", snap.devices.len());
+    for dev in &snap.devices {
+        let _ = writeln!(out, "Device {} {}", dev.address, dev.name);
+        let _ = writeln!(out, "  Paired: yes");
+        let _ = writeln!(out, "  Connected: {}", yes_no(dev.connected));
+        let _ = writeln!(out, "  Connecting: {}", yes_no(dev.connecting));
+    }
+    out
+}
+
+/// Format a [`BtInfoSnapshot`] as compact RFC-8259 JSON without `serde`.
+pub fn format_bt_info_json(snap: &BtInfoSnapshot) -> String {
+    let addr = snap.controller.as_ref().map(|c| c.address.clone());
+    let cod = snap
+        .controller
+        .as_ref()
+        .map(|c| format!("0x{:08x}", c.class_of_device));
+    let powered = snap.controller.as_ref().map(BtControllerMgmtInfo::powered);
+    let connectable = snap
+        .controller
+        .as_ref()
+        .map(BtControllerMgmtInfo::connectable);
+    let fast_connectable = snap
+        .controller
+        .as_ref()
+        .map(BtControllerMgmtInfo::fast_connectable);
+    format!(
+        "{{\"adapter_address\":{},\"adapter_name\":{},\"class_of_device\":{},\"powered\":{},\"connectable\":{},\"fast_connectable\":{},\"bt_ready\":{},\"discoverable\":{},\"remaining_s\":{},\"pairable\":{},\"fault\":{},\"devices\":{}}}",
+        opt_json_str(&addr),
+        json_escape(&snap.adapter_name),
+        opt_json_str(&cod),
+        opt_json_bool(powered),
+        opt_json_bool(connectable),
+        opt_json_bool(fast_connectable),
+        snap.bt_ready,
+        snap.discoverable,
+        snap.remaining_s,
+        snap.pairable,
+        opt_json_str(&snap.fault),
+        format_bt_devices_json(&snap.devices),
+    )
+}
+
+const fn yes_no(v: bool) -> &'static str {
+    if v {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+const fn opt_json_bool(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "null",
+    }
+}
+
+/// Connect to `hal.sock`, read `mzdd`'s cached connect-burst `HalEvent::Bluetooth` snapshot,
+/// enrich it with read-only Linux MGMT controller metadata when available, and print text or JSON.
+pub fn run_bt_info<W: Write>(
+    run_dir: &Path,
+    timeout: Duration,
+    json: bool,
+    stdout: &mut W,
+) -> Result<(), String> {
+    run_bt_info_with_controller(
+        run_dir,
+        probe_linux_hci0_mgmt_info(timeout),
+        timeout,
+        json,
+        stdout,
+    )
+}
+
+/// Testable entry point allowing deterministic controller metadata injection without a real HCI.
+pub fn run_bt_info_with_controller<W: Write>(
+    run_dir: &Path,
+    controller: Option<BtControllerMgmtInfo>,
+    timeout: Duration,
+    json: bool,
+    stdout: &mut W,
+) -> Result<(), String> {
+    let path = endpoint_path(run_dir, HAL_SOCK_FILE);
+    let mut client = HalClient::connect(&path)
+        .map_err(|e| format!("failed to connect to {}: {e}", path.display()))?;
+    client
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to set hal.sock non-blocking: {e}"))?;
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        loop {
+            match client.try_recv() {
+                Ok(Some(HalFrame::Event(HalEvent::Bluetooth {
+                    adapter_name,
+                    discoverable,
+                    remaining_s,
+                    pairable,
+                    bt_ready,
+                    devices,
+                    fault,
+                }))) => {
+                    let snap = BtInfoSnapshot {
+                        controller,
+                        adapter_name,
+                        bt_ready,
+                        discoverable,
+                        remaining_s,
+                        pairable,
+                        fault,
+                        devices,
+                    };
+                    if json {
+                        let _ = writeln!(stdout, "{}", format_bt_info_json(&snap));
+                    } else {
+                        let _ = write!(stdout, "{}", format_bt_info_text(&snap));
+                    }
+                    return Ok(());
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(
+                    ProtocolError::InvalidField(_)
+                    | ProtocolError::UnknownOpcode(_)
+                    | ProtocolError::Tlv(_),
+                ) => {
+                    // Forward-compat: skip unrelated connect-burst / newer-daemon frames.
+                    continue;
+                }
+                Err(ProtocolError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err("hal.sock closed before Bluetooth snapshot arrived".to_string());
+                }
+                Err(e) => return Err(format!("hal.sock recv failed: {e}")),
+            }
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "timed out after {} ms waiting for Bluetooth snapshot",
+                timeout.as_millis()
+            ));
+        }
+        let rem_ms = (deadline - now).as_millis().min(250) as libc::c_int;
+        let mut pfd = libc::pollfd {
+            fd: client.raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` references a valid stack `pollfd` with an open `hal.sock` descriptor.
+        let rc = unsafe { libc::poll(&mut pfd, 1, rem_ms.max(1)) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("poll(hal.sock) failed: {err}"));
+        }
+    }
+}

@@ -201,7 +201,7 @@ impl BootState {
                 }
                 "manifest_sha256" => {
                     manifest_sha256 =
-                        Some(Digest::from_hex(v).map_err(|e| {
+                        Some(Digest::from_hex_strict(v).map_err(|e| {
                             format!("line {}: invalid manifest_sha256: {e}", idx + 1)
                         })?);
                 }

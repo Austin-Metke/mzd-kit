@@ -6,6 +6,6 @@
 pub mod fdt;
 pub mod kexec;
 pub mod manifest;
-pub mod sha256;
+pub use mzd_boot_layout::sha256;
 pub mod toob;
 pub mod zimage;

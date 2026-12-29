@@ -173,7 +173,7 @@ def run_live_image(
                 for fname, body in scripts.items():
                     (tmp_serve / fname).write_text(body, encoding="utf-8")
                 if cfg.probes_dir:
-                    for probe_bin in ("drag_60fps", "ab_wire_prof"):
+                    for probe_bin in ("drag_60fps", "ab_wire_prof", "mzd-check"):
                         src_b = Path(cfg.probes_dir) / probe_bin
                         if src_b.is_file():
                             shutil.copy2(src_b, tmp_serve / probe_bin)

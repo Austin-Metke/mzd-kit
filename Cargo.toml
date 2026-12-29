@@ -51,16 +51,11 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Keep Path A SHA-256 + tar streaming at full Cortex-A9 speed (~22.7 MiB/s vs ~17.5 MiB/s at
-# opt-level = "z") while keeping other Layer-0/Layer-1 binaries size-optimized. Explicitly repeat
-# `strip = true` because Cargo package overrides otherwise fall back to `strip = "debuginfo"`.
-[profile.release.package.mzd-option-a2-ffx00]
-opt-level = 3
-strip = true
-
-# Accelerate Layer-0 `verify_os_bundle` SHA-256 (~29 MiB on Two-Stage USB sticks) at full
-# Cortex-A9 speed instead of `opt-level = "z"`. Explicitly repeat `strip = true`.
-[profile.release.package.mzd-boot-kexec]
+# Keep unified Layer-0 FIPS 180-4 SHA-256 (`mzd_boot_layout::sha256`, shared by
+# `option-a2-ffx00`, `mzd-boot`, and `mzd-carrier`) at full Cortex-A9 speed while letting
+# `mzd-option-a2-ffx00` and `mzd-boot-kexec` inherit workspace `opt-level = "z"`. Explicitly
+# repeat `strip = true` because Cargo package overrides otherwise fall back to `strip = "debuginfo"`.
+[profile.release.package.mzd-boot-layout]
 opt-level = 3
 strip = true
 

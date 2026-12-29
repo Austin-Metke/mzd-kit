@@ -17,7 +17,7 @@ pub mod kexec_stock;
 pub mod manifest;
 pub mod pack;
 pub mod platform;
-pub mod sha256;
+pub use mzd_boot_kexec::sha256;
 pub mod stager;
 pub mod state;
 pub mod vault;

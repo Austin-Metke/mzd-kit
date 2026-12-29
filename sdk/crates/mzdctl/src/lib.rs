@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `mzdctl` — Zero-bloat CLI for `/run/mzd/{state.shm,input.sock,hal.sock}`.
 
+pub mod bt_info;
 pub mod cli;
 pub mod fmt;
 mod fmt_layer1;
+
+pub use bt_info::{
+    decode_mgmt_read_info_frame, format_bt_info_json, format_bt_info_text,
+    parse_mgmt_read_info_reply, run_bt_info, run_bt_info_with_controller, BtControllerMgmtInfo,
+    BtInfoSnapshot, MGMT_SETTING_BONDABLE, MGMT_SETTING_CONNECTABLE, MGMT_SETTING_DISCOVERABLE,
+    MGMT_SETTING_FAST_CONNECTABLE, MGMT_SETTING_POWERED,
+};
 
 use cli::{parse_args, usage_text, Action, ParsedCli};
 use fmt::{
@@ -87,6 +95,11 @@ pub fn execute<W1: Write, W2: Write>(
             let run_dir = resolve_run_dir(cli);
             let timeout = Duration::from_millis(cli.timeout_ms);
             run_diag(&run_dir, timeout, cli.json, stdout)
+        }
+        Action::BtInfo => {
+            let run_dir = resolve_run_dir(cli);
+            let timeout = Duration::from_millis(cli.timeout_ms);
+            run_bt_info(&run_dir, timeout, cli.json, stdout)
         }
         Action::Watch { hal, input, count } => {
             let run_dir = resolve_run_dir(cli);

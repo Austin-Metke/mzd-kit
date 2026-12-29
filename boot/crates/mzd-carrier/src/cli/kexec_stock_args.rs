@@ -139,13 +139,15 @@ impl RawKexecStockArgs {
             "--zimage-sha256" => {
                 let raw = next_val(args, i, "--zimage-sha256")?;
                 self.expected_zimage_sha256 = Some(
-                    Digest::from_hex(&raw).map_err(|e| format!("invalid --zimage-sha256: {e}"))?,
+                    Digest::from_hex_strict(&raw)
+                        .map_err(|e| format!("invalid --zimage-sha256: {e}"))?,
                 );
             }
             "--initrd-sha256" => {
                 let raw = next_val(args, i, "--initrd-sha256")?;
                 self.expected_initrd_sha256 = Some(
-                    Digest::from_hex(&raw).map_err(|e| format!("invalid --initrd-sha256: {e}"))?,
+                    Digest::from_hex_strict(&raw)
+                        .map_err(|e| format!("invalid --initrd-sha256: {e}"))?,
                 );
             }
             "--mach-type" => {
@@ -197,7 +199,7 @@ impl RawKexecStockArgs {
             "--expected-stock-sha256" => {
                 let raw = next_val(args, i, "--expected-stock-sha256")?;
                 self.expected_stock_sha256 = Some(
-                    Digest::from_hex(&raw)
+                    Digest::from_hex_strict(&raw)
                         .map_err(|e| format!("invalid --expected-stock-sha256: {e}"))?,
                 );
             }
@@ -211,7 +213,7 @@ impl RawKexecStockArgs {
             "--expected-stage2-overlay-sha256" => {
                 let raw = next_val(args, i, "--expected-stage2-overlay-sha256")?;
                 self.expected_stage2_overlay_sha256 = Some(
-                    Digest::from_hex(&raw)
+                    Digest::from_hex_strict(&raw)
                         .map_err(|e| format!("invalid --expected-stage2-overlay-sha256: {e}"))?,
                 );
             }

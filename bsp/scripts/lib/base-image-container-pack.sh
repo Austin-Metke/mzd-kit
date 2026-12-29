@@ -167,14 +167,34 @@ if missing_libs:
 if missing_vers:
     raise SystemExit("ERROR: Unresolved ELF VERNEED symbol versions in single-stage initramfs: " + " ".join(sorted(set(missing_vers))))
 if os.environ.get("INCLUDE_SLIM_RADIO", "1") == "1" and os.environ.get("GREENLIGHT_STAGE_POSTDRIVE_STA", "0") != "1":
-    # Note: libreadline + libtinfo are explicitly required by RAM-resident bluetoothctl.
-    forbidden_slim = ("libsystemd", "libgcrypt", "libgpg-error", "libzstd", "liblz4", "libdw", "libelf", "libnl-route")
+    forbidden_slim = (
+        "libsystemd",
+        "libgcrypt",
+        "libgpg-error",
+        "libzstd",
+        "liblz4",
+        "libdw",
+        "libelf",
+        "libnl-route",
+    )
     leaked = [
         os.path.basename(e) for e in elfs
         if any(os.path.basename(e).startswith(pfx) for pfx in forbidden_slim)
     ]
     if leaked:
-        raise SystemExit("ERROR: Slim radio gate violated — bloated transitive libs leaked into initramfs: " + " ".join(sorted(set(leaked))))
+        raise SystemExit("ERROR: Slim radio gate violated: bloated tools/libs leaked into initramfs: " + " ".join(sorted(set(leaked))))
+# bluetoothctl was replaced by pure-Rust `mzdctl bt info` over mzdd IPC; forbid readline/tinfo unconditionally.
+always_forbidden = ("bluetoothctl", "libreadline", "libtinfo")
+retired_leaked = [
+    os.path.basename(e) for e in elfs
+    if any(os.path.basename(e).startswith(pfx) for pfx in always_forbidden)
+]
+if retired_leaked:
+    raise SystemExit("ERROR: Retired BT CLI / readline libs leaked into initramfs: " + " ".join(sorted(set(retired_leaked))))
+if os.environ.get("GREENLIGHT_BENCH_MODE", "0") != "1":
+    bench_leaked = [os.path.basename(e) for e in elfs if os.path.basename(e) == "mzd-check"]
+    if bench_leaked:
+        raise SystemExit("ERROR: Production initramfs gate violated: bench-only binary leaked into initramfs: " + " ".join(sorted(set(bench_leaked))))
 print(f"T=0 RAM initramfs ELF closure PASS ({len(elfs)} ELFs, +{copied_libs} transitive libs, stripped={stripped_count}, saved={saved_bytes // 1024} KiB, 0 missing DT_NEEDED, 0 VERNEED mismatches)")
 PYEOF
 

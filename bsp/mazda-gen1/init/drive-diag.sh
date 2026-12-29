@@ -8,7 +8,7 @@
 #     exits 0 with ZERO writes on normal production drives!).
 #   - Hotplug `--auto-scan` mode (Path A): stays 100% DORMANT in a pure-shell `sleep 5` watch
 #     (caching probed `(dev, size, model)` tuples and skipping `size == 0` empty readers — ZERO
-#     `dd|od|awk`, ZERO `iw`/`wlcore` debugfs, ZERO `bluetoothctl`/`i2cdump`, ZERO storage
+#     `dd|od|awk`, ZERO `iw`/`wlcore` debugfs, ZERO `mzdctl bt info`/`i2cdump`, ZERO storage
 #     writes!) until a removable FAT32 USB/SD carrying regular non-symlink `MZD_DRIVE_DIAG`
 #     attaches at boot OR mid-drive. The instant it attaches, arms immediately, captures an
 #     attach snapshot + flushes all `/tmp/*.log` + `dmesg` + `mzdctl diag`, and enters the
@@ -25,11 +25,11 @@
 #   - Uses fast incremental byte-offset append (`$RUN_DIR/diag-offsets/`) for append-only logs
 #     (32 MiB cap; 16 MiB telemetry.jsonl trimmed to 12 MiB; 4 MiB wifi-1hz.jsonl trimmed to 3 MiB)
 #     and SHA-256 unchanged-file skip for snapshots so periodic flushes write only tiny deltas!
-#   - Runs heavy hardware probes (bluetoothctl [skipped when live CarPlay is active to avoid
-#     HCI/D-Bus interference], TLV320 i2cdump, media-ctl, amixer, aplay, clk_summary, iw survey,
+#   - Runs heavy hardware probes (mzdctl bt info [skipped when live CarPlay is active to keep
+#     CarPlay audio/video quiet], TLV320 i2cdump, media-ctl, amixer, aplay, clk_summary, iw survey,
 #     wlcore fw_stats) ONLY at startup (deduplicated if audio probe already fired), once on first
 #     CarPlay audio active, and at most ONCE on Reverse exit (deferred ~2 s), plus one calm
-#     radio-only `wlcore-post90.txt` snapshot at uptime >= 90 s (ZERO bluetoothctl/i2cdump/amixer),
+#     radio-only `wlcore-post90.txt` snapshot at uptime >= 90 s (ZERO bt-info/i2cdump/amixer),
 #     and keeps ADV7180 I2C2 dump strictly 1-shot at startup/attach!
 #   - Appends one lightweight zero-secret JSONL flight-recorder row every 10 s (and before
 #     every periodic flush) to `/tmp/telemetry.jsonl` plus high-res 1 Hz Wi-Fi spike telemetry
@@ -134,7 +134,7 @@ MZD_STATE_SHM="${MZD_DIAG_STATE_SHM:-}"
 HW_PREFS_FILE="${MZD_DIAG_HW_PREFS_FILE:-/var/lib/mzd/system/hw-prefs.cfg}"
 RUN_DIR="${MZD_DIAG_RUN_DIR:-/run/mzd-init}"
 SHM_CAM="${MZD_DIAG_SHM_CAM:-/run/mzd/camera.shm}"
-BTCTL_CMD="${MZD_DIAG_BTCTL_CMD:-/usr/bin/bluetoothctl}"
+BT_INFO_CMD="${MZD_DIAG_BT_INFO_CMD:-}"
 BLUEZ_DIR="${MZD_DIAG_BLUEZ_DIR:-/var/lib/bluetooth}"
 CLK_SUMMARY_FILE="${MZD_DIAG_CLK_SUMMARY:-/sys/kernel/debug/clk/clk_summary}"
 IW_CMD="${MZD_DIAG_IW_CMD:-/usr/bin/iw}"
@@ -352,7 +352,7 @@ init_armed_diag_session() {
 # 1. Fail-closed marker check:
 #    - Fixed-target mode (AUTO_SCAN=0): strictly RO once; exits 0 with ZERO writes if absent!
 #    - Hotplug mode (AUTO_SCAN=1, Path A): stays 100% DORMANT in a pure-shell `sleep 5` watch
-#      (ZERO `dd|od|awk`, ZERO `iw`/`wlcore` debugfs, ZERO `bluetoothctl`/`i2cdump`, ZERO storage
+#      (ZERO `dd|od|awk`, ZERO `iw`/`wlcore` debugfs, ZERO `mzdctl bt info`/`i2cdump`, ZERO storage
 #      writes!) until a removable FAT32 USB/SD carrying regular non-symlink `MZD_DRIVE_DIAG` is
 #      plugged in at boot OR mid-drive!
 prev_rev="0"
@@ -407,7 +407,7 @@ fi
 
 # 3. Main loop:
 #    - Dormant mode (AUTO_SCAN=1 & DIAG_ATTACHED=0): pure-shell `sleep 5` watch (0.2 Hz;
-#      zero `dd|od|awk`, zero `iw`/`wlcore`, zero `bluetoothctl`/`i2cdump`) until `MZD_DRIVE_DIAG`
+#      zero `dd|od|awk`, zero `iw`/`wlcore`, zero `mzdctl bt info`/`i2cdump`) until `MZD_DRIVE_DIAG`
 #      attaches mid-drive, then arms immediately with an `attach` snapshot & flush!
 #    - Active armed mode (DIAG_ATTACHED=1): 500 ms interruptible zero-fork Reverse watcher
 #      (flag file + GPIO43 only; zero `dd|od|awk` in steady state!), 1 Hz Wi-Fi spike telemetry
@@ -583,7 +583,7 @@ while [ "$STOP_REQ" -eq 0 ]; do
     fi
 done
 
-# Fast SIGTERM shutdown flush (ACC OFF or pre-reboot): skip slow i2cdump/bluetoothctl heavy
+# Fast SIGTERM shutdown flush (ACC OFF or pre-reboot): skip slow i2cdump/bt-info heavy
 # probes and live mzdctl IPC (use pre-dumped `/tmp/mzdd-flight-recorder.txt` instead) so
 # attached flush finishes in ~150-250 ms (< 10 ms when dormant) with zero mzdd wait deadlock,
 # and stamp `${RUN_DIR}/drive-diag-flushed` before exiting cleanly!

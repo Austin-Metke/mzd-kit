@@ -7,7 +7,7 @@ OVL=/tmp/ovl-stage
 rm -rf "$OVL"
 mkdir -p "$OVL"/{usr/bin,usr/sbin,usr/libexec/bluetooth,usr/share,lib/arm-linux-gnueabihf,usr/lib/arm-linux-gnueabihf,etc/dbus-1/system.d}
 
-for b in usr/bin/amixer usr/bin/aplay usr/bin/bluetoothctl \
+for b in usr/bin/amixer usr/bin/aplay \
          usr/bin/media-ctl usr/bin/v4l2-ctl usr/bin/dbus-daemon usr/bin/iw \
          usr/sbin/hostapd usr/sbin/wpa_supplicant usr/libexec/bluetooth/bluetoothd; do
   [ -f "$ROOT/$b" ] && cp -L "$ROOT/$b" "$OVL/$b" && chmod 755 "$OVL/$b"
@@ -260,9 +260,12 @@ else
     [ -f "/preview/$lib" ] && cp -f "/preview/$lib" "$OVL/lib/arm-linux-gnueabihf/$lib" && chmod 755 "$OVL/lib/arm-linux-gnueabihf/$lib"
   done
 fi
-for tool in mzd-persist mzd-vpu mzd-cam mzdctl mzd-check; do
+for tool in mzd-persist mzd-vpu mzd-cam mzdctl; do
   [ -f "/preview/$tool" ] && cp -f "/preview/$tool" "$OVL/usr/bin/$tool" && chmod 755 "$OVL/usr/bin/$tool"
 done
+if [ "${GREENLIGHT_BENCH_MODE:-0}" = "1" ] && [ -f "/preview/mzd-check" ]; then
+  cp -f "/preview/mzd-check" "$OVL/usr/bin/mzd-check" && chmod 755 "$OVL/usr/bin/mzd-check"
+fi
 [ -f "$OVL/usr/bin/aplay" ] && ln -sf aplay "$OVL/usr/bin/arecord"
 if [ -f /preview/mzd-carrier ]; then
   cp -f /preview/mzd-carrier "$OVL/usr/bin/mzd-carrier" && chmod 755 "$OVL/usr/bin/mzd-carrier"

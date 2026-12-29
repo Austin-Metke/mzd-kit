@@ -291,9 +291,9 @@ else
     fail "Wave 26 targeted USB flush (21v-1): failed (norm=${W26_SYNC_NORM} shut=${W26_SYNC_SHUT} fail=${W26_SYNC_FAIL} err='${W26_FAIL_ERR}')"
 fi
 
-# 21v-2: `is_carplay_session_live()` suppresses `bluetoothctl` during live CarPlay while
+# 21v-2: `is_carplay_session_live()` suppresses `mzdctl bt info` during live CarPlay while
 #        preserving BlueZ dir listing, `iw survey`, `wlcore/fw_stats`, AND re-enabling
-#        `bluetoothctl` after `SESSION_ENDED` / `DAEMON_START`; plus deduplicating
+#        `mzdctl bt info` after `SESSION_ENDED` / `DAEMON_START`; plus deduplicating
 #        `cprxd_audio_event` vs deferred `startup` heavy probes!
 W26_BT="${W26_DIR}/bt-live"
 mkdir -p "${W26_BT}/usb" "${W26_BT}/logs" "${W26_BT}/run" "${W26_BT}/stage" \
@@ -313,11 +313,12 @@ printf '7\n' > "${W26_BT}/wlcore/phy0/wlcore/wl12xx/fw_stats/pwr_ps_enter"
 printf '0\n' > "${W26_BT}/wlcore/phy0/wlcore/wl12xx/fw_stats/event_tx_stuck"
 printf 'fw_single_file_counter = 99\n' > "${W26_BT}/wlcore/phy0/wlcore/fw_stats"
 
-W26_BTCTL_CNT="${W26_BT}/btctl.cnt"
-cat > "${W26_BT}/mock-btctl.sh" << EOF
+W26_BTINFO_CNT="${W26_BT}/btinfo.cnt"
+cat > "${W26_BT}/mock-bt-info.sh" << EOF
 #!/bin/sh
-echo x >> "${W26_BTCTL_CNT}"
-echo "Controller 02:00:5E:00:53:01 Mazda Greenlight"
+echo x >> "${W26_BTINFO_CNT}"
+echo "Controller 02:00:5E:00:53:01"
+echo "  Adapter: Mazda Greenlight"
 echo "Device 02:00:5E:00:53:15 iPhone"
 EOF
 cat > "${W26_BT}/mock-iw.sh" << 'EOF'
@@ -349,7 +350,7 @@ cat > "${W26_BT}/mock-codec.sh" << EOF
 echo x >> "${W26_CODEC_CNT}"
 echo "00: 00 00 00 10"
 EOF
-chmod +x "${W26_BT}/mock-btctl.sh" "${W26_BT}/mock-iw.sh" "${W26_BT}/mock-codec.sh"
+chmod +x "${W26_BT}/mock-bt-info.sh" "${W26_BT}/mock-iw.sh" "${W26_BT}/mock-codec.sh"
 
 _w26_run_once() {
     MZD_CMUBOOT_LOCK_DIR="${W26_BT}/lock" \
@@ -367,7 +368,7 @@ _w26_run_once() {
     MZD_DIAG_GPIO43_FILE="${W26_BT}/gpio43" \
     MZD_DIAG_SHM_CAM="${W26_BT}/no-shm" \
     MZD_DIAG_PROC_UPTIME="${W26_BT}/proc-uptime" \
-    MZD_DIAG_BTCTL_CMD="${W26_BT}/mock-btctl.sh" \
+    MZD_DIAG_BT_INFO_CMD="${W26_BT}/mock-bt-info.sh" \
     MZD_DIAG_BLUEZ_DIR="${W26_BT}/bluez" \
     MZD_DIAG_IW_CMD="${W26_BT}/mock-iw.sh" \
     MZD_DIAG_WLCORE_ROOT="${W26_BT}/wlcore" \
@@ -375,34 +376,34 @@ _w26_run_once() {
     sh "${INIT_DIR}/drive-diag.sh" --dir "${W26_BT}/usb" --once >/dev/null 2>&1
 }
 
-# (a) Live CarPlay session active -> bluetoothctl skipped (0 calls!), wlcore/fw_stats & iw survey captured!
+# (a) Live CarPlay session active -> bt info skipped (0 calls!), wlcore/fw_stats & iw survey captured!
 printf '[ 5.0s LIFE cprxd] DAEMON_START\n[ 6.5s LIFE cprxd] SESSION_CONNECTED: wireless=true\n' > "${W26_BT}/logs/cprxd.log"
-rm -f "$W26_BTCTL_CNT" "$W26_CODEC_CNT"
+rm -f "$W26_BTINFO_CNT" "$W26_CODEC_CNT"
 _w26_run_once
 W26_LIVE_BT_CALLS=0
-[ -f "$W26_BTCTL_CNT" ] && W26_LIVE_BT_CALLS=$(wc -l < "$W26_BTCTL_CNT" | tr -d ' \t\r\n')
+[ -f "$W26_BTINFO_CNT" ] && W26_LIVE_BT_CALLS=$(wc -l < "$W26_BTINFO_CNT" | tr -d ' \t\r\n')
 W26_LIVE_HW=$(cat "${W26_BT}/usb/mzd-drive-logs/latest/bt-wifi-alsa.txt" 2>/dev/null || true)
 
-# (b) Real cprxd `SESSION_DISCONNECTED` -> bluetoothctl runs cleanly again!
+# (b) Real cprxd `SESSION_DISCONNECTED` -> bt info runs cleanly again!
 printf '[ 90.0s LIFE cprxd] SESSION_DISCONNECTED: reason=bye\n' >> "${W26_BT}/logs/cprxd.log"
-rm -f "$W26_BTCTL_CNT"
+rm -f "$W26_BTINFO_CNT"
 _w26_run_once
 W26_ENDED_BT_CALLS=0
-[ -f "$W26_BTCTL_CNT" ] && W26_ENDED_BT_CALLS=$(wc -l < "$W26_BTCTL_CNT" | tr -d ' \t\r\n')
+[ -f "$W26_BTINFO_CNT" ] && W26_ENDED_BT_CALLS=$(wc -l < "$W26_BTINFO_CNT" | tr -d ' \t\r\n')
 W26_ENDED_HW=$(cat "${W26_BT}/usb/mzd-drive-logs/latest/bt-wifi-alsa.txt" 2>/dev/null || true)
 
-# (c) `DAEMON_SHUTDOWN` AND crash restart (`DAEMON_START`) -> NOT live -> bluetoothctl runs!
+# (c) `DAEMON_SHUTDOWN` AND crash restart (`DAEMON_START`) -> NOT live -> bt info runs!
 printf '[ 95.0s LIFE cprxd] SESSION_CONNECTED\n[ 96.0s LIFE cprxd] DAEMON_SHUTDOWN: reason=signal\n' >> "${W26_BT}/logs/cprxd.log"
-rm -f "$W26_BTCTL_CNT"
+rm -f "$W26_BTINFO_CNT"
 _w26_run_once
 W26_SHUT_BT_CALLS=0
-[ -f "$W26_BTCTL_CNT" ] && W26_SHUT_BT_CALLS=$(wc -l < "$W26_BTCTL_CNT" | tr -d ' \t\r\n')
+[ -f "$W26_BTINFO_CNT" ] && W26_SHUT_BT_CALLS=$(wc -l < "$W26_BTINFO_CNT" | tr -d ' \t\r\n')
 
 printf '[ 97.0s LIFE cprxd] SESSION_CONNECTED\n[ 98.0s LIFE cprxd] DAEMON_START\n' >> "${W26_BT}/logs/cprxd.log"
-rm -f "$W26_BTCTL_CNT"
+rm -f "$W26_BTINFO_CNT"
 _w26_run_once
 W26_RESTART_BT_CALLS=0
-[ -f "$W26_BTCTL_CNT" ] && W26_RESTART_BT_CALLS=$(wc -l < "$W26_BTCTL_CNT" | tr -d ' \t\r\n')
+[ -f "$W26_BTINFO_CNT" ] && W26_RESTART_BT_CALLS=$(wc -l < "$W26_BTINFO_CNT" | tr -d ' \t\r\n')
 
 # (d) Deduplication: audio event fires at uptime=10s (<15s) -> advancing to uptime=16s MUST NOT run startup heavy probe again!
 W26_DEDUP="${W26_DIR}/dedup"
@@ -412,7 +413,7 @@ printf '0\n' > "${W26_DEDUP}/rev"
 printf '0\n' > "${W26_DEDUP}/gpio43"
 printf '6.00 12.00\n' > "${W26_DEDUP}/proc-uptime"
 printf '[ 5.0s LIFE cprxd] DAEMON_START\n[ 6.0s LIFE cprxd] SESSION_CONNECTED\n' > "${W26_DEDUP}/logs/cprxd.log"
-rm -f "$W26_CODEC_CNT" "$W26_BTCTL_CNT"
+rm -f "$W26_CODEC_CNT" "$W26_BTINFO_CNT"
 MZD_CMUBOOT_LOCK_DIR="${W26_DEDUP}/lock" \
 MZD_USB_FAT32_LOCK="${W26_DEDUP}/usb.lock" \
 MZD_DIAG_STAGE_DIR="${W26_DEDUP}/stage" \
@@ -428,7 +429,7 @@ MZD_DIAG_REVERSE_FILE="${W26_DEDUP}/rev" \
 MZD_DIAG_GPIO43_FILE="${W26_DEDUP}/gpio43" \
 MZD_DIAG_SHM_CAM="${W26_DEDUP}/no-shm" \
 MZD_DIAG_PROC_UPTIME="${W26_DEDUP}/proc-uptime" \
-MZD_DIAG_BTCTL_CMD="${W26_BT}/mock-btctl.sh" \
+MZD_DIAG_BT_INFO_CMD="${W26_BT}/mock-bt-info.sh" \
 MZD_DIAG_IW_CMD="${W26_BT}/mock-iw.sh" \
 MZD_DIAG_WLCORE_ROOT="${W26_BT}/wlcore" \
 MZD_DIAG_CODEC_I2CDUMP_CMD="${W26_BT}/mock-codec.sh" \
@@ -456,12 +457,12 @@ usleep 200000 2>/dev/null || sleep 0.2 2>/dev/null || true
 W26_DD_CODEC_BEFORE_P90=0
 [ -f "$W26_CODEC_CNT" ] && W26_DD_CODEC_BEFORE_P90=$(wc -l < "$W26_CODEC_CNT" | tr -d ' \t\r\n')
 W26_DD_BT_BEFORE_P90=0
-[ -f "$W26_BTCTL_CNT" ] && W26_DD_BT_BEFORE_P90=$(wc -l < "$W26_BTCTL_CNT" | tr -d ' \t\r\n')
+[ -f "$W26_BTINFO_CNT" ] && W26_DD_BT_BEFORE_P90=$(wc -l < "$W26_BTINFO_CNT" | tr -d ' \t\r\n')
 W26_P90_EARLY_EXISTS=0
 [ -f "${W26_DEDUP}/usb/mzd-drive-logs/latest/wlcore-post90.txt" ] && W26_P90_EARLY_EXISTS=1
 
 # 21v-3 (same daemon!): Advance uptime to 91.50 s -> calm 1-shot `wlcore-post90.txt` lands on USB
-# with ZERO additional bluetoothctl or codec i2cdump calls!
+# with ZERO additional bt-info or codec i2cdump calls!
 printf '91.50 183.00\n' > "${W26_DEDUP}/proc-uptime"
 w26_w=0
 while [ "$w26_w" -lt 60 ] && [ ! -f "${W26_DEDUP}/usb/mzd-drive-logs/latest/wlcore-post90.txt" ]; do
@@ -476,11 +477,11 @@ wait "$W26_DD_PID" 2>/dev/null || true
 W26_DD_CODEC_AFTER_P90=0
 [ -f "$W26_CODEC_CNT" ] && W26_DD_CODEC_AFTER_P90=$(wc -l < "$W26_CODEC_CNT" | tr -d ' \t\r\n')
 W26_DD_BT_AFTER_P90=0
-[ -f "$W26_BTCTL_CNT" ] && W26_DD_BT_AFTER_P90=$(wc -l < "$W26_BTCTL_CNT" | tr -d ' \t\r\n')
+[ -f "$W26_BTINFO_CNT" ] && W26_DD_BT_AFTER_P90=$(wc -l < "$W26_BTINFO_CNT" | tr -d ' \t\r\n')
 W26_P90_TXT=$(cat "${W26_DEDUP}/usb/mzd-drive-logs/latest/wlcore-post90.txt" 2>/dev/null || true)
 
 if [ "$W26_LIVE_BT_CALLS" -eq 0 ] \
-    && printf '%s\n' "$W26_LIVE_HW" | grep -Fq '(bluetoothctl skipped: live CarPlay session active' \
+    && printf '%s\n' "$W26_LIVE_HW" | grep -Fq '(bt info skipped: live CarPlay session active' \
     && printf '%s\n' "$W26_LIVE_HW" | grep -Fq '02:00:5E:00:53:15' \
     && printf '%s\n' "$W26_LIVE_HW" | grep -Fq '=== iw dev wlan0 survey dump ===' \
     && printf '%s\n' "$W26_LIVE_HW" | grep -Fq 'noise:' \
@@ -488,13 +489,14 @@ if [ "$W26_LIVE_BT_CALLS" -eq 0 ] \
     && printf '%s\n' "$W26_LIVE_HW" | grep -Fq 'rx_fcs_err = 42' \
     && printf '%s\n' "$W26_LIVE_HW" | grep -Fq 'pwr_ps_enter = 7' \
     && [ "$W26_ENDED_BT_CALLS" -ge 1 ] \
-    && printf '%s\n' "$W26_ENDED_HW" | grep -Fq '=== bluetoothctl devices Paired ===' \
+    && printf '%s\n' "$W26_ENDED_HW" | grep -Fq '=== mzdctl bt info ===' \
+    && printf '%s\n' "$W26_ENDED_HW" | grep -Fq 'Controller 02:00:5E:00:53:01' \
     && [ "$W26_SHUT_BT_CALLS" -ge 1 ] \
     && [ "$W26_RESTART_BT_CALLS" -ge 1 ] \
     && [ "$W26_DD_CODEC_BEFORE_P90" -eq 1 ] \
     && [ "$W26_DD_BT_BEFORE_P90" -eq 0 ] \
     && ! grep -Fq 'heavy_probe reason=startup' "${W26_DEDUP}/usb/mzd-drive-logs/latest/bt-wifi-alsa.txt" 2>/dev/null; then
-    pass "Wave 26 quiet heavy_probe & dedup (21v-2): skips bluetoothctl during live CarPlay (0 calls), re-enables after SESSION_DISCONNECTED/DAEMON_SHUTDOWN/DAEMON_START, captures iw survey + wl12xx/fw_stats, and deduplicates startup vs audio heavy probes"
+    pass "Wave 26 quiet heavy_probe & dedup (21v-2): skips mzdctl bt info during live CarPlay (0 calls), re-enables after SESSION_DISCONNECTED/DAEMON_SHUTDOWN/DAEMON_START, captures iw survey + wl12xx/fw_stats, and deduplicates startup vs audio heavy probes"
 else
     fail "Wave 26 quiet heavy_probe & dedup (21v-2): failed (live_bt=${W26_LIVE_BT_CALLS} end_bt=${W26_ENDED_BT_CALLS} shut_bt=${W26_SHUT_BT_CALLS} rst_bt=${W26_RESTART_BT_CALLS} dd_codec=${W26_DD_CODEC_BEFORE_P90} dd_bt=${W26_DD_BT_BEFORE_P90})"
 fi
@@ -507,9 +509,9 @@ if [ "$W26_P90_EARLY_EXISTS" -eq 0 ] \
     && printf '%s\n' "$W26_P90_TXT" | grep -Fq '=== iw dev wlan0 survey dump ===' \
     && printf '%s\n' "$W26_P90_TXT" | grep -Fq 'tx_internal_desc_overflow = 0' \
     && printf '%s\n' "$W26_P90_TXT" | grep -Fq 'rx_fcs_err = 42' \
-    && ! printf '%s\n' "$W26_P90_TXT" | grep -Fq 'bluetoothctl' \
+    && ! printf '%s\n' "$W26_P90_TXT" | grep -Fq 'mzdctl bt info' \
     && ! printf '%s\n' "$W26_P90_TXT" | grep -Fq 'amixer'; then
-    pass "Wave 26 post-90s calm WL1273 snapshot (21v-3): 1-shot wlcore-post90.txt fires strictly >=90s with iw station+survey+driver_state+wl12xx/fw_stats and 0 bluetoothctl/i2cdump/amixer calls"
+    pass "Wave 26 post-90s calm WL1273 snapshot (21v-3): 1-shot wlcore-post90.txt fires strictly >=90s with iw station+survey+driver_state+wl12xx/fw_stats and 0 bt-info/i2cdump/amixer calls"
 else
     fail "Wave 26 post-90s calm WL1273 snapshot (21v-3): failed (early=${W26_P90_EARLY_EXISTS} codec=${W26_DD_CODEC_BEFORE_P90}->${W26_DD_CODEC_AFTER_P90} bt=${W26_DD_BT_AFTER_P90})"
 fi

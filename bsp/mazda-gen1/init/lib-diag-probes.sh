@@ -37,7 +37,7 @@ read_uptime_int() {
     return 0
 }
 
-# Defer startup/early-attach heavy hardware probes (`bluetoothctl`, `i2cdump`, `media-ctl`,
+# Defer startup/early-attach heavy hardware probes (`mzdctl bt info`, `i2cdump`, `media-ctl`,
 # `amixer`, `clk_summary`) until kernel uptime >= STARTUP_HEAVY_MIN_UPTIME_S (default 15 s)
 # so `drive-diag.sh` never contends with cold Home reveal or initial CarPlay connect!
 # Immediate in `--once` mode, when min_uptime == 0, or on non-Linux dev hosts lacking `/proc/uptime`.
@@ -247,12 +247,29 @@ copy_bounded_log() {
     fi
 }
 
-run_btctl() {
-    if command -v timeout >/dev/null 2>&1; then
-        timeout 3 "$BTCTL_CMD" 2>&1 || true
-    else
-        "$BTCTL_CMD" 2>&1 || true
+run_bt_info() {
+    if [ -n "$BT_INFO_CMD" ]; then
+        if [ -x "$BT_INFO_CMD" ] && [ ! -L "$BT_INFO_CMD" ]; then
+            if command -v timeout >/dev/null 2>&1; then
+                timeout 3 "$BT_INFO_CMD" 2>&1 || true
+            else
+                "$BT_INFO_CMD" 2>&1 || true
+            fi
+            return 0
+        fi
+        echo "(bt-info override not executable)"
+        return 0
     fi
+    if [ -x "$MZDCTL_CMD" ] && [ ! -L "$MZDCTL_CMD" ] && [ -S "$MZD_HAL_SOCK" ] && [ ! -L "$MZD_HAL_SOCK" ]; then
+        _bi_run_dir=$(dirname "$MZD_HAL_SOCK")
+        if command -v timeout >/dev/null 2>&1; then
+            MZD_RUN_DIR="$_bi_run_dir" timeout 2 "$MZDCTL_CMD" -t 1500 bt info 2>&1 || true
+        else
+            MZD_RUN_DIR="$_bi_run_dir" "$MZDCTL_CMD" -t 1500 bt info 2>&1 || true
+        fi
+        return 0
+    fi
+    echo "(mzdctl bt info unavailable)"
 }
 
 # Dump TI WL12xx/WL18xx firmware statistics text counters (zero forks for debugfs dir layout;
@@ -334,7 +351,7 @@ _dump_wlcore_radio_section() {
 }
 
 # Calm 1-shot post-settle (uptime >= 90 s) radio-only WL1273 snapshot (`wlcore-post90.txt`).
-# Strictly ZERO bluetoothctl, ZERO i2cdump, ZERO amixer, ZERO media-ctl, ZERO devmem!
+# Strictly ZERO bt-info, ZERO i2cdump, ZERO amixer, ZERO media-ctl, ZERO devmem!
 capture_wlcore_post90_snapshot() {
     _wp90_up=$(read_uptime)
     _wp90_tmp="${WLCORE_POST90_CACHE}.tmp.$$"
@@ -345,7 +362,7 @@ capture_wlcore_post90_snapshot() {
     } > "$_wp90_tmp" 2>/dev/null && mv -f "$_wp90_tmp" "$WLCORE_POST90_CACHE" 2>/dev/null || rm -f "$_wp90_tmp" 2>/dev/null || true
 }
 
-# Heavy hardware probe (bluetoothctl [skipped during live CarPlay], TLV320 i2cdump, media-ctl,
+# Heavy hardware probe (mzdctl bt info [skipped during live CarPlay], TLV320 i2cdump, media-ctl,
 # amixer, aplay, clk_summary, iw survey, wlcore fw_stats).
 # Runs ONLY at startup (deduplicated with audio probe), once on first CarPlay audio active, and
 # at most once on Reverse exit so we NEVER hammer I2C-0 or BlueZ during a 3-hour drive!
@@ -354,8 +371,7 @@ capture_heavy_snapshot() {
     up=$(read_uptime)
     cam_tmp="${HEAVY_CAM_CACHE}.tmp.$$"
     hw_tmp="${HEAVY_HW_CACHE}.tmp.$$"
-    bt_devs_tmp="${HEAVY_HW_CACHE}.bt.$$"
-    rm -f "$cam_tmp" "$hw_tmp" "$bt_devs_tmp" 2>/dev/null || true
+    rm -f "$cam_tmp" "$hw_tmp" 2>/dev/null || true
 
     {
         echo "=== heavy_probe reason=${reason} uptime=${up}s ==="
@@ -385,39 +401,11 @@ capture_heavy_snapshot() {
 
     {
         echo "=== heavy_probe reason=${reason} uptime=${up}s ==="
-        echo "=== bluetoothctl show ==="
+        echo "=== mzdctl bt info ==="
         if is_carplay_session_live; then
-            echo "(bluetoothctl skipped: live CarPlay session active — zero HCI/D-Bus probe)"
-        elif [ -x "$BTCTL_CMD" ]; then
-            printf 'show\ndevices\nquit\n' | run_btctl > "$bt_devs_tmp"
-            cat "$bt_devs_tmp"
-            echo "=== bluetoothctl devices Paired ==="
-            printf 'devices Paired\nquit\n' | run_btctl > "${bt_devs_tmp}.p"
-            cat "${bt_devs_tmp}.p"
-            cat "${bt_devs_tmp}.p" >> "$bt_devs_tmp"
-            rm -f "${bt_devs_tmp}.p" 2>/dev/null || true
-            # Dump bluetoothctl info <MAC> for each discovered/paired device (strictly zero LinkKeys!)
-            bt_macs=$(awk '
-                {
-                    for (i = 1; i <= NF; i++) {
-                        if ($i ~ /^[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]$/) {
-                            m = toupper($i)
-                            if (i > 1 && $(i-1) == "Device" && !seen[m]) {
-                                seen[m] = 1
-                                count++
-                                if (count <= 16) print m
-                            }
-                        }
-                    }
-                }
-            ' "$bt_devs_tmp" 2>/dev/null || true)
-            for mac in $bt_macs; do
-                validate_bt_mac "$mac" || continue
-                echo "=== bluetoothctl info ${mac} ==="
-                printf 'info %s\nquit\n' "$mac" | run_btctl
-            done
+            echo "(bt info skipped: live CarPlay session active; zero IPC/HCI probe)"
         else
-            echo "(bluetoothctl not present)"
+            run_bt_info
         fi
         echo "=== /var/lib/bluetooth listing (names/perms only; ZERO LinkKeys) ==="
         if [ -d "$BLUEZ_DIR" ]; then
@@ -522,5 +510,4 @@ capture_heavy_snapshot() {
         echo "=== /proc/cmdline ==="
         cat /proc/cmdline 2>&1 || true
     } > "$hw_tmp" 2>/dev/null && mv -f "$hw_tmp" "$HEAVY_HW_CACHE" 2>/dev/null || rm -f "$hw_tmp" 2>/dev/null || true
-    rm -f "$bt_devs_tmp" 2>/dev/null || true
 }

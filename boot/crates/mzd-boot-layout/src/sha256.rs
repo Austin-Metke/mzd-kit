@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pure-Rust FIPS 180-4 / RFC 6234 streaming SHA-256 implementation.
+//! Pure safe Rust FIPS 180-4 / RFC 6234 streaming SHA-256 implementation (zero external deps).
 //!
-//! Zero external dependencies and zero `unsafe` code so the chainloader stays
-//! small, fully auditable, and builds offline for both macOS and static ARMv7
-//! musl (stock Mazda Connect Linux 3.0.35 carrier).
+//! Shared single source of truth across `mzd-boot-layout`, `mzd-boot-kexec`,
+//! `mzd-option-a2-ffx00`, `mzd-carrier`, and `mzd-pack`. Uses a rolling 16-word, 64-round
+//! unrolled block compression function (`#[inline(never)]`) so ARMv7 Cortex-A9 achieves full
+//! throughput while keeping one hot copy resident in the 32 KiB L1 I-cache.
+
+#![forbid(unsafe_code)]
 
 use std::fmt;
 use std::io::{self, Read};
 
-/// Streaming read buffer size (64 KiB) — keeps memory footprint tiny on ARMv7.
+/// Streaming read buffer size (64 KiB) for [`Sha256::hash_reader`].
 const STREAM_BUF_LEN: usize = 64 * 1024;
 
-/// Initial hash values H^(0) per FIPS 180-4 §5.3.3.
+/// Initial hash values H^(0) per FIPS 180-4 section 5.3.3.
 const INIT_STATE: [u32; 8] = [
     0x6a09_e667,
     0xbb67_ae85,
@@ -23,7 +26,7 @@ const INIT_STATE: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-/// Round constants K_0..K_63 per FIPS 180-4 §4.2.2.
+/// Round constants K_0..K_63 per FIPS 180-4 section 4.2.2.
 const K: [u32; 64] = [
     0x428a_2f98,
     0x7137_4491,
@@ -95,7 +98,7 @@ const K: [u32; 64] = [
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub struct Digest(pub [u8; 32]);
 
-/// Error returned when parsing a hex-encoded SHA-256 digest.
+/// Error returned when strictly parsing a hex-encoded SHA-256 digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DigestParseError {
     InvalidLength { got: usize },
@@ -118,14 +121,20 @@ impl fmt::Display for DigestParseError {
 impl std::error::Error for DigestParseError {}
 
 impl Digest {
-    /// Parse a strict 64-character hex string (case-insensitive, no whitespace).
-    pub fn from_hex(s: &str) -> Result<Self, DigestParseError> {
+    /// Parse a 64-character lowercase or uppercase hexadecimal SHA-256 string (trimming surrounding
+    /// ASCII whitespace).
+    pub fn from_hex(s: &str) -> Result<Self, String> {
+        Self::from_hex_strict(s.trim()).map_err(|e| e.to_string())
+    }
+
+    /// Parse a strict 64-character hex string (case-insensitive, zero surrounding whitespace).
+    pub fn from_hex_strict(s: &str) -> Result<Self, DigestParseError> {
         let bytes = s.as_bytes();
         if bytes.len() != 64 {
             return Err(DigestParseError::InvalidLength { got: bytes.len() });
         }
         let mut out = [0u8; 32];
-        for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        for (i, pair) in bytes.chunks_exact(2).enumerate() {
             let hi = decode_nibble(pair[0], i * 2)?;
             let lo = decode_nibble(pair[1], i * 2 + 1)?;
             out[i] = (hi << 4) | lo;
@@ -133,7 +142,7 @@ impl Digest {
         Ok(Self(out))
     }
 
-    /// Format as a 64-character lowercase hexadecimal string.
+    /// Encode as a 64-character lowercase hexadecimal string.
     pub fn to_hex(&self) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(64);
@@ -153,7 +162,8 @@ impl Digest {
         diff == 0
     }
 
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    /// Borrow the raw 32-byte digest array.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -195,7 +205,8 @@ impl Default for Sha256 {
 }
 
 impl Sha256 {
-    pub fn new() -> Self {
+    /// Create a fresh SHA-256 hasher.
+    pub const fn new() -> Self {
         Self {
             state: INIT_STATE,
             block: [0u8; 64],
@@ -204,6 +215,7 @@ impl Sha256 {
         }
     }
 
+    /// Feed bytes into the hasher.
     pub fn update(&mut self, mut data: &[u8]) {
         self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
 
@@ -221,9 +233,12 @@ impl Sha256 {
             data = &data[need..];
         }
 
-        let (chunks, rem) = data.as_chunks::<64>();
-        for blk in chunks {
-            compress(&mut self.state, blk);
+        let chunks = data.chunks_exact(64);
+        let rem = chunks.remainder();
+        for chunk in chunks {
+            let mut blk = [0u8; 64];
+            blk.copy_from_slice(chunk);
+            compress(&mut self.state, &blk);
         }
 
         if !rem.is_empty() {
@@ -232,6 +247,7 @@ impl Sha256 {
         }
     }
 
+    /// Finish hashing and return the 32-byte digest.
     pub fn finalize(mut self) -> Digest {
         let bit_len = self.total_bytes.wrapping_mul(8);
         self.block[self.block_len] = 0x80;
@@ -285,9 +301,8 @@ impl Sha256 {
 #[inline(always)]
 fn load_be_words(block: &[u8; 64]) -> [u32; 16] {
     let mut w = [0u32; 16];
-    let (chunks, _) = block.as_chunks::<4>();
-    for (slot, chunk) in w.iter_mut().zip(chunks) {
-        *slot = u32::from_be_bytes(*chunk);
+    for (slot, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {
+        *slot = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
     }
     w
 }
@@ -358,10 +373,6 @@ macro_rules! sha256_eight_expanded_rounds {
 }
 
 /// Rolling 16-word, 64-round unrolled FIPS 180-4 SHA-256 block compression (zero `unsafe`).
-///
-/// Unrolling by 8 rounds eliminates register-copy shuffles and array bounds checks so
-/// ARMv7 Cortex-A9 achieves multi-fold higher throughput during cold-boot verification.
-/// `#[inline(never)]` keeps one hot copy resident in Cortex-A9's 32 KiB L1 I-cache.
 #[inline(never)]
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = load_be_words(block);
@@ -393,8 +404,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     sha256_eight_expanded_rounds!(w, a, b, c, d, e, f, g, h, 40);
     sha256_eight_expanded_rounds!(w, a, b, c, d, e, f, g, h, 48);
 
-    // Final 8 rounds (56..64): rounds 56..62 still feed w[i-2] for rounds 58..63;
-    // only rounds 62 and 63 are never read again.
+    // Final 8 rounds (56..64)
     let w56 = sha256_expand!(w, 56);
     sha256_round!(a, b, c, d, e, f, g, h, K[56], w56);
     let w57 = sha256_expand!(w, 57);
@@ -420,4 +430,62 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     state[5] = state[5].wrapping_add(f);
     state[6] = state[6].wrapping_add(g);
     state[7] = state[7].wrapping_add(h);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nist_sha256_vectors_and_streaming_reader() {
+        assert_eq!(
+            Sha256::hash_bytes(b"").to_hex(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            Sha256::hash_bytes(b"abc").to_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            Sha256::hash_bytes(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+                .to_hex(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        let mut h = Sha256::new();
+        h.update(b"abcdbcde");
+        h.update(b"cdefdefgefghfghighijhijk");
+        h.update(b"ijkljklmklmnlmnomnopnopq");
+        let streamed = h.finalize();
+        assert_eq!(
+            streamed.to_hex(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        let mut cur = io::Cursor::new(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        let (rd_digest, n) = Sha256::hash_reader(&mut cur).unwrap();
+        assert_eq!(n, 56);
+        assert!(rd_digest.ct_eq(&streamed));
+    }
+
+    #[test]
+    fn digest_hex_parsing_strict_and_trimmed() {
+        let hex = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        let d = Digest::from_hex_strict(hex).unwrap();
+        assert!(d.ct_eq(&Sha256::hash_bytes(b"abc")));
+        assert!(!d.ct_eq(&Sha256::hash_bytes(b"abd")));
+        assert_eq!(Digest::from_hex(&format!("  {hex}\n")).unwrap(), d);
+        assert_eq!(
+            Digest::from_hex_strict(&format!(" {hex}")),
+            Err(DigestParseError::InvalidLength { got: 65 })
+        );
+        assert_eq!(
+            Digest::from_hex_strict("short"),
+            Err(DigestParseError::InvalidLength { got: 5 })
+        );
+        assert_eq!(
+            Digest::from_hex_strict(&"g".repeat(64)),
+            Err(DigestParseError::InvalidHexChar { pos: 0, ch: 'g' })
+        );
+    }
 }

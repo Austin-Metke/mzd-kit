@@ -110,7 +110,6 @@ for ram_bin in \
   usr/sbin/hostapd \
   usr/bin/dbus-daemon \
   usr/libexec/bluetooth/bluetoothd \
-  usr/bin/bluetoothctl \
   usr/bin/amixer \
   usr/bin/aplay \
   usr/bin/mzd-vpu \
@@ -140,7 +139,7 @@ if [ -f "$OVL/usr/bin/mzdctl" ]; then
   cp -f "$OVL/usr/bin/mzdctl" "$STAGE/usr/bin/mzdctl"
   chmod 755 "$STAGE/usr/bin/mzdctl"
 fi
-if [ -f "$OVL/usr/bin/mzd-check" ]; then
+if [ "${GREENLIGHT_BENCH_MODE:-0}" = "1" ] && [ -f "$OVL/usr/bin/mzd-check" ]; then
   cp -f "$OVL/usr/bin/mzd-check" "$STAGE/usr/bin/mzd-check"
   chmod 755 "$STAGE/usr/bin/mzd-check"
 fi
@@ -224,7 +223,6 @@ for req_applet in \
   usr/share/alsa/ctl/default.conf \
   usr/bin/iw \
   usr/bin/media-ctl \
-  usr/bin/bluetoothctl \
   usr/bin/mzd-vpu \
   usr/bin/mzd-cam \
   usr/bin/mzd-persist \

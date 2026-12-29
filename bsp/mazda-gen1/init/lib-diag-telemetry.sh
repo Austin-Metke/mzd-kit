@@ -235,7 +235,7 @@ append_wifi_1hz_sample() {
 }
 
 # Lightweight 10s flight-recorder JSONL sample (pure /proc, /sys, iw station dump,
-# clock-gate-guarded SSI1 regs; ZERO bluetoothctl, ZERO i2cdump, ZERO media-ctl, ZERO secrets!).
+# clock-gate-guarded SSI1 regs; ZERO bt-info, ZERO i2cdump, ZERO media-ctl, ZERO secrets!).
 append_telemetry_sample() {
     t_up=$(read_uptime)
     case "$t_up" in ''|*[!0-9.]*) t_up="0" ;; esac

@@ -14,7 +14,9 @@ pub use crate::fmt_layer1::{
     format_bt_bonded_text, format_bt_pairing_ended_json, format_bt_pairing_ended_text,
     format_status_json, format_status_text,
 };
-pub use json::{format_ack_json, format_hal_frame_json, format_input_event_json};
+pub use json::{
+    format_ack_json, format_bt_devices_json, format_hal_frame_json, format_input_event_json,
+};
 pub use text::{format_ack_text, format_hal_frame_text, format_input_event_text};
 
 use mzd_protocol::{
@@ -46,7 +48,7 @@ pub fn json_escape(s: &str) -> String {
     out
 }
 
-pub(super) fn opt_json_str(s: &Option<String>) -> String {
+pub(crate) fn opt_json_str(s: &Option<String>) -> String {
     match s {
         Some(v) => json_escape(v),
         None => "null".to_string(),

@@ -152,6 +152,7 @@ docker run --rm \
   ${RUST_DOCKER_EXTRA[@]+"${RUST_DOCKER_EXTRA[@]}"} \
   -e GREENLIGHT_STAGE_POSTDRIVE_STA="$GREENLIGHT_STAGE_POSTDRIVE_STA" \
   -e GREENLIGHT_FASTBOOT_PROFILE="$GREENLIGHT_FASTBOOT_PROFILE" \
+  -e GREENLIGHT_BENCH_MODE="$GREENLIGHT_BENCH_MODE" \
   -e GREENLIGHT_ENABLE_OPENH264="$GREENLIGHT_ENABLE_OPENH264" \
   -e MZD_CARRIER_PREBUILT="$MZD_CARRIER_PREBUILT" \
   -e GREENLIGHT_OPTION_A2_PREBUILT="$GREENLIGHT_OPTION_A2_PREBUILT" \
@@ -188,9 +189,11 @@ if [ -f sdk/crates/mzdctl/Cargo.toml ]; then
   cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzdctl /preview/mzdctl
 fi
 
-if [ -f sdk/crates/mzd-check/Cargo.toml ]; then
+if [ "${GREENLIGHT_BENCH_MODE:-0}" = "1" ] && [ -f sdk/crates/mzd-check/Cargo.toml ]; then
   cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-gnueabihf -p mzd-check --bin mzd-check
   cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzd-check /preview/mzd-check
+else
+  rm -f /preview/mzd-check
 fi
 
 if [ "${MZD_BOOT_PREBUILT:-0}" = "1" ]; then
