@@ -36,13 +36,13 @@ impl MzdCoreEngine {
             road,
             speed_limit_kph,
         } = nav;
-        if self.backlight.on_nav_maneuver(now_ms) {
-            out.desired_pwm = Some(self.effective_lvds_pwm());
-            out.hal_events
-                .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
-        }
         match self.oem.set_hud_nav(source, rev) {
             Ok(()) => {
+                if self.backlight.on_nav_maneuver(maneuver, distance_m, now_ms) {
+                    out.desired_pwm = Some(self.effective_lvds_pwm());
+                    out.hal_events
+                        .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
+                }
                 self.hud.set_nav_owner_client(client_id);
                 let hud_tx_allowed = self.oem.policy.hud_live_tx
                     && self.power.acc_on()
@@ -110,6 +110,12 @@ impl MzdCoreEngine {
                 "hud live TX disabled by policy",
             );
         }
+        if !self.oem.settings.is_hud_live_confirmed() {
+            return err_ack(
+                AckStatus::BlockedByInterlock,
+                "hud hardware not yet confirmed on vehicle bus",
+            );
+        }
         if self.power.ignition != IgnitionState::Run
             || !self.power.acc_on()
             || self.power.is_stealth_dark()
@@ -154,6 +160,7 @@ impl MzdCoreEngine {
         match self.oem.clear_hud(source) {
             Ok(()) => {
                 if self.oem.hud_owner().is_none() {
+                    self.backlight.on_nav_cleared();
                     self.hud.clear_nav_owner_client();
                     if self.oem.policy.hud_live_tx {
                         let cmds = self.hud_tx.clear();

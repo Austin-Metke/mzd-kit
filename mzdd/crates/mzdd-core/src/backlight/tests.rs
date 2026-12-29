@@ -306,3 +306,125 @@ fn boot_veil_illumination_flip_completion_reverse_and_full_scale_snap() {
     assert_eq!(bl_full.hardware_pwm(), 5_000);
     assert!(!bl_full.has_active_ramp());
 }
+
+#[test]
+fn nav_wake_approach_gated_highway_cruise_and_mid_turn_keep_awake() {
+    assert_eq!(NAV_WAKE_APPROACH_DIST_M, 500);
+    let mut bl = BacklightController::new(false);
+    assert!(bl.on_can_illumination(true, 0, 1_000));
+    bl.set_auto_screen_off(10, Some(true), 1_000);
+
+    // (a) Highway cruise (> 500 m) does NOT refresh activity; screen auto-dims at +10 s and
+    //     STAYS off across repeated highway distance ticks (12.4 km -> 501 m).
+    assert!(!bl.on_nav_maneuver("right", 12_400, 5_000));
+    assert!(!bl.on_nav_maneuver("right", 9_000, 9_500));
+    let _ = bl.tick(11_000);
+    assert!(bl.is_screen_off());
+    let _ = bl.tick(11_000 + DIM_FADE_MS);
+    assert_eq!(bl.hardware_pwm(), 0);
+    for (dist, ts) in [(8_000, 12_000), (2_000, 14_000), (501, 16_000)] {
+        assert!(!bl.on_nav_maneuver("right", dist, ts));
+        assert!(bl.is_screen_off());
+    }
+
+    // (b) Entering <= 500 m wakes an auto-dimmed screen smoothly ("nav").
+    assert!(bl.on_nav_maneuver("right", 500, 17_000));
+    assert!(!bl.is_screen_off());
+    assert!(bl.is_ramping());
+    let _ = bl.tick(17_000 + WAKE_RAMP_MS);
+    assert_eq!(bl.hardware_pwm(), 150);
+
+    // (c) Continuous updates inside <= 500 m keep the screen awake past the 10 s auto-off timeout.
+    for (dist, ts) in [(350, 22_000), (200, 28_000), (80, 34_000)] {
+        assert!(!bl.on_nav_maneuver("right", dist, ts));
+        let _ = bl.tick(ts + 5_000);
+        assert!(!bl.is_screen_off(), "must stay awake mid-turn at {dist}m");
+    }
+
+    // (d) Clearing the turn back onto a > 500 m highway cruise lets auto-off dim cleanly at +10 s.
+    assert!(!bl.on_nav_maneuver("left", 8_500, 40_000));
+    let _ = bl.tick(43_999);
+    assert!(!bl.is_screen_off());
+    let _ = bl.tick(44_000);
+    assert!(bl.is_screen_off());
+}
+
+#[test]
+fn nav_wake_never_wakes_manual_screen_off_or_noturn() {
+    let mut bl = BacklightController::new(false);
+    assert!(bl.on_can_illumination(true, 0, 1_000));
+    bl.set_auto_screen_off(10, Some(true), 1_000);
+    let _ = bl.tick(11_000);
+    let _ = bl.tick(11_000 + DIM_FADE_MS);
+    assert!(bl.is_screen_off());
+
+    // "noturn" / "none" / empty / 0m never wake an auto-dimmed screen.
+    for (maneuver, dist, ts) in [
+        ("noturn", 200, 12_000),
+        ("none", 100, 12_100),
+        ("", 100, 12_200),
+        ("right", 0, 12_300),
+    ] {
+        assert!(!bl.on_nav_maneuver(maneuver, dist, ts));
+        assert!(bl.is_screen_off());
+    }
+
+    // Manual screen-off (both upgrading AutoOff -> ManualOff and direct ManualOff) is NEVER woken!
+    bl.set_screen_off(true, 13_000);
+    assert!(!bl.on_nav_maneuver("left", 150, 14_000));
+    assert!(!bl.on_nav_maneuver("rerouting", 0, 15_000));
+    assert!(!bl.on_nav_maneuver("arrived", 0, 16_000));
+    assert!(bl.is_screen_off());
+
+    bl.set_screen_off(false, 17_000);
+    let _ = bl.tick(17_000 + WAKE_RAMP_MS);
+    bl.set_screen_off(true, 18_000);
+    let _ = bl.tick(18_000 + DIM_FADE_MS);
+    assert!(!bl.on_nav_maneuver("left", 250, 19_000));
+    assert!(bl.is_screen_off());
+}
+
+#[test]
+fn nav_wake_rerouting_and_arrived_edge_trigger_without_spam_rewake() {
+    let mut bl = BacklightController::new(false);
+    assert!(bl.on_can_illumination(true, 0, 1_000));
+    bl.set_auto_screen_off(10, Some(true), 1_000);
+    let _ = bl.tick(11_000);
+    let _ = bl.tick(11_000 + DIM_FADE_MS);
+    assert!(bl.is_screen_off());
+
+    // Fresh "rerouting" edge wakes auto-dimmed screen cleanly.
+    assert!(bl.on_nav_maneuver("Rerouting", 0, 12_000));
+    assert!(!bl.is_screen_off());
+    let _ = bl.tick(12_000 + WAKE_RAMP_MS);
+
+    // Repeated identical "rerouting" ticks do NOT perpetually hold awake or re-wake after auto-dim!
+    assert!(!bl.on_nav_maneuver("rerouting", 0, 18_000));
+    let _ = bl.tick(22_000);
+    assert!(bl.is_screen_off());
+    let _ = bl.tick(22_000 + DIM_FADE_MS);
+    assert!(!bl.on_nav_maneuver("rerouting", 0, 23_000));
+    assert!(bl.is_screen_off());
+
+    // Distinct "arrive_right" / "arrived" edge wakes auto-dimmed screen, then stays quiet on spam.
+    assert!(bl.on_nav_maneuver("arrive_right", 0, 24_000));
+    assert!(!bl.is_screen_off());
+    let _ = bl.tick(24_000 + WAKE_RAMP_MS);
+    assert!(!bl.on_nav_maneuver("arrived", 0, 30_000));
+    let _ = bl.tick(34_000);
+    assert!(bl.is_screen_off());
+    assert!(!bl.on_nav_maneuver("arrived", 0, 35_000));
+    assert!(bl.is_screen_off());
+
+    // Clearing guidance resets the edge so a new trip's arrival wakes again.
+    bl.on_nav_cleared();
+    assert!(bl.on_nav_maneuver("arrived", 0, 36_000));
+    assert!(!bl.is_screen_off());
+
+    // wake_for_nav=false suppresses all nav wakes.
+    bl.set_auto_screen_off(10, Some(false), 36_000);
+    let _ = bl.tick(46_000);
+    assert!(bl.is_screen_off());
+    assert!(!bl.on_nav_maneuver("left", 100, 47_000));
+    assert!(bl.is_screen_off());
+}

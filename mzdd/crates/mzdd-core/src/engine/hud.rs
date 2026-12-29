@@ -431,7 +431,8 @@ impl HudController {
             self.nav_owner_client_id = None;
             oem.policy.hud_support = self.default_hud_support;
             oem.policy.hud_live_tx = self.default_hud_live_tx;
-            oem.settings.confirm_hud_live_equipped(false);
+            oem.settings
+                .confirm_hud_live_equipped(self.default_hud_live_tx);
             oem.settings.reset_hud_type_for_sim();
             self.sync_hello_and_settings(prev_hud_caps, None, oem, now_ms, out);
             return;

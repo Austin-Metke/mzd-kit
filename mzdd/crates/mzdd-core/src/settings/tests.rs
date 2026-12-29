@@ -312,6 +312,7 @@ fn echo_guard_450ms_suppresses_stale_rx_releases_early_on_match_and_reconciles_o
 #[test]
 fn rapid_multi_step_and_hud_brightness_echo_guard_and_door_lock_trim_bounds() {
     let mut ctrl = VehicleSettingsController::new(true, true);
+    ctrl.confirm_hud_live_equipped(true);
     let _ = ctrl.sync_hud_equipment(true, Some(0), true, 100);
     let _ = ctrl.on_rx(
         &VehicleSettingsBusDelta {
@@ -1017,4 +1018,244 @@ fn persisted_hud_boot_sync_hydrates_suppresses_stale_rx_and_fires_once() {
     let _ = ctrl.sync_hud_equipment(false, None, false, 1_200);
     assert!(!ctrl.has_pending_hud_boot_sync());
     assert!(ctrl.take_hud_boot_sync_tx(1_300).0.is_empty());
+}
+
+#[test]
+fn safety_camera_only_scbs_exposes_distance_and_volume_and_ignores_ica_sna() {
+    // 1. Facelift camera-only SCBS (PCS_MRCC_Types=0, ICA_Types=4) in EU & NA exposes
+    //    ScbsEnabled (0x0125 DA 26), SbsWarningDistance (0x0125 DA 27, 0..=2), and
+    //    SbsVolume (0x012F DD 7B), while keeping legacy SbsEnabled & Drss* hidden.
+    for dest in [2u8, 3u8, 4u8] {
+        let mut cam_only = controller_with_safety_trim(dest, 0, 0, 4);
+        let keys: Vec<_> = cam_only.descriptors().iter().map(|d| d.key_id).collect();
+        assert_eq!(
+            keys,
+            vec![
+                VehicleSettingKey::SbsWarningDistance,
+                VehicleSettingKey::SbsVolume,
+                VehicleSettingKey::ScbsEnabled,
+            ],
+            "dest={dest}"
+        );
+        let dist_desc = cam_only
+            .descriptors()
+            .into_iter()
+            .find(|d| d.key_id == VehicleSettingKey::SbsWarningDistance)
+            .unwrap();
+        assert_eq!(dist_desc.effective_bounds(), (0, 2));
+        assert_eq!(
+            cam_only
+                .try_write(
+                    VehicleSettingKey::SbsWarningDistance,
+                    "",
+                    Int(2),
+                    parked_ctx(40)
+                )
+                .unwrap()
+                .2,
+            HwBusCommand::SetVehicleSetting {
+                msg_id: MSG_FSC1_CUSTOMIZE_TX,
+                len: 6,
+                payload: [0xdd, 0x01, 0x01, 0xda, 0x27, 3, 0, 0],
+            }
+        );
+        assert_eq!(
+            cam_only
+                .try_write(VehicleSettingKey::SbsVolume, "", Int(1), parked_ctx(50))
+                .unwrap()
+                .2,
+            HwBusCommand::SetVehicleSetting {
+                msg_id: MSG_HEC_CUSTOMIZE_TX,
+                len: 6,
+                payload: [0xdd, 0x76, 0x01, 0xdd, 0x7b, 2, 0, 0],
+            }
+        );
+    }
+
+    // Direct on_ica_type(0xFF) SNA must never downgrade confirmed SCBS architecture.
+    let mut sna_guard = controller_with_safety_trim(2, 0, 0, 4);
+    assert_eq!(
+        sna_guard.cached_value(VehicleSettingKey::ScbsEnabled),
+        Some(Bool(true))
+    );
+    let sna_step = sna_guard.on_ica_type(0xff, 200);
+    assert!(!sna_step.hello_changed);
+    assert_eq!(
+        sna_guard.cached_value(VehicleSettingKey::ScbsEnabled),
+        Some(Bool(true))
+    );
+}
+
+#[test]
+fn safety_uk_market_unseen_dest_and_na_ldws_rx_bounds_guards() {
+    // UK (Destination=4) classifies as Europe (radar SbsWarningDistance hidden, full 4-step
+    // LdwsTiming 0..=3); unseen destinations (0, 13, 254, 255) fail closed on regional settings.
+    let uk = controller_with_safety_trim(4, 7, 2, 2);
+    assert!(!uk
+        .descriptors()
+        .iter()
+        .any(|d| d.key_id == VehicleSettingKey::SbsWarningDistance));
+    let uk_ldws = uk
+        .descriptors()
+        .into_iter()
+        .find(|d| d.key_id == VehicleSettingKey::LdwsTiming)
+        .unwrap();
+    assert_eq!(uk_ldws.effective_bounds(), (0, 3));
+
+    for bad_dest in [0u8, 13, 254, 255] {
+        let unseen = controller_with_safety_trim(bad_dest, 7, 2, 2);
+        assert!(
+            !unseen.descriptors().iter().any(|d| matches!(
+                d.key_id,
+                VehicleSettingKey::SbsWarningDistance
+                    | VehicleSettingKey::LdwsTiming
+                    | VehicleSettingKey::LdwsWarningSensitivity
+            )),
+            "unseen destination {bad_dest} must fail closed"
+        );
+    }
+
+    // North America filters out-of-region LdwsTiming (wire 1/4 -> Int 0/3) and
+    // LdwsWarningSensitivity (wire 3 -> Int 1 Medium) on RX as well as TX.
+    let mut na = VehicleSettingsController::new(true, false);
+    let _ = na.on_rx(
+        &VehicleSettingsBusDelta {
+            safety_trim: crate::bus::SafetyTrimBusDelta {
+                destination_region: Some(2),
+                pcs_mrcc_type: Some(0),
+                fsc_type: Some(2),
+                ica_type: Some(2),
+            },
+            fsc_ldws_timing: Some(1), // Early (0) -> unsupported in NA
+            fsc_ldws_warning_sensitivity: Some(3), // Medium (1) -> unsupported in NA
+            ..VehicleSettingsBusDelta::default()
+        },
+        100,
+    );
+    assert_eq!(na.cached_value(VehicleSettingKey::LdwsTiming), None);
+    assert_eq!(
+        na.cached_value(VehicleSettingKey::LdwsWarningSensitivity),
+        None
+    );
+    let _ = na.on_rx(
+        &VehicleSettingsBusDelta {
+            fsc_ldws_timing: Some(4), // Late (3) -> unsupported in NA
+            ..VehicleSettingsBusDelta::default()
+        },
+        110,
+    );
+    assert_eq!(na.cached_value(VehicleSettingKey::LdwsTiming), None);
+    let _ = na.on_rx(
+        &VehicleSettingsBusDelta {
+            fsc_ldws_timing: Some(2),              // BeforeLine (1) -> valid NA
+            fsc_ldws_warning_sensitivity: Some(1), // Often (0) -> valid NA
+            ..VehicleSettingsBusDelta::default()
+        },
+        120,
+    );
+    assert_eq!(na.cached_value(VehicleSettingKey::LdwsTiming), Some(Int(1)));
+    assert_eq!(
+        na.cached_value(VehicleSettingKey::LdwsWarningSensitivity),
+        Some(Int(0))
+    );
+}
+
+#[test]
+fn hud_persist_rx_not_swallowed_when_tx_disabled_or_after_user_write() {
+    // 1. Passive / TX-disabled mode (bcm_live_tx=false or hud_live_tx=false) MUST NOT
+    //    permanently swallow live CAN HUD readbacks even when persisted HUD prefs are hydrated.
+    for (bcm_tx, hud_tx) in [(false, true), (true, false)] {
+        let mut passive = VehicleSettingsController::new(bcm_tx, hud_tx);
+        passive.hydrate_persisted_hud(PersistedHudPrefs {
+            height: Some(5),
+            brightness: Some(-10),
+            ..PersistedHudPrefs::default()
+        });
+        let _ = passive.sync_hud_equipment(true, Some(0), hud_tx, 100);
+        let live = passive.on_rx(
+            &VehicleSettingsBusDelta {
+                hud_height_raw: Some(14),     // live CAN reports 0
+                hud_brightness_raw: Some(25), // live CAN reports +5
+                ..VehicleSettingsBusDelta::default()
+            },
+            200,
+        );
+        assert_eq!(live.events.len(), 2);
+        assert_eq!(
+            passive.cached_value(VehicleSettingKey::HudHeight),
+            Some(Int(0))
+        );
+        assert_eq!(
+            passive.cached_value(VehicleSettingKey::HudBrightness),
+            Some(Int(5))
+        );
+    }
+
+    // 2. PersistedOnly refuses early user 0x0133 writes with BlockedByInterlock until live
+    //    0x0124 confirmation; once live-confirmed, a user write clears pre-sync RX suppression
+    //    for that key (falling through to the 450 ms pending_tx echo guard) while other
+    //    untouched persisted keys stay suppressed until boot sync executes.
+    let mut ctrl = VehicleSettingsController::new(true, true);
+    ctrl.hydrate_persisted_hud(PersistedHudPrefs {
+        height: Some(3),
+        brightness: Some(-10),
+        ..PersistedHudPrefs::default()
+    });
+    let _ = ctrl.sync_hud_equipment(true, Some(0), true, 100);
+    assert_eq!(
+        ctrl.try_write(
+            VehicleSettingKey::HudBrightness,
+            "",
+            Int(4),
+            parked_ctx(150)
+        ),
+        Err((
+            AckStatus::BlockedByInterlock,
+            "hud hardware not yet confirmed on vehicle bus"
+        ))
+    );
+
+    ctrl.confirm_hud_live_equipped(true);
+    let _ = ctrl
+        .try_write(
+            VehicleSettingKey::HudBrightness,
+            "",
+            Int(4),
+            parked_ctx(200),
+        )
+        .unwrap();
+    // Inside 450 ms echo guard -> stale RX suppressed for HudBrightness; untouched HudHeight
+    // also suppressed by pre-sync guard.
+    let inside = ctrl.on_rx(
+        &VehicleSettingsBusDelta {
+            hud_brightness_raw: Some(22), // +2 (mismatch)
+            hud_height_raw: Some(14),     // 0 (stale volatile)
+            ..VehicleSettingsBusDelta::default()
+        },
+        400,
+    );
+    assert!(inside.events.is_empty());
+    // After 450 ms echo guard expires (while boot_sync_pending is still true!), HudBrightness
+    // accepts live CAN reconciliation while untouched HudHeight stays protected!
+    let after = ctrl.on_rx(
+        &VehicleSettingsBusDelta {
+            hud_brightness_raw: Some(22), // +2
+            hud_height_raw: Some(14),     // 0 (still suppressed until boot sync)
+            ..VehicleSettingsBusDelta::default()
+        },
+        700,
+    );
+    assert_eq!(after.events.len(), 1);
+    assert_eq!(
+        ctrl.cached_value(VehicleSettingKey::HudBrightness),
+        Some(Int(2))
+    );
+    assert_eq!(
+        ctrl.cached_value(VehicleSettingKey::HudHeight),
+        Some(Int(3))
+    );
+    // Boot sync emits ONLY untouched HudHeight (skipping user-written HudBrightness).
+    let (tx, _) = ctrl.take_hud_boot_sync_tx(800);
+    assert_eq!(tx.len(), 1);
+    assert_eq!(tx[0].0, VehicleSettingKey::HudHeight);
 }

@@ -43,6 +43,9 @@ pub const WAKE_RAMP_MS: u64 = 300;
 /// Smooth PWM ramp duration (`250 ms`) when Day/Night illumination flips while a transient
 /// BootVeil scale (`< 100%`) is active (outside Reverse), eliminating Night->Day PWM spikes.
 pub const ILLUMINATION_VEIL_RAMP_MS: u64 = 250;
+/// Maximum maneuver distance (`500 m`, ~0.3 mi) that counts as an approaching turn for
+/// auto-screen-off `wake_for_nav` wake and mid-turn keep-awake.
+pub const NAV_WAKE_APPROACH_DIST_M: u32 = 500;
 
 /// Map normalized `0..=100` brightness onto a Stock `74.00.324A` 11-step curve with smooth
 /// piecewise-linear interpolation (`0` -> `0` LED off, `50` -> Stock `DP0`/`NP0`, `100` -> `DP5`/`NP5`).
@@ -432,5 +435,94 @@ impl ScreenRamp {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct IlluminationInputs {
+    pub(super) policy: mzd_protocol::NightModePolicy,
+    pub(super) can_night_mode: bool,
+    pub(super) dimmer_level: u8,
+}
+
+impl IlluminationInputs {
+    pub(super) fn effective_night_mode(self) -> bool {
+        match self.policy {
+            mzd_protocol::NightModePolicy::Auto => self.can_night_mode,
+            mzd_protocol::NightModePolicy::Day => false,
+            mzd_protocol::NightModePolicy::Night => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AutoScreenOffConfig {
+    pub(super) timeout_s: u16,
+    pub(super) wake_for_nav: bool,
+}
+
+/// Typed screen-blanking mode separating awake, manual screen-off, and auto-timeout screen-off
+/// so `wake_for_nav` never wakes a manually blanked screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ScreenBlankMode {
+    #[default]
+    Awake,
+    ManualOff,
+    AutoOff,
+}
+
+impl ScreenBlankMode {
+    #[inline]
+    pub(super) const fn is_off(self) -> bool {
+        !matches!(self, Self::Awake)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpecialNavEvent {
+    Rerouting,
+    Arrived,
+}
+
+/// Approach-gated nav-wake classifier with edge detection for arrival/reroute notifications.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct NavWakeTracker {
+    last_special: Option<SpecialNavEvent>,
+}
+
+impl NavWakeTracker {
+    pub(super) fn clear(&mut self) {
+        self.last_special = None;
+    }
+
+    /// Return `true` when `maneuver` / `distance_m` represents an approaching turn
+    /// (`1..=NAV_WAKE_APPROACH_DIST_M`) or a fresh arrival/reroute edge.
+    pub(super) fn evaluate(&mut self, maneuver: &str, distance_m: u32) -> bool {
+        let trimmed = maneuver.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("noturn")
+            || trimmed.eq_ignore_ascii_case("none")
+        {
+            self.last_special = None;
+            return false;
+        }
+        let special = if trimmed.eq_ignore_ascii_case("rerouting") {
+            Some(SpecialNavEvent::Rerouting)
+        } else if trimmed.eq_ignore_ascii_case("arrived")
+            || trimmed.eq_ignore_ascii_case("arrive")
+            || trimmed.eq_ignore_ascii_case("arrive_left")
+            || trimmed.eq_ignore_ascii_case("arrive_right")
+        {
+            Some(SpecialNavEvent::Arrived)
+        } else {
+            None
+        };
+        if let Some(ev) = special {
+            let is_fresh_edge = self.last_special != Some(ev);
+            self.last_special = Some(ev);
+            return is_fresh_edge;
+        }
+        self.last_special = None;
+        distance_m > 0 && distance_m <= NAV_WAKE_APPROACH_DIST_M
     }
 }

@@ -18,6 +18,17 @@ const BIT_AUTO_BRIGHTNESS: u8 = 1 << 2;
 const BIT_CALIBRATION: u8 = 1 << 3;
 const BIT_BRIGHTNESS: u8 = 1 << 4;
 
+const fn bit_for(key: VehicleSettingKey) -> u8 {
+    match key {
+        VehicleSettingKey::HudActive => BIT_ACTIVE,
+        VehicleSettingKey::HudHeight => BIT_HEIGHT,
+        VehicleSettingKey::HudAutoBrightness => BIT_AUTO_BRIGHTNESS,
+        VehicleSettingKey::HudCalibration => BIT_CALIBRATION,
+        VehicleSettingKey::HudBrightness => BIT_BRIGHTNESS,
+        _ => 0,
+    }
+}
+
 /// Persisted user ADD HUD preferences stored in `hw-prefs.cfg`.
 ///
 /// Every field defaults to `None` so never-written settings remain untouched and legacy
@@ -122,7 +133,9 @@ impl HudPersistState {
     /// persisted value before the IG-ON `0x0133` boot sync executes.
     #[inline]
     pub(super) fn suppresses_pre_sync_rx(&self, key: VehicleSettingKey) -> bool {
-        self.boot_sync_pending && self.prefs.value_for(key).is_some()
+        self.boot_sync_pending
+            && (self.user_written_mask & bit_for(key)) == 0
+            && self.prefs.value_for(key).is_some()
     }
 
     /// Record an explicit user write for one of the 5 persisted HUD keys.

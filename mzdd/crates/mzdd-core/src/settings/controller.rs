@@ -160,6 +160,13 @@ impl VehicleSettingsController {
         self.specs.contains_key(&key)
     }
 
+    /// True once live CAN `0x0124`/`0x0134` (or explicit virtual/forced HUD policy) has confirmed
+    /// physical ADD HUD hardware for live `0x0133` TX.
+    #[inline]
+    pub const fn is_hud_live_confirmed(&self) -> bool {
+        self.hud_equip_mode.is_live_confirmed()
+    }
+
     /// Record live CAN `0x0124` / `0x0134` confirmation that this physical vehicle actually has
     /// an ADD HUD installed (prevents speculative `0x0133` boot sync if a persisted `hw-prefs.cfg`
     /// is moved onto a non-HUD vehicle).
@@ -368,7 +375,7 @@ impl VehicleSettingsController {
         now_ms: u64,
         out: &mut VehicleSettingsStep,
     ) {
-        if self.hud_persist.suppresses_pre_sync_rx(key) {
+        if self.bcm_live_tx && self.hud_live_tx && self.hud_persist.suppresses_pre_sync_rx(key) {
             return;
         }
         if let Some(&(target, until_ms)) = self.pending_tx.get(&key) {
@@ -438,6 +445,12 @@ impl VehicleSettingsController {
             return Err((
                 AckStatus::DisabledByPolicy,
                 "vehicle setting live TX disabled by policy",
+            ));
+        }
+        if resolved_id.is_hud() && !self.hud_equip_mode.is_live_confirmed() {
+            return Err((
+                AckStatus::BlockedByInterlock,
+                "hud hardware not yet confirmed on vehicle bus",
             ));
         }
         if !ctx.ignition_active {

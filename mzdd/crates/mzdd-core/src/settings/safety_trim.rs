@@ -21,9 +21,9 @@ use mzd_protocol::{
 pub(super) enum MarketRegion {
     /// North America (`2` = US, `10` = MX, `12` = CA).
     NorthAmerica,
-    /// Europe (`3` = EU).
+    /// Europe & UK (`3` = EU, `4` = UK).
     Europe,
-    /// Other valid factory destination codes (`1` = JP, `4..=9`, `11`, `13..=254`).
+    /// Other valid factory destination codes (`1` = JP, `5..=9`, `11`).
     Other,
 }
 
@@ -78,9 +78,9 @@ impl SafetyTrimState {
     pub(super) const fn market_region(&self) -> Option<MarketRegion> {
         match self.destination_region {
             Some(2 | 10 | 12) => Some(MarketRegion::NorthAmerica),
-            Some(3) => Some(MarketRegion::Europe),
-            Some(1 | 4..=9 | 11 | 13..=254) => Some(MarketRegion::Other),
-            None | Some(0 | 255) => None,
+            Some(3 | 4) => Some(MarketRegion::Europe),
+            Some(1 | 5..=9 | 11) => Some(MarketRegion::Other),
+            None | Some(0 | 13..=255) => None,
         }
     }
 
@@ -111,15 +111,15 @@ impl SafetyTrimState {
         }
     }
 
-    /// Active SBS warning-distance transport (`RadarCcm` 2-step vs `CameraFsc` 3-step), or `None`
-    /// when unequipped, unobserved, or suppressed (European radar SBS trims hide alert distance).
+    /// Active SBS/SCBS warning-distance transport (`RadarCcm` 2-step vs `CameraFsc` 3-step), or
+    /// `None` when unequipped, unobserved, or suppressed (EU/UK radar SBS hides alert distance).
     pub(super) const fn sbs_distance_transport(&self) -> Option<SbsDistanceTransport> {
-        if !self.sbs_installed() {
-            return None;
-        }
         match self.scbs_arch() {
             Some(ScbsArchitecture::CameraFsc) => Some(SbsDistanceTransport::CameraFsc),
             Some(ScbsArchitecture::LegacyLaser | ScbsArchitecture::Absent) => {
+                if !self.sbs_installed() {
+                    return None;
+                }
                 match self.market_region() {
                     Some(MarketRegion::NorthAmerica | MarketRegion::Other) => {
                         Some(SbsDistanceTransport::RadarCcm)
@@ -129,6 +129,12 @@ impl SafetyTrimState {
             }
             None => None,
         }
+    }
+
+    /// True when SBS/SCBS buzzer volume (`0x0139 p[6]` / `0x012F DD 7B`) is equipped:
+    /// either radar SBS (`BF05`) or facelift camera SCBS (`BF09 4|5`).
+    pub(super) const fn sbs_volume_installed(&self) -> bool {
+        self.sbs_installed() || matches!(self.scbs_arch(), Some(ScbsArchitecture::CameraFsc))
     }
 
     /// Trim-specific inclusive bounds for `SbsWarningDistance` (`0..=1` radar, `0..=2` camera).
@@ -233,9 +239,12 @@ impl VehicleSettingsController {
     }
 
     /// Update SCBS hardware architecture from `0x0123 BF09 p[7]` (`ICA_Types`) and reconcile
-    /// `SbsEnabled`, `SbsWarningDistance`, and `ScbsEnabled` descriptors immediately.
+    /// `SbsEnabled`, `SbsWarningDistance`, `SbsVolume`, and `ScbsEnabled` descriptors immediately.
     pub fn on_ica_type(&mut self, ica_type: u8, now_ms: u64) -> VehicleSettingsStep {
         let mut out = VehicleSettingsStep::default();
+        if ica_type == 0xff {
+            return out;
+        }
         self.safety_trim.ica_type = Some(ica_type);
         self.reconcile_safety_settings(now_ms, &mut out);
         out
@@ -358,7 +367,7 @@ impl VehicleSettingsController {
         let sbs_vol = self
             .safety_trim
             .hec_sbs_vol
-            .filter(|&r| self.safety_trim.sbs_installed() && is_status_supported(r))
+            .filter(|&r| self.safety_trim.sbs_volume_installed() && is_status_supported(r))
             .and_then(|r| decode_setting_wire(VehicleSettingKey::SbsVolume, r, None))
             .map(|v| (v, Some((0, 2))));
         self.sync_safety_key(VehicleSettingKey::SbsVolume, sbs_vol, now_ms, out);
@@ -376,10 +385,18 @@ impl VehicleSettingsController {
                 .fsc_ldws_timing
                 .filter(|&r| self.safety_trim.ldw_installed() && is_status_supported(r))
                 .and_then(|r| decode_setting_wire(VehicleSettingKey::LdwsTiming, r, None))
+                .filter(|v| {
+                    matches!(
+                        *v,
+                        VehicleSettingValue::Int(i)
+                            if (i32::from(bounds.0)..=i32::from(bounds.1)).contains(&i)
+                    )
+                })
                 .map(|v| (v, Some(bounds)))
         });
         self.sync_safety_key(VehicleSettingKey::LdwsTiming, ldws_timing, now_ms, out);
 
+        let reject_medium = self.safety_trim.rejects_ldws_medium_sensitivity();
         let ldws_sens = self
             .safety_trim
             .market_region()
@@ -389,6 +406,7 @@ impl VehicleSettingsController {
                     .filter(|&r| self.safety_trim.ldw_installed() && is_status_supported(r))
             })
             .and_then(|r| decode_setting_wire(VehicleSettingKey::LdwsWarningSensitivity, r, None))
+            .filter(|v| !(reject_medium && *v == VehicleSettingValue::Int(1)))
             .map(|v| (v, Some((0, 2))));
         self.sync_safety_key(
             VehicleSettingKey::LdwsWarningSensitivity,

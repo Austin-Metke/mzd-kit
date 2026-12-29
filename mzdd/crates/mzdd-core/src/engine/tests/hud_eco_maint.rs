@@ -472,6 +472,21 @@ fn hud_persisted_prefs_require_live_0124_and_never_tx_on_non_hud_or_empty_prefs(
         100,
     );
     assert!(hud_0133_tx(&pre_live.bus_tx).is_empty());
+    // Early user 0x0133 commands while still in PersistedOnly MUST be refused (0 speculative TX!).
+    let (ack_set, out_set) = non_hud.handle_command(
+        HalCommand::SetVehicleSetting {
+            key_id: VehicleSettingKey::HudBrightness,
+            key: String::new(),
+            value: VehicleSettingValue::Int(4),
+        },
+        104,
+    );
+    assert_eq!(ack_set.status, AckStatus::BlockedByInterlock);
+    assert!(hud_0133_tx(&out_set.bus_tx).is_empty());
+    let (ack_pct, out_pct) =
+        non_hud.handle_command(HalCommand::SetHudBrightness { percent: 50 }, 106);
+    assert_eq!(ack_pct.status, AckStatus::BlockedByInterlock);
+    assert!(hud_0133_tx(&out_pct.bus_tx).is_empty());
     let demoted = non_hud.on_bus_events(
         &[HwBusEvent::HudEquipment {
             equipped: Some(false),
@@ -1118,7 +1133,24 @@ fn assert_hud_and_warnings_sim_inject_lifecycle(eng: &mut MzdCoreEngine) {
         Some(HudGuidanceSource::Carplay)
     );
     assert_eq!(eng.hud_status().tsr(), Some((3, 2)));
-    let (ack_tbt, _) = eng.handle_command(
+    // Auto-dimmed screen MUST NOT wake on a rejected/inhibited SetHudNav (InhibitedByTbtOwner)!
+    let _ = eng.on_bus_events(
+        &[HwBusEvent::Illumination {
+            night_mode: true,
+            dimmer_level: 0,
+        }],
+        416,
+    );
+    let _ = eng.handle_command(
+        HalCommand::SetScreenOffTimeout {
+            seconds: 1,
+            wake_for_nav: Some(true),
+        },
+        416,
+    );
+    let _ = eng.tick(1_417);
+    assert!(eng.backlight.is_screen_off());
+    let (ack_tbt, tbt_out) = eng.handle_command(
         HalCommand::SetHudNav {
             source: HudGuidanceSource::Guest,
             maneuver: "Right".into(),
@@ -1126,9 +1158,19 @@ fn assert_hud_and_warnings_sim_inject_lifecycle(eng: &mut MzdCoreEngine) {
             road: None,
             speed_limit_kph: None,
         },
-        418,
+        1_420,
     );
     assert_eq!(ack_tbt.status, AckStatus::InhibitedByTbtOwner);
+    assert!(eng.backlight.is_screen_off());
+    assert!(tbt_out.desired_pwm.is_none());
+    let _ = eng.handle_command(
+        HalCommand::SetScreenOffTimeout {
+            seconds: 0,
+            wake_for_nav: None,
+        },
+        1_422,
+    );
+    let _ = eng.handle_command(HalCommand::SetScreenOff { off: false }, 1_423);
 
     let (_, warn_bad) = eng.handle_command(
         HalCommand::SimInject(SimInject::VehicleWarnings(VehicleWarningsEvent {

@@ -158,6 +158,7 @@ impl MzdCoreEngine {
         hud_prefs: PersistedHudPrefs,
         flight: &mut FlightRecorder,
     ) -> OemControls {
+        let explicit_hud_live = cfg.oem_policy.hud_live_tx;
         let mut oem_policy = cfg.oem_policy;
         if hud_equipped == Some(true)
             && oem_policy.hud_support == CapabilitySupport::Unsupported
@@ -168,6 +169,9 @@ impl MzdCoreEngine {
             flight.record(0, "hud", "hud_hw hydrated persisted hud_equipped=true");
         }
         let mut oem = OemControls::new(oem_policy);
+        if explicit_hud_live {
+            oem.settings.confirm_hud_live_equipped(true);
+        }
         if !hud_prefs.is_empty() {
             oem.settings.hydrate_persisted_hud(hud_prefs);
         }
