@@ -5,13 +5,11 @@
 <h1 align="center">mzd-kit</h1>
 
 <p align="center">
-  <strong>Ground-up freedom, nothing in your way.</strong>
+  <strong>Build your own OS for Gen-1 Mazda Connect.</strong>
 </p>
 
 <p align="center">
-  An unopinionated set of standard APIs and tools for building your own Gen-1 Mazda OS from scratch.<br/>
-  Direct 60&nbsp;fps GPU rendering in Rust, C, C++, or any language — zero webviews, zero UI lock-in, zero compositor tax.<br/>
-  Test on your laptop so it works in the car with minimal back-and-forth — safe by default, always zero brick risk.
+  Standard, unopinionated hardware APIs and Linux tooling with native 60&nbsp;fps GPU rendering in Rust, C, C++, or any language. No webviews, no UI framework lock-in, and no compositor tax. Test locally on your laptop so it works in the car with minimal back-and-forth, safe by default and always zero brick risk.
 </p>
 
 > [!WARNING]
@@ -30,23 +28,18 @@
 
 <table align="center">
   <tr>
-    <td><img src="docs/site/assets/greenlight-home.webp" alt="Greenlight OS — real 800x480 GPU capture on mzd-kit" width="200" /></td>
-    <td><img src="docs/site/assets/os-pulse.webp" alt="Pulse telemetry OS — real 800x480 capture on mzd-kit" width="200" /></td>
-    <td><img src="docs/site/assets/os-amber.webp" alt="Amber minimalist OS — real 800x480 capture on mzd-kit" width="200" /></td>
-    <td><img src="docs/site/assets/os-mazda-dash.webp" alt="Mazda Dash OS — real 800x480 capture on mzd-kit" width="200" /></td>
+    <td><img src="docs/site/assets/greenlight-home.webp" alt="Greenlight OS: real 800x480 GPU capture on mzd-kit" width="200" /></td>
+    <td><img src="docs/site/assets/os-pulse.webp" alt="Pulse telemetry OS: real 800x480 capture on mzd-kit" width="200" /></td>
+    <td><img src="docs/site/assets/os-amber.webp" alt="Amber minimalist OS: real 800x480 capture on mzd-kit" width="200" /></td>
+    <td><img src="docs/site/assets/os-mazda-dash.webp" alt="Mazda Dash OS: real 800x480 capture on mzd-kit" width="200" /></td>
   </tr>
 </table>
 
 <p align="center">
-  <sub><em>Same 7″ screen — four real OSes built from scratch on <code>mzd-kit</code>.</em></sub>
+  <sub><em>Same 7″ screen: four real OSes built from scratch on <code>mzd-kit</code>.</em></sub>
 </p>
 
 ---
-
-- **Standard hardware APIs, zero opinionation:** C-ABI (`/run/mzd/*`) & Rust SDK for Commander knob, touchscreen, camera, Bose/TAU audio, CAN telemetry, HUD, BT & power — or bypass `mzdd` via `libmzd`.
-- **Full Linux freedom:** Direct DRM/GLES2 and plain root — no forced UI, compositor, or sandbox.
-- **Safe by default, overridable on purpose:** Auto backup camera, brightness, watchdog & clean ACC-OFF out of the box, with true opt-outs.
-- **Laptop-to-car workflow:** Simulate in `mzd-vm`, verify with `mzd-check`, **Try** from USB or **Install** (`~3.15 s` boot), and **Restore Factory** anytime with 0-byte diff.
 
 ## Quickstart (AI Agent Prompt)
 
@@ -65,7 +58,7 @@ Paste into **Claude Code**, **Codex**, or **Antigravity**:
 | **[`docs/MZD_BOOT_GUIDE.md`](docs/MZD_BOOT_GUIDE.md)** | Standalone system-agnostic `mzd-boot` guide (`Hold Back`, `★` default, live USB hotplug, `~10–25 s` atomic OS swaps, `Restore Factory` & `MZD_RECOVERY/` power-cut safety) |
 | **[`docs/FACTORY_RECOVERY.md`](docs/FACTORY_RECOVERY.md)** | Power-cut impact matrix & complete 3-path recovery guide (`MZD_RECOVERY/` USB Resume, `Hold Back` → `Restore Factory`, and official Mazda `.up` firmware recovery) |
 | **[`docs/SAFETY_AND_RELIABILITY.md`](docs/SAFETY_AND_RELIABILITY.md)** | Brick-risk engineering, atomic 3-step `/dev/ffx00` cutover (`1.85 s` Stage 1), `MZB1 v2`, kernel `0010` + 4 Storage Guards (`>= 11.0 V`), honest hardware matrix & DPS-150 bench power-cut receipts |
-| **[`docs/CAPABILITIES.md`](docs/CAPABILITIES.md)** | Plain-English capability catalog — what your OS and your Mazda can exchange, with honest verification status and known gaps |
+| **[`docs/CAPABILITIES.md`](docs/CAPABILITIES.md)** | Plain-English capability catalog of what your OS and your Mazda can exchange, with honest verification status and known gaps |
 | **[`docs/BUILD_AN_OS.md`](docs/BUILD_AN_OS.md)** | Single entry point for humans & AI agents (2D & GLES2 starter templates, capability map, `mzd-vm` → `mzd-check` → `mzd-pack`) |
 | **[`docs/RUST_SDK.md`](docs/RUST_SDK.md)** | Compiler-synced Rust SDK API reference & cookbook (`mzd-protocol`, `mzd-display`, `mzd-dmabuf-egl`) |
 | **[`docs/PROTOCOL_V1.md`](docs/PROTOCOL_V1.md)** | Exact zero-JSON binary `/run/mzd/*` C-ABI (`sdk/include/mzd.h` & `mzd-protocol`) |
@@ -80,7 +73,7 @@ Paste into **Claude Code**, **Codex**, or **Antigravity**:
 
 | Repository | Role |
 | --- | --- |
-| **[`aeharding/mzd-kit`](https://github.com/aeharding/mzd-kit)** *(this repo)* | Reusable Mazda Connect Gen-1 platform (`boot/`, `bsp/`, `mzdd/`, `sdk/` — `mzd-vm`, `mzd-pack`) |
+| **[`aeharding/mzd-kit`](https://github.com/aeharding/mzd-kit)** *(this repo)* | Reusable Mazda Connect Gen-1 platform (`boot/`, `bsp/`, `mzdd/`, `sdk/`, `mzd-vm`, `mzd-pack`) |
 | **[`aeharding/greenlight`](https://github.com/aeharding/greenlight)** | Flagship daily-driver infotainment OS built as a Guest on `mzd-kit` |
 | **[`aeharding/cprxd`](https://github.com/aeharding/cprxd)** | Standalone, head-unit-agnostic GPL-3.0 Wireless CarPlay receiver (optional sidecar layer) |
 
