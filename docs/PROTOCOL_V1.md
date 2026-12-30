@@ -25,7 +25,7 @@ When the default optional `mzdd` daemon is enabled, Layer-1 daemons bind every `
 | `/run/mzd/vpu-stream.sock` | `mzd-vpu` | `AF_UNIX` `SOCK_STREAM` | 60 fps | Raw `[u32 LE len][H.264 Annex-B]` producer ingress (e.g. `cprxd` → `mzd-vpu`) |
 | `/run/mzd/healthy` | `mzdd` | Sentinel file | Once at boot | Written by `mzdd` upon `CmdGuestReady` (stops early `DO_WDI` kicker & settles `MZB1 v2` trial) |
 
-**Optional external CarPlay sidecar (strictly outside `/run/mzd/`):** `aeharding/cprxd` is quarantined in `/run/cprxd/` (`0750`), where `cprxd` binds `/run/cprxd/control.sock` and `/run/cprxd/hid.sock` (`0660`, see §8). Core `mzd-kit` has zero JSON and zero `cprxd` coupling.
+**Optional external CarPlay sidecar (strictly outside `/run/mzd/`):** `OpenMZD/cprxd` is quarantined in `/run/cprxd/` (`0750`), where `cprxd` binds `/run/cprxd/control.sock` and `/run/cprxd/hid.sock` (`0660`, see §8). Core `mzd-kit` has zero JSON and zero `cprxd` coupling.
 
 **macOS dev/sim parity (`mzd-vm`):** `mzd-vm` is the single unified virtual CMU simulator, running the exact production `mzdd-core::MzdCoreEngine` and `MzdRuntimeServer` state machines directly (verified against trace-driven raw VIP/GPIO `mzdd-core` by `mzd-conformance`). Where Darwin lacks `AF_UNIX` `SOCK_SEQPACKET`, `mzd-protocol` transparently carries the exact same 16-byte `input.sock` records and `[MzdHalHdr(16) || payload]` `hal.sock` frames over `AF_UNIX` `SOCK_STREAM`.
 
@@ -572,9 +572,9 @@ The hardware service owns `camera_mode=standard|progressive|auto` in `hw-prefs.c
 
 ## 8. Optional External CarPlay Sidecar (`/run/cprxd/*`: Quarantined Outside `mzd-kit`)
 
-[`aeharding/cprxd`](https://github.com/aeharding/cprxd) is a standalone, head-unit-agnostic GPL-3.0 Wireless CarPlay receiver packaged as an optional pinned `mzd-pack` layer (`[[layers]]` / `/etc/mzd/services.d/`). It stays strictly outside `/run/mzd/` and binds its own namespace (`CPRX_RUN_DIR=/run/cprxd`, `0750`):
+[`OpenMZD/cprxd`](https://github.com/OpenMZD/cprxd) is a standalone, head-unit-agnostic GPL-3.0 Wireless CarPlay receiver packaged as an optional pinned `mzd-pack` layer (`[[layers]]` / `/etc/mzd/services.d/`). It stays strictly outside `/run/mzd/` and binds its own namespace (`CPRX_RUN_DIR=/run/cprxd`, `0750`):
 
-- **Authoritative `cprxd` wire schemas:** Do not duplicate or guess `/run/cprxd/{control,hid}.sock` JSON/ASCII schemas here; read [**`aeharding/cprxd/docs/IPC_V1.md`**](https://github.com/aeharding/cprxd/blob/main/docs/IPC_V1.md) as the single source of truth for `control.sock` NDJSON (`v: 1`) commands/events (including `change_modes`, `request_keyframe`, `set_pairing_mode`, `set_night_mode`, `time_observation`, etc.) and `hid.sock` `AF_UNIX` `SOCK_DGRAM` touch/knob datagrams.
+- **Authoritative `cprxd` wire schemas:** Do not duplicate or guess `/run/cprxd/{control,hid}.sock` JSON/ASCII schemas here; read [**`OpenMZD/cprxd/docs/IPC_V1.md`**](https://github.com/OpenMZD/cprxd/blob/main/docs/IPC_V1.md) as the single source of truth for `control.sock` NDJSON (`v: 1`) commands/events (including `change_modes`, `request_keyframe`, `set_pairing_mode`, `set_night_mode`, `time_observation`, etc.) and `hid.sock` `AF_UNIX` `SOCK_DGRAM` touch/knob datagrams.
 - **Video & Radio Coex:** `cprxd` connects as a client to `/run/mzd/vpu-stream.sock` for zero-copy CODA960 decode (which `mzd-vpu` publishes to your Guest on `/run/mzd/video.sock`). On `mzd-kit`, `cprxd` runs with `--bt-coex-path=none` so `mzdd` remains the sole writer of `wl12xx/bt_coex_state` via `CmdSetRadioCoex` (while `cprxd` also watches BlueZ `Adapter1.Discoverable` for headless `mzdctl bt pair` defense-in-depth).
 
 ### 8.1 `mzd-kit` ↔ `cprxd` Integration Seam

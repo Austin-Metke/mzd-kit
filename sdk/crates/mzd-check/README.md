@@ -1,6 +1,6 @@
 # `mzd-check`
 
-1:1 static ABI, Vivante GC2000 GLSL ES 1.00, manifest/package, and live `PROTOCOL_V1` conformance checker for **Gen-1 Mazda Connect** ([`aeharding/mzd-kit`](https://github.com/aeharding/mzd-kit)).
+1:1 static ABI, Vivante GC2000 GLSL ES 1.00, manifest/package, and live `PROTOCOL_V1` conformance checker for **Gen-1 Mazda Connect** ([`OpenMZD/mzd-kit`](https://github.com/OpenMZD/mzd-kit)).
 
 Runs identically on macOS/Linux hosts (against `mzd-vm`) and directly on Mazda Connect Gen-1 hardware (`/run/mzd`).
 

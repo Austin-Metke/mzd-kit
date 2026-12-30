@@ -32,7 +32,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub(crate) const REPO_GITHUB_BASE: &str = "https://github.com/aeharding/mzd-kit";
+pub(crate) const REPO_GITHUB_BASE: &str = "https://github.com/OpenMZD/mzd-kit";
 pub(crate) const CONFORMANCE_SUITE_REL: &str =
     "sdk/crates/mzd-conformance/tests/contract_conformance.rs";
 

@@ -1,6 +1,6 @@
 # Mazda Connect Gen-1 UART5 RS-485 (`SDLP`) & FM RDS/RBDS Architecture
 
-This document specifies the clean-room wire protocol for the Mazda Connect Gen-1 **UART5 RS-485 Tuner Data Services (`SDLP`)** link, its separation from **VIP SPI (`VBS_RADIO`)**, and the board-agnostic **IEC 62106 / NRSC-4-B** FM RDS/RBDS 4-block group decoder implemented in `mzd-kit` (`aeharding/mzd-kit#26`).
+This document specifies the clean-room wire protocol for the Mazda Connect Gen-1 **UART5 RS-485 Tuner Data Services (`SDLP`)** link, its separation from **VIP SPI (`VBS_RADIO`)**, and the board-agnostic **IEC 62106 / NRSC-4-B** FM RDS/RBDS 4-block group decoder implemented in `mzd-kit` (`OpenMZD/mzd-kit#26`).
 
 > **Verification Honesty (Design Principle #6):** Every wire format below is backed by static analysis and executable unit/round-trip tests (`mzd-hal-mazda-gen1::sdlp`, `mzdd-core::rds`). **No live in-car TAU capture has been recorded yet** (a standalone bench CMU has no Tuner & Amplifier Unit connected). Accordingly, `RadioTunerAndRdsStatus` remains **`Simulator only`** in [`docs/CAPABILITIES.md`](CAPABILITIES.md) until live-car TAU traces verify reception on silicon.
 

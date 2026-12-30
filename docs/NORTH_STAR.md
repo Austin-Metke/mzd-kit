@@ -10,24 +10,24 @@ Your Mazda Connect Gen-1 car (2014–2018 Mazda3, 2016–2021 Mazda6/CX-3, 2016�
 | --- | --- | --- |
 | **Everyday Mazda Owner** | Instant daily-driver OS (`~3.15 s` cold boot), `0 ms` backup camera, zero-tap CarPlay | Zero-serial USB **Try** & Two-Stage `p3`/`p4` **Install** (`MZB1 v2`), **Hold `Back`** standalone Commander-only recovery (`★` default), 4 upfront Storage Guards (`>= 11.0 V`) & 0-byte-diff **Restore Factory** ([`docs/MZD_BOOT_GUIDE.md`](MZD_BOOT_GUIDE.md), [`docs/ONBOARDING.md`](ONBOARDING.md)) |
 | **Custom OS / App Hacker & AI Agent** | Build a gauge cluster, media player, or full OS **without spare dashboard hardware** or kernel builds | Local `mzd-vm` virtual CMU -> `mzd-check` -> ~239 ms `mzd-pack` Live-USB -> `12.45 s` cold test boot |
-| **Greenlight UI Contributor** | Focus purely on Rust/GLES2 UI, audio HUDs, and CarPlay UX in `aeharding/greenlight` | Pins a prebuilt `mzd-kit-base` release and talks only to `/run/mzd/*` |
-| **Non-Mazda Linux CarPlay Hacker** | Clean GPL-3.0 wireless CarPlay receiver for Raspberry Pi or any Linux head unit | Uses standalone `aeharding/cprxd` (`/run/cprxd/*`) with zero Mazda dependencies |
+| **Greenlight UI Contributor** | Focus purely on Rust/GLES2 UI, audio HUDs, and CarPlay UX in `OpenMZD/greenlight` | Pins a prebuilt `mzd-kit-base` release and talks only to `/run/mzd/*` |
+| **Non-Mazda Linux CarPlay Hacker** | Clean GPL-3.0 wireless CarPlay receiver for Raspberry Pi or any Linux head unit | Uses standalone `OpenMZD/cprxd` (`/run/cprxd/*`) with zero Mazda dependencies |
 | **Mazda Hardware / Kernel Hacker** | Push Linux 7.3.7, IPU2 60p VDIC, CODA960 VPU, VIP SPI, and Mesa `etnaviv` | Works cleanly inside `mzd-kit/boot/` and `mzd-kit/bsp/` behind strict zero-brick CI gates |
 
 ## Three-Repository Architecture
 
 ```text
-  aeharding/mzd-kit      Mazda Connect Gen-1 platform (THIS REPO)
+  OpenMZD/mzd-kit      Mazda Connect Gen-1 platform (THIS REPO)
    ├── boot/             Two-Stage mzd-boot (Stage 1 MZB1 v2, RO p3 Stage 2, p4 single OS slot, 4 Storage Guards, MZD_RECOVERY/ & Restore Factory)
    ├── bsp/              Linux 7.3.7 DTS/patches, CODA960 VPU, 60p Cam & mzd-persist
    ├── mzdd/             Optional default HAL daemon (mzdd) & clean libmzd boundary (mzd-hal-mazda-gen1 / mzdd-core)
    └── sdk/              mzd-protocol + mzd.h, mzdctl, mzd-vm, mzd-check, mzd-pack & hello-cmu
          │
          ▼  (pinned mzd-kit-base + pure binary /run/mzd/* ABI)
-  aeharding/greenlight   Flagship daily-driver infotainment OS (pure Guest UI; zero board/kernel dup)
+  OpenMZD/greenlight   Flagship daily-driver infotainment OS (pure Guest UI; zero board/kernel dup)
          ▲
          │  (optional pinned mzd-pack sidecar layer at /run/cprxd/*)
-  aeharding/cprxd        Standalone head-unit-agnostic GPL-3.0 CarPlay receiver (zero Mazda deps)
+  OpenMZD/cprxd        Standalone head-unit-agnostic GPL-3.0 CarPlay receiver (zero Mazda deps)
 ```
 
 ## Design Principles

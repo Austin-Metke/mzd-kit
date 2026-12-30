@@ -205,8 +205,8 @@ fn write_cap_sidebar(out: &mut String) {
     out.push_str("      <div class=\"nav-group cap-side-links\">\n");
     out.push_str("        <div class=\"nav-label\">Go Deeper</div>\n");
     out.push_str("        <a class=\"nav-link\" href=\"#api\" data-goto-view=\"api\">API Reference &rarr;</a>\n");
-    out.push_str("        <a class=\"nav-link\" href=\"https://github.com/aeharding/mzd-kit/blob/main/docs/HARDWARE_GUIDANCE.md\" target=\"_blank\" rel=\"noopener\">Hardware Guide &rarr;</a>\n");
-    out.push_str("        <a class=\"nav-link\" href=\"https://github.com/aeharding/mzd-kit/blob/main/docs/CAPABILITIES.md\" target=\"_blank\" rel=\"noopener\">Markdown Catalog &rarr;</a>\n");
+    out.push_str("        <a class=\"nav-link\" href=\"https://github.com/OpenMZD/mzd-kit/blob/main/docs/HARDWARE_GUIDANCE.md\" target=\"_blank\" rel=\"noopener\">Hardware Guide &rarr;</a>\n");
+    out.push_str("        <a class=\"nav-link\" href=\"https://github.com/OpenMZD/mzd-kit/blob/main/docs/CAPABILITIES.md\" target=\"_blank\" rel=\"noopener\">Markdown Catalog &rarr;</a>\n");
     out.push_str("      </div>\n");
     out.push_str("    </aside>\n\n");
 }

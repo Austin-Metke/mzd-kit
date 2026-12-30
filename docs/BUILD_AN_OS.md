@@ -30,7 +30,7 @@ Single entry point for humans and AI coding agents building a personalized, grou
 | **FM/AM Radio & Bose Audio** | [`PROTOCOL_V1 §6.5`](PROTOCOL_V1.md#65-fmam-radio-units-band-bounds-and-commands) (kHz units, NA/EU/JP bounds, seek, Guest presets) & [`§6.6`](PROTOCOL_V1.md#66-audio-bose-eq-evtvolumeui-and-night-trim-ranges) (volume `0..=63`, canonical EQ bounds, `CmdSetNightTrim` `-5..=+5`) | Music-only Mute never breaks an active Nav/Call latch. `EvtVolumeUi` (`0x0011`) sets `user_initiated == 1` for genuine user input vs `0` for silent amp boot bursts/echoes. Gate EQ controls via `HalHello::is_eq_live()` (or `verified_eq_mask` + `audio_eq`). |
 | **Vehicle Settings, Telemetry, Eco & Maintenance** | [`PROTOCOL_V1 §6.7`](PROTOCOL_V1.md#67-vehicle-settings-schema-and-maintenance-reminders) (`VehicleSettingKey` `0..=39` + `HalHello::is_setting_live()`), [`§6.12`](PROTOCOL_V1.md#612-extended-energy-economy--maintenance-telemetry-0x001e-0x0021-0x0142), [`§6.13`](PROTOCOL_V1.md#613-extended-keyless-body-lighting--safetyadas-telemetry-0x00190x001b), & [`§6.14`](PROTOCOL_V1.md#614-extended-vehicle-capabilities-parking-sensors--dynamics-0x0018-0x001c-0x001d) (opt-in `GUEST_CAP_EXTENDED_TELEMETRY`: `EvtVehicleCapabilities`, `EvtKeylessAndDriver`, `EvtBodyLightingWipers`, `EvtSafetyAndAdas`, `EvtParkingSensors`, `EvtVehicleDynamics`, `EvtEnergyEconomy`, `EvtMaintenance`, `EvtVehicleClock`, plus `MaintenanceAction` typed constructors), and plain atomic files (`tmp -> fsync -> rename`) in `$MZD_GUEST_DIR` (`/var/lib/mzd/guest/<id>/`) | Render only BCM settings where `HalHello::is_setting_live()` is `true` (`Verified` + `live_tx`; required for `key_id 32..=39` where `verified_bcm_mask` bit is `0`). Use `MaintenanceAction` typed constructors (`clear_scheduled_maint()`=`0` vs `set_scheduled_maint_due()`=`1` vs `reset_avg_fuel()`=`1`, `set_scheduled_period_days()` never emits invalid `31`). On `EvtShutdownRequested` (`0x0008`), flush `$MZD_GUEST_DIR` and send `CmdPowerdownReady` (`0x0162`) within **`250 ms`** (`410 ms` ACC-OFF power cut). |
 | **Time Sources & System Clock** | [`PROTOCOL_V1 §6.8`](PROTOCOL_V1.md#68-time-sources--plain-linux-system-clock) (`EvtTimeObservation` `0x0014` per-source UTC/monotonic observations, opt-in `EvtVehicleClock` `0x0025` continuous `GlobalRealTime` decisecond counter, + optional `mzd_protocol::time_helper::{TimePolicyTracker, GlobalRealTimeAnchor}`) | Your OS runs with full Linux root freedom (no `[permissions]` wall or capability stripping) and can call `clock_settime(CLOCK_REALTIME)` / `/dev/rtc0` directly. Keep all safety/UI timers on `CLOCK_MONOTONIC`; persist a `GlobalRealTimeAnchor` in `$MZD_GUEST_DIR` to survive `1970-01-01` cold boots with no RTC/GNSS/phone. |
-| **Optional Wireless CarPlay (`cprxd`)** | [`PROTOCOL_V1 §8.1`](PROTOCOL_V1.md#81-mzd-kit--cprxd-integration-seam) & [`aeharding/cprxd/docs/IPC_V1.md`](https://github.com/aeharding/cprxd/blob/main/docs/IPC_V1.md): declare `[[layers]]` (`id = "cprxd"`) in `mzd-guest.toml`, connect `/run/cprxd/{control,hid}.sock`, and bind zero-copy `/run/mzd/video.sock` textures with [`mzd-dmabuf-egl`](../sdk/crates/mzd-dmabuf-egl/README.md) (see [`hello-gles2`](../sdk/templates/hello-gles2/)) | `cprxd` stays quarantined outside `/run/mzd/`. Forward `radio_priority` via `CmdSetRadioCoex` (`0x0157`) so `mzdd` stays sole writer of `wl12xx/bt_coex_state`. |
+| **Optional Wireless CarPlay (`cprxd`)** | [`PROTOCOL_V1 §8.1`](PROTOCOL_V1.md#81-mzd-kit--cprxd-integration-seam) & [`OpenMZD/cprxd/docs/IPC_V1.md`](https://github.com/OpenMZD/cprxd/blob/main/docs/IPC_V1.md): declare `[[layers]]` (`id = "cprxd"`) in `mzd-guest.toml`, connect `/run/cprxd/{control,hid}.sock`, and bind zero-copy `/run/mzd/video.sock` textures with [`mzd-dmabuf-egl`](../sdk/crates/mzd-dmabuf-egl/README.md) (see [`hello-gles2`](../sdk/templates/hello-gles2/)) | `cprxd` stays quarantined outside `/run/mzd/`. Forward `radio_priority` via `CmdSetRadioCoex` (`0x0157`) so `mzdd` stays sole writer of `wl12xx/bt_coex_state`. |
 
 ---
 
@@ -117,7 +117,7 @@ mzd-vm screenshot --run-dir "$MZD_RUN_DIR" --out frame.png
 
 # 6. Optional local Wireless CarPlay testing alongside mzd-vm (zero Rust builds of cprxd required):
 #    Download prebuilt `cprxd-sim-macos-arm64` or `cprxd-sim-linux-x86_64` from
-#    https://github.com/aeharding/cprxd/releases/latest (v0.4.8+) and launch it in its own
+#    https://github.com/OpenMZD/cprxd/releases/latest (v0.4.8+) and launch it in its own
 #    quarantined `--run-dir` (separate from `$MZD_RUN_DIR`), then point your Guest's CarPlay
 #    IPC client at `/tmp/cprxd-sim/{control,hid}.sock` (optionally pass `--vpu-sock <path>`
 #    if testing a custom H.264 video sink; `mzd-vm` does not host `vpu-stream.sock`):
@@ -217,7 +217,7 @@ If the binary is missing, both tools fail closed, list every exact path tried, a
 
 ## 4. Packaging Loop (Live-USB & Dual-Boot)
 
-Zero Linux kernel compiles required: download the latest prebuilt `mzd-kit-base-*.tar.zst` from [GitHub Releases](https://github.com/aeharding/mzd-kit/releases/latest) (and optional `cprxd-layer-*.tar.zst` from [`aeharding/cprxd` Releases](https://github.com/aeharding/cprxd/releases/latest)) and pack in under a second.
+Zero Linux kernel compiles required: download the latest prebuilt `mzd-kit-base-*.tar.zst` from [GitHub Releases](https://github.com/OpenMZD/mzd-kit/releases/latest) (and optional `cprxd-layer-*.tar.zst` from [`OpenMZD/cprxd` Releases](https://github.com/OpenMZD/cprxd/releases/latest)) and pack in under a second.
 
 > **Versioning note ([`docs/VERSIONING.md`](VERSIONING.md)):** `mzd-kit.lock`'s `kit_version` always tracks the **`mzd-kit-base` GitHub Release** (currently `0.4.9`), independently of the crates.io `mzd-protocol` crate version (`0.4.x`). `mzd-kit-base-0.4.9.tar.zst` bundles Two-Stage Stage 1 (`mzd-stage1.bin`), `stage2-overlay`, and `slot-initramfs` so a single `mzd-pack pack --format live-usb` bundle automatically carries both USB **Try** and on-car **Two-Stage Install** without manual `--stage1-bin` / `--stage2-overlay` / `--slot-initramfs` overrides. Check [`docs/VERSIONING.md`](VERSIONING.md) for the exact `mzd-kit-base` ↔ SDK crate compatibility matrix (`mzd-pack` and `mzd-check` warn automatically on incompatible or drifted pairings).
 
@@ -334,7 +334,7 @@ Pass `mzd.cam_diag=1` on the kernel cmdline (or set `MZD_CAMERA_DIAGNOSTICS=1` d
 
 ## 7. Submitting a Verified OS Capture to the Showcase
 
-The [live showcase](https://aeharding.github.io/mzd-kit/) displays only **real `800×480` captures** (either physical Vivante GC2000 GPU captures or untouched headless `mzd-vm` renders; zero concept mockups). To submit a new verified capture via PR:
+The [live showcase](https://openmzd.github.io/mzd-kit/) displays only **real `800×480` captures** (either physical Vivante GC2000 GPU captures or untouched headless `mzd-vm` renders; zero concept mockups). To submit a new verified capture via PR:
 
 1. **Capture an untouched `800×480` frame** directly from `mzd-vm` (or on-car hardware) and encode it cleanly to lossless WebP:
    ```bash

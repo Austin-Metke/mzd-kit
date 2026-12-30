@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Hardware-level fake-HW integration tests for all below-API car-facing policies owned by
-//! `mzdd-core` (`aeharding/mzd-kit#11` / `aeharding/greenlight#71`).
+//! `mzdd-core` (`OpenMZD/mzd-kit#11` / `OpenMZD/greenlight#71`).
 //!
 //! Feeds fake low-level hardware bus events (`HwBusEvent`) and GPIO43 edges into a real
 //! `MzdRuntimeServer` (`allow_sim_inject = false`) and asserts the normalized `/run/mzd/*`

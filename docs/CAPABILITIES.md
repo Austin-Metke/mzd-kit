@@ -104,7 +104,7 @@ Ignition awareness, 12 V battery protection, crash-safe settings, and safe Stock
 | **Crash-safe user settings** | Bidirectional | **Verified on car** | Save small preferences like themes and radio presets into a dedicated folder that survives sudden key-offs cleanly. Keep bulky logs, maps, and caches on a removable SD card or USB drive to protect internal flash. | [PROTOCOL_V1 §9](PROTOCOL_V1.md#9-guest-storage-varlibmzdguestid--migration-map) |
 | **Safe Stock revert & USB OS install** | Bidirectional | Verified on bench | Reboot back to Stock Mazda Connect, try or install a verified OS bundle from a USB drive, or uninstall back to factory, automatically gated so it only runs when parked, powered, and backed up. | [PROTOCOL_V1 §6.9 & §6.3 (0x0165..69)](PROTOCOL_V1.md#69-usb-os-bundle-prompt--boot-ui) |
 | **Drive flight recorder** | Bidirectional | Verified on bench | Capture compact drive diagnostics and hardware logs onto a plain FAT32 USB stick so you can debug issues after a drive without cables or laptops in the car. | [PROTOCOL_V1 §6.2 (0x0013) & §6.3 (0x0168)](PROTOCOL_V1.md#62-events-mzdd--guest-0x00010x0025--0x00ff) |
-| **Door-unlock pre-wake** | Car → OS (event) | Simulator only | Wake the OS silently in the background when you open the doors so it's ready the instant you start the car. Stealth pre-wake is detected via hardware accessory sense at boot; dedicated event semantics remain simulator-only pending full lifecycle validation. | [Issue #10](https://github.com/aeharding/mzd-kit/issues/10) |
+| **Door-unlock pre-wake** | Car → OS (event) | Simulator only | Wake the OS silently in the background when you open the doors so it's ready the instant you start the car. Stealth pre-wake is detected via hardware accessory sense at boot; dedicated event semantics remain simulator-only pending full lifecycle validation. | [Issue #10](https://github.com/OpenMZD/mzd-kit/issues/10) |
 | **Simulator test triggers** | OS → Car (write) | Simulator only | Script fake Reverse shifts, knob twists, low-battery events, and radio stations inside the laptop simulator for automated testing. Permanently disabled on real cars. | [PROTOCOL_V1 §6.3 (0x0F00)](PROTOCOL_V1.md#63-commands-guest--mzdd-0x01000x0170--0x0f00) |
 
 ### 06. Wireless & CarPlay
@@ -132,7 +132,7 @@ Some signals exist in Stock Mazda Connect firmware but haven't been decoded and 
 
 | Capability | Direction | Notes | Tracking |
 | --- | --- | --- | --- |
-| Forward laser range & niche frames | Car → OS (read) | Short-range forward city-safety laser target distance and closing rate, plus niche diagnostic and regional bus frames, are wire-documented in the atlas and queued for future IPC promotion. | [Issue #8](https://github.com/aeharding/mzd-kit/issues/8) |
+| Forward laser range & niche frames | Car → OS (read) | Short-range forward city-safety laser target distance and closing rate, plus niche diagnostic and regional bus frames, are wire-documented in the atlas and queued for future IPC promotion. | [Issue #8](https://github.com/OpenMZD/mzd-kit/issues/8) |
 
 ### Not Possible / Hardware-Limited on Gen-1
 

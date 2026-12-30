@@ -16,13 +16,13 @@
 > **Not ready for public testing:** mzd-kit and Greenlight are still under active development. Please give us a few weeks.
 
 <p align="center">
-  <a href="https://aeharding.github.io/mzd-kit/"><strong>Docs &amp; Showcase</strong></a> ·
+  <a href="https://openmzd.github.io/mzd-kit/"><strong>Docs &amp; Showcase</strong></a> ·
   <a href="https://crates.io/crates/mzd-protocol"><code>mzd-protocol</code></a> ·
   <a href="https://crates.io/crates/mzd-dmabuf-egl"><code>mzd-dmabuf-egl</code></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/aeharding/mzd-kit/actions/workflows/ci.yml"><img src="https://github.com/aeharding/mzd-kit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/OpenMZD/mzd-kit/actions/workflows/ci.yml"><img src="https://github.com/OpenMZD/mzd-kit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later" /></a>
 </p>
 
@@ -45,15 +45,15 @@
 
 Paste into **Claude Code**, **Codex**, or **Antigravity**:
 
-> "Clone `aeharding/mzd-kit` and read `docs/BUILD_AN_OS.md`. Build me a minimalist dark-amber car OS in Rust for my Gen-1 Mazda with a large clock, Commander-knob volume & FM tuner, and automatic backup camera safety. Test it locally in `mzd-vm`, verify it passes `mzd-check`, and pack a Live-USB folder I can copy onto a FAT32 thumb drive."
+> "Clone `OpenMZD/mzd-kit` and read `docs/BUILD_AN_OS.md`. Build me a minimalist dark-amber car OS in Rust for my Gen-1 Mazda with a large clock, Commander-knob volume & FM tuner, and automatic backup camera safety. Test it locally in `mzd-vm`, verify it passes `mzd-check`, and pack a Live-USB folder I can copy onto a FAT32 thumb drive."
 
-*Supported Gen-1 Mazda models (2014–2023), **Try** from USB vs. `~3.15 s` Two-Stage `p3`/`p4` daily-driver **Install**, [`mzd-boot` User Guide](docs/MZD_BOOT_GUIDE.md), and manual CLI commands live on **[aeharding.github.io/mzd-kit](https://aeharding.github.io/mzd-kit/)**.*
+*Supported Gen-1 Mazda models (2014–2023), **Try** from USB vs. `~3.15 s` Two-Stage `p3`/`p4` daily-driver **Install**, [`mzd-boot` User Guide](docs/MZD_BOOT_GUIDE.md), and manual CLI commands live on **[openmzd.github.io/mzd-kit](https://openmzd.github.io/mzd-kit/)**.*
 
 ## Documentation
 
 | Guide | What's Inside |
 | --- | --- |
-| **[Live Docs & Showcase](https://aeharding.github.io/mzd-kit/)** | Interactive overview, supported cars, Car OS showcase, human capability catalog, and browsable API reference |
+| **[Live Docs & Showcase](https://openmzd.github.io/mzd-kit/)** | Interactive overview, supported cars, Car OS showcase, human capability catalog, and browsable API reference |
 | **[`docs/ONBOARDING.md`](docs/ONBOARDING.md)** | **Start here (4 Human Stories):** plain-English zero-brick guide, **Try** from USB vs. `~3.15 s` Two-Stage `p3`/`p4` **Install**, **Hold `Back`** recovery, and 0-byte-diff **Restore Factory** |
 | **[`docs/MZD_BOOT_GUIDE.md`](docs/MZD_BOOT_GUIDE.md)** | Standalone system-agnostic `mzd-boot` guide (`Hold Back`, `★` default, live USB hotplug, `~10–25 s` atomic OS swaps, `Restore Factory` & `MZD_RECOVERY/` power-cut safety) |
 | **[`docs/FACTORY_RECOVERY.md`](docs/FACTORY_RECOVERY.md)** | Power-cut impact matrix & complete 3-path recovery guide (`MZD_RECOVERY/` USB Resume, `Hold Back` → `Restore Factory`, and official Mazda `.up` firmware recovery) |
@@ -73,9 +73,9 @@ Paste into **Claude Code**, **Codex**, or **Antigravity**:
 
 | Repository | Role |
 | --- | --- |
-| **[`aeharding/mzd-kit`](https://github.com/aeharding/mzd-kit)** *(this repo)* | Reusable Mazda Connect Gen-1 platform (`boot/`, `bsp/`, `mzdd/`, `sdk/`, `mzd-vm`, `mzd-pack`) |
-| **[`aeharding/greenlight`](https://github.com/aeharding/greenlight)** | Flagship daily-driver infotainment OS built as a Guest on `mzd-kit` |
-| **[`aeharding/cprxd`](https://github.com/aeharding/cprxd)** | Standalone, head-unit-agnostic GPL-3.0 Wireless CarPlay receiver (optional sidecar layer) |
+| **[`OpenMZD/mzd-kit`](https://github.com/OpenMZD/mzd-kit)** *(this repo)* | Reusable Mazda Connect Gen-1 platform (`boot/`, `bsp/`, `mzdd/`, `sdk/`, `mzd-vm`, `mzd-pack`) |
+| **[`OpenMZD/greenlight`](https://github.com/OpenMZD/greenlight)** | Flagship daily-driver infotainment OS built as a Guest on `mzd-kit` |
+| **[`OpenMZD/cprxd`](https://github.com/OpenMZD/cprxd)** | Standalone, head-unit-agnostic GPL-3.0 Wireless CarPlay receiver (optional sidecar layer) |
 
 ## Safety & License
 

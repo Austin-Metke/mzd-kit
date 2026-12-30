@@ -238,7 +238,7 @@ pub enum WireRef {
         doc_rel_path: &'static str,
         site_anchor: Option<&'static str>,
     },
-    /// GitHub tracking issue in `aeharding/mzd-kit`.
+    /// GitHub tracking issue in `OpenMZD/mzd-kit`.
     Issue { label: &'static str, number: u32 },
 }
 
@@ -1183,7 +1183,7 @@ pub const fn capability_entry(id: CapabilityId) -> CapabilityEntry {
             direction: CapabilityDirection::Bidirectional,
             status: VerificationStatus::VerifiedOnCar,
             notes: "Add open-source Wireless CarPlay as an optional plug-in layer alongside your OS, with touch, Commander knob, night mode, phone calls, and audio routing.",
-            tech_note: "Optional pinned `aeharding/cprxd` sidecar quarantined in `/run/cprxd/{control,hid}.sock` (zero JSON in `/run/mzd/*`); streams H.264 to `/run/mzd/vpu-stream.sock`.",
+            tech_note: "Optional pinned `OpenMZD/cprxd` sidecar quarantined in `/run/cprxd/{control,hid}.sock` (zero JSON in `/run/mzd/*`); streams H.264 to `/run/mzd/vpu-stream.sock`.",
             wire_ref: WireRef::Protocol {
                 label: "PROTOCOL_V1 §8",
                 protocol_anchor: "8-optional-external-carplay-sidecar-runcprxd-quarantined-outside-mzd-kit",

@@ -1,8 +1,8 @@
 # `mzd-pack`
 
-Zero-kernel-compile, sub-second Guest & composable sidecar overlay packer for **Gen-1 Mazda Connect** ([`aeharding/mzd-kit`](https://github.com/aeharding/mzd-kit)).
+Zero-kernel-compile, sub-second Guest & composable sidecar overlay packer for **Gen-1 Mazda Connect** ([`OpenMZD/mzd-kit`](https://github.com/OpenMZD/mzd-kit)).
 
-Combines a cryptographically pinned `mzd-kit-base-<ver>.tar.zst` (verified against `mzd-kit.lock`) with a compiled ARMv7 Guest binary, optional `[[layers]]` sidecars (such as [`aeharding/cprxd`](https://github.com/aeharding/cprxd)), and assets declared in `mzd-guest.toml`, producing verified FAT32 **Live-USB** / **Two-Stage `p3`/`p4`** dual-boot bundles in under a second (requires host `zstd`: `brew install zstd` or `sudo apt install zstd`).
+Combines a cryptographically pinned `mzd-kit-base-<ver>.tar.zst` (verified against `mzd-kit.lock`) with a compiled ARMv7 Guest binary, optional `[[layers]]` sidecars (such as [`OpenMZD/cprxd`](https://github.com/OpenMZD/cprxd)), and assets declared in `mzd-guest.toml`, producing verified FAT32 **Live-USB** / **Two-Stage `p3`/`p4`** dual-boot bundles in under a second (requires host `zstd`: `brew install zstd` or `sudo apt install zstd`).
 
 ## Install
 
@@ -22,7 +22,7 @@ mzd-pack lock --base mzd-kit-base-0.4.9.tar.zst --kit-version 0.4.9 \
 # mzd-pack lock --base mzd-kit-base-0.4.9.tar.zst --kit-version 0.4.9 \
 #   --layer cprxd=cprxd-layer-0.4.8.tar.zst --out mzd-kit.lock
 # (Prebuilt `cprxd-sim-macos-arm64` and `cprxd-sim-linux-x86_64` host binaries are also published on
-# aeharding/cprxd Releases for instant local `--sim` Wireless CarPlay testing alongside `mzd-vm`.)
+# OpenMZD/cprxd Releases for instant local `--sim` Wireless CarPlay testing alongside `mzd-vm`.)
 
 # 2. Pack your ARMv7 Guest binary onto a FAT32 Live-USB / Two-Stage Install folder (< 1 s)
 mzd-pack pack --guest mzd-guest.toml --lock mzd-kit.lock \

@@ -3057,7 +3057,7 @@ pub enum WireRef {
     Protocol { label: &'static str, protocol_anchor: &'static str, site_anchor: &'static str },
     /// Companion guide relative to `docs/` (with optional site anchor).
     Doc { label: &'static str, doc_rel_path: &'static str, site_anchor: Option<&'static str> },
-    /// GitHub tracking issue in `aeharding/mzd-kit`.
+    /// GitHub tracking issue in `OpenMZD/mzd-kit`.
     Issue { label: &'static str, number: u32 },
 }
 ```

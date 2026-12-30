@@ -1,6 +1,6 @@
 # `mzd-display`
 
-Zero-opinion, zero-X11 display surface for [`mzd-kit`](https://github.com/aeharding/mzd-kit) Guests.
+Zero-opinion, zero-X11 display surface for [`mzd-kit`](https://github.com/OpenMZD/mzd-kit) Guests.
 
 Write **one** renderer that runs identically both on physical Mazda Connect Gen-1 hardware (`800×480 @ 60 Hz` 7″ LVDS on `$MZD_DRM_DEVICE`) and locally inside `mzd-vm` (`$MZD_SIM_DISPLAY_SHM`), with zero windowing chrome, zero X11 / XWayland dependencies, zero build-time Mesa/EGL `.so` links, and zero hot-loop heap allocations.
 
