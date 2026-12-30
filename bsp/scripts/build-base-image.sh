@@ -363,8 +363,8 @@ Options:
                                type=0 zImage + imx6q-mazda-cmu-fastboot.dtb (usdhc3 guarded by kernel-hard-RO
                                mazda,boot1-only-rw) + external type=1 Zstd initrd (.cpio.zst). Default SD-only
                                builds NEVER enable usdhc3 or CONFIG_ARM_ATAG_DTB_COMPAT.
-  --option-a2-bin <PATH>       Optional prebuilt static ARMv7 musl option-a2-ffx00 binary staged into
-                               /bin/option-a2-ffx00 for --fastboot-emmc-boot1 (else auto-built from boot/crates/mzd-option-a2-ffx00).
+  --option-a2-bin <PATH>       Optional prebuilt static ARMv7 musl option-a2-ffx00 binary packed strictly into
+                               stage2-overlay.cpio.gz (/mzd-boot) for --fastboot-emmc-boot1 (never staged into runtime rootfs; else auto-built from boot/crates/mzd-option-a2-ffx00).
   --mzd-boot-bin <PATH>        Optional prebuilt ARMv7 mzd-boot binary staged into /bin/mzd-boot (else built from boot/crates/mzd-boot-cli).
   --mzdd-bin <PATH>            Optional prebuilt ARMv7 mzdd HAL daemon staged into /bin/mzdd (else built if mzdd/crates/mzdd exists).
   --guest-overlay <DIR>        Optional guest rootfs overlay directory staged into the base initramfs.

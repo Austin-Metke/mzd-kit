@@ -5,10 +5,12 @@
 
 use crate::bundle_kexec::run_verify_bundle;
 use crate::menu_args::parse_menu_args;
-use crate::menu_cmd::{
-    build_uninstall_carrier_args, resolve_usb_stock_toob_fallback_dst, should_cancel_exit_to_stock,
-};
+use crate::menu_cmd::{resolve_usb_stock_toob_fallback_dst, should_cancel_exit_to_stock};
 use crate::mzb1_cmd::persist_default_os_to_mzb1;
+use crate::uninstall_handoff::{
+    arm_stage2_restore_handoff, build_uninstall_carrier_args, find_stage2_overlay_in_dir,
+    resolve_p4_mzd_boot_dir, stage_stage2_overlay_to_ram, validate_stage2_overlay_file,
+};
 use crate::{run, EXIT_DEFERRED_ON_REVERSE, POST_SWITCH_ROOT_STOCK_TOOB_PATH};
 use mzd_boot_kexec::fdt::FDT_MAGIC;
 use mzd_boot_kexec::sha256::Sha256;
@@ -613,15 +615,125 @@ fn cli_os_meta_menu_rendering_and_retired_boot_state_fail_closed() {
 #[test]
 fn uninstall_carrier_args_always_route_two_stage_path_a_uninstall() {
     let stock = Path::new("/run/mzd-boot/ffx00-stock.bin");
-    let a2 = Path::new("/bin/option-a2-ffx00");
+    let ov = Path::new("/run/mzd-boot/stage2-overlay-uninstall.bin");
     let scratch = Path::new("/dev/sda1");
 
-    let pa = build_uninstall_carrier_args(stock, a2, "Greenlight 0.5.0", Some(scratch));
+    let pa = build_uninstall_carrier_args(stock, ov, "Greenlight 0.5.0", Some(scratch));
+    assert!(pa.windows(2).any(|w| w
+        == [
+            "--stage2-overlay",
+            "/run/mzd-boot/stage2-overlay-uninstall.bin"
+        ]));
     assert!(pa
         .windows(2)
-        .any(|w| w == ["--flash-helper-action", "path-a-uninstall"]));
+        .any(|w| w == ["--stage2-action", "path-a-uninstall"]));
     assert!(pa.windows(2).any(|w| w == ["--scratch-dev", "/dev/sda1"]));
+    assert!(!pa.iter().any(|a| a == "--option-a2-bin"));
+    assert!(!pa.iter().any(|a| a == "--flash-helper-action"));
     assert!(!pa.iter().any(|a| a == "--restore-erased-fill"));
+}
+
+#[test]
+fn menu_args_retires_option_a2_bin_and_accepts_stage2_overlay() {
+    let err = parse_menu_args(&s(&["--option-a2-bin", "/bin/option-a2-ffx00"]))
+        .err()
+        .expect("--option-a2-bin must fail closed");
+    assert!(err.contains("retired"), "got: {err}");
+    assert!(err.contains("--stage2-overlay"), "got: {err}");
+
+    let parsed = parse_menu_args(&s(&[
+        "--stage2-overlay",
+        "/mnt/p3/mzd-boot/factory/stage2-overlay.cpio.gz",
+    ]))
+    .expect("--stage2-overlay must parse cleanly");
+    assert_eq!(
+        parsed.storage.stage2_overlay.as_deref(),
+        Some(Path::new("/mnt/p3/mzd-boot/factory/stage2-overlay.cpio.gz"))
+    );
+}
+
+#[test]
+fn stage2_overlay_discovery_ram_staging_and_mzb1_restore_handoff() {
+    let dir = mktemp("stage2-uninstall-handoff");
+    let factory_dir = dir.join("p3/mzd-boot/factory");
+    fs::create_dir_all(&factory_dir).unwrap();
+
+    // 1. Missing overlay fails closed.
+    assert!(find_stage2_overlay_in_dir(&dir.join("p3")).is_err());
+
+    // 2. Bad magic or undersized overlay fails closed.
+    let gz_ov = factory_dir.join("stage2-overlay.cpio.gz");
+    fs::write(&gz_ov, b"NOT_GZIP_OR_CPIO_123456").unwrap();
+    assert!(validate_stage2_overlay_file(&gz_ov).is_err());
+    assert!(find_stage2_overlay_in_dir(&dir.join("p3")).is_err());
+
+    // 3. Valid gzipped overlay is discovered and staged to RAM without following symlinks.
+    let mut valid_gz = vec![0x1f, 0x8b, 0x08, 0x00];
+    valid_gz.extend_from_slice(&[0x5Au8; 64]);
+    fs::write(&gz_ov, &valid_gz).unwrap();
+    assert_eq!(find_stage2_overlay_in_dir(&dir.join("p3")).unwrap(), gz_ov);
+
+    let ram_dst = dir.join("run/stage2-overlay-uninstall.bin");
+    let staged = stage_stage2_overlay_to_ram(&gz_ov, &ram_dst).unwrap();
+    assert_eq!(staged, ram_dst);
+    assert_eq!(fs::read(&ram_dst).unwrap(), valid_gz);
+
+    // Symlink at RAM destination or source MUST fail closed.
+    let decoy = dir.join("outside.bin");
+    fs::write(&decoy, b"keep-me").unwrap();
+    let sym_dst = dir.join("run/sym-dst.bin");
+    std::os::unix::fs::symlink(&decoy, &sym_dst).unwrap();
+    assert!(stage_stage2_overlay_to_ram(&gz_ov, &sym_dst).is_err());
+    assert_eq!(fs::read(&decoy).unwrap(), b"keep-me");
+
+    // 4. Uncompressed SVR4 newc `.cpio` fallback works when `.cpio.gz` is absent.
+    fs::remove_file(&gz_ov).unwrap();
+    let raw_ov = factory_dir.join("stage2-overlay.cpio");
+    let mut valid_newc = b"070701".to_vec();
+    valid_newc.extend_from_slice(&[b'0'; 64]);
+    fs::write(&raw_ov, &valid_newc).unwrap();
+    assert_eq!(find_stage2_overlay_in_dir(&dir.join("p3")).unwrap(), raw_ov);
+
+    // 5. Fallback MZB1 + p4:/mzd-boot/next-action = confirm-restore handoff (zero Stock TOOB).
+    let p4_mb = dir.join("p4/mzd-boot");
+    let p4_os = p4_mb.join("os");
+    fs::create_dir_all(&p4_os).unwrap();
+    let meta_path = p4_os.join("meta.toml");
+    fs::write(&meta_path, "schema = 1\nname = \"Greenlight\"\n").unwrap();
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(&meta_path)),
+        Some(p4_mb.clone())
+    );
+
+    let boot1 = dir.join("boot1.img");
+    fs::write(&boot1, vec![0u8; 4 * 1024 * 1024]).unwrap();
+    // Blank boot1 (no MZB1) MUST fail closed BEFORE writing `next-action`.
+    assert!(arm_stage2_restore_handoff(&boot1, true, &p4_mb).is_err());
+    assert!(!p4_mb.join("next-action").exists());
+
+    let init_blk = Mzb1ControlBlock {
+        seq: 5,
+        next_action: Mzb1NextAction::None,
+        ..Mzb1ControlBlock::default()
+    };
+    write_mzb1_atomic_to_boot1(&boot1, &init_blk, true).unwrap();
+
+    arm_stage2_restore_handoff(&boot1, true, &p4_mb).expect("arm confirm-restore handoff");
+    assert_eq!(
+        fs::read_to_string(p4_mb.join("next-action")).unwrap(),
+        "confirm-restore\n"
+    );
+    let after = read_mzb1_from_boot1(&boot1, true).unwrap().unwrap();
+    assert_eq!(after.block.next_action, Mzb1NextAction::BootMenu);
+    assert_eq!(after.block.seq, 6);
+
+    // Symlinked `next-action` target MUST fail closed without clobbering outside file.
+    fs::remove_file(p4_mb.join("next-action")).unwrap();
+    std::os::unix::fs::symlink(&decoy, p4_mb.join("next-action")).unwrap();
+    assert!(arm_stage2_restore_handoff(&boot1, true, &p4_mb).is_err());
+    assert_eq!(fs::read(&decoy).unwrap(), b"keep-me");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

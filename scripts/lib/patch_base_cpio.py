@@ -48,16 +48,18 @@ INITRAMFS_BIN_MAP: dict[str, tuple[str, int]] = {
     "mzd-cam": ("usr/bin/mzd-cam", 0o100755),
     "mzd-boot": ("bin/mzd-boot", 0o100755),
     "mzd-carrier": ("bin/mzd-carrier", 0o100755),
-    "option-a2-ffx00": ("bin/option-a2-ffx00", 0o100755),
 }
 
 # Stage 2 overlay (`/mzd-boot` PID-1 under Stock Linux 3.0.35) carries static ARMv7 musl
 # `option-a2-ffx00` at `/mzd-boot` and `mzd-carrier` at `/bin/mzd-carrier`
 # (matching `bsp/scripts/build-base-image.sh::build_stage2_overlay_cpio_gz`).
+# `option-a2-ffx00` is strictly Stage-2-only and is NEVER injected into the runtime initramfs.
 STAGE2_OVERLAY_BIN_MAP: dict[str, tuple[str, int]] = {
     "option-a2-ffx00": ("mzd-boot", 0o100755),
     "mzd-carrier": ("bin/mzd-carrier", 0o100755),
 }
+
+ALLOWED_BINS = frozenset(INITRAMFS_BIN_MAP) | frozenset(STAGE2_OVERLAY_BIN_MAP)
 
 # Matches `bsp/scripts/lib/base-image-container-pack.sh`: `/init` plus every
 # `*.sh` helper script under `bsp/mazda-gen1/init/` staged into `/etc/mzd/init/`.
@@ -402,10 +404,10 @@ def collect_replacements(
             if name == "SHA256SUMS":
                 continue
             full = os.path.join(bins_dir, name)
-            if name not in INITRAMFS_BIN_MAP:
+            if name not in ALLOWED_BINS:
                 raise ValueError(
                     f"unrecognized file in --bins-dir: {name!r} "
-                    f"(allowed: {', '.join(sorted(INITRAMFS_BIN_MAP))})"
+                    f"(allowed: {', '.join(sorted(ALLOWED_BINS))})"
                 )
             data = read_regular_no_symlink(full)
             verify_arm32_elf(full, data, require_static=(name in STATIC_MUSL_BINS))
@@ -419,8 +421,9 @@ def collect_replacements(
             )
 
         for name, data in found_bins.items():
-            dst_path, mode = INITRAMFS_BIN_MAP[name]
-            initramfs_repl[dst_path] = (data, mode)
+            if name in INITRAMFS_BIN_MAP:
+                dst_path, mode = INITRAMFS_BIN_MAP[name]
+                initramfs_repl[dst_path] = (data, mode)
             if name in STAGE2_OVERLAY_BIN_MAP:
                 s2_path, s2_mode = STAGE2_OVERLAY_BIN_MAP[name]
                 stage2_repl[s2_path] = (data, s2_mode)
@@ -443,7 +446,7 @@ def collect_replacements(
                 INIT_SCRIPT_MODE,
             )
 
-    if not initramfs_repl:
+    if not initramfs_repl and not stage2_repl:
         raise ValueError("nothing to patch: supply at least one binary in --bins-dir or script in --init-dir")
 
     return initramfs_repl, stage2_repl
@@ -626,26 +629,26 @@ def patch_base_bundle(
     if ir_rel not in members:
         raise ValueError(f"base bundle missing initramfs member {ir_rel!r}")
 
-    raw_cpio, ir_fmt = decompress_blob(members[ir_rel], ir_rel)
-    entries = parse_newc_cpio(raw_cpio)
-    if not include_bench_tools:
-        existing_ir_norms = {normalize_cpio_path(e.raw_name) for e in entries}
-        initramfs_repl = {
-            k: v
-            for k, v in initramfs_repl.items()
-            if k not in BENCH_ONLY_INITRAMFS_PATHS or k in existing_ir_norms
-        }
-        if not initramfs_repl:
-            raise ValueError(
-                "nothing to patch after filtering bench-only tools (pass --include-bench-tools to inject usr/bin/mzd-check)"
-            )
-    patched_entries, actions = patch_cpio_entries(entries, initramfs_repl)
-    new_cpio = build_newc_cpio(patched_entries)
-    new_ir_bytes = compress_blob(new_cpio, ir_fmt)
-
-    members[ir_rel] = new_ir_bytes
-    ir_meta["bytes"] = len(new_ir_bytes)
-    ir_meta["sha256"] = sha256_bytes(new_ir_bytes)
+    actions: list[str] = []
+    ir_entries_count: int | None = None
+    if initramfs_repl:
+        raw_cpio, ir_fmt = decompress_blob(members[ir_rel], ir_rel)
+        entries = parse_newc_cpio(raw_cpio)
+        if not include_bench_tools:
+            existing_ir_norms = {normalize_cpio_path(e.raw_name) for e in entries}
+            initramfs_repl = {
+                k: v
+                for k, v in initramfs_repl.items()
+                if k not in BENCH_ONLY_INITRAMFS_PATHS or k in existing_ir_norms
+            }
+        if initramfs_repl:
+            patched_entries, actions = patch_cpio_entries(entries, initramfs_repl)
+            new_cpio = build_newc_cpio(patched_entries)
+            new_ir_bytes = compress_blob(new_cpio, ir_fmt)
+            members[ir_rel] = new_ir_bytes
+            ir_meta["bytes"] = len(new_ir_bytes)
+            ir_meta["sha256"] = sha256_bytes(new_ir_bytes)
+            ir_entries_count = len(patched_entries)
 
     s2_actions: list[str] = []
     if stage2_repl and "stage2_overlay" in components:
@@ -663,16 +666,23 @@ def patch_base_bundle(
                 s2_meta["bytes"] = len(new_s2_bytes)
                 s2_meta["sha256"] = sha256_bytes(new_s2_bytes)
 
+    if not actions and not s2_actions:
+        raise ValueError(
+            "nothing to patch (bench-only tools require --include-bench-tools; Stage-2-only binaries require stage2_overlay in manifest.json)"
+        )
+
     members["manifest.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(
         "utf-8"
     )
     write_base_tar(out_path, prefix, members)
 
     out_sha = sha256_bytes(read_regular_no_symlink(out_path))
+    entries_desc = f"entries={ir_entries_count}" if ir_entries_count is not None else "entries=unchanged"
+    patched_desc = ",".join(actions) if actions else "none"
     print(
         f"MZD_PATCH_BASE_OK: out={out_path} sha256={out_sha} "
-        f"initramfs={ir_rel}({len(new_ir_bytes)}B) "
-        f"entries={len(patched_entries)} patched={','.join(actions)}"
+        f"initramfs={ir_rel}({len(members[ir_rel])}B) "
+        f"{entries_desc} patched={patched_desc}"
         + (f" stage2_patched={','.join(s2_actions)}" if s2_actions else "")
     )
     return 0

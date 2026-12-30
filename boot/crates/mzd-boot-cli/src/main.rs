@@ -12,6 +12,7 @@ mod menu_cmd;
 mod menu_dump;
 mod mzb1_cmd;
 mod plan;
+mod uninstall_handoff;
 mod usb_prompt;
 
 #[cfg(test)]
@@ -48,7 +49,7 @@ pub(crate) fn print_usage() {
                          [--installed-name <NAME>] [--installed-version <VER>] [--usb-name <NAME>] [--usb-version <VER>]\n\
                          [--first-install] [--installed-boot-sha256 <HEX>] [--usb-boot-sha256 <HEX>] [--usb-boot-version <VER>]\n\
                          [--default-os <custom|stock>] [--scratch-ready <none|usb|sd>] [--no-scratch-gate]\n\
-                         [--stock-toob <PATH>] [--carrier-bin <PATH>] [--option-a2-bin <PATH>] [--drm-device <PATH>]\n\
+                         [--stock-toob <PATH>] [--carrier-bin <PATH>] [--stage2-overlay <PATH>] [--drm-device <PATH>]\n\
                          [--dump-png <PATH> --screen <main|recovery|usb|confirm-uninstall|confirm-install|popup|first-install|installing|upgrading|uninstalling> [--focus <N>] [--step <N>] [--pct <N>] [--eta-secs <N>] [--paused]]\n\
            mzd-boot usb-prompt --stdin-keys --no-hw-io --bundle-dir <DIR> [--os-name <NAME>] [--os-version <VER>]\n\
                                [--installed-name <NAME>] [--installed-version <VER>] [--stock-toob <PATH>] [--drm-device <PATH>]\n\

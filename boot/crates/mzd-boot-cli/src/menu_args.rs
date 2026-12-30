@@ -43,7 +43,7 @@ pub(crate) struct MenuStoragePaths {
     pub(crate) no_scratch_gate: bool,
     pub(crate) stock_toob: PathBuf,
     pub(crate) carrier_bin: PathBuf,
-    pub(crate) option_a2_bin: PathBuf,
+    pub(crate) stage2_overlay: Option<PathBuf>,
     pub(crate) drm_device: Option<PathBuf>,
 }
 
@@ -114,7 +114,7 @@ impl Default for MenuCliArgs {
                 no_scratch_gate: false,
                 stock_toob: PathBuf::from(DEFAULT_STOCK_TOOB_PATH),
                 carrier_bin: PathBuf::from("/bin/mzd-carrier"),
-                option_a2_bin: PathBuf::from("/bin/option-a2-ffx00"),
+                stage2_overlay: None,
                 drm_device: None,
             },
             dump: DumpPngArgs {
@@ -228,10 +228,14 @@ fn parse_storage_and_dump_flag(
             parsed.storage.carrier_bin = PathBuf::from(require_str(flag, next)?);
             Ok(Some(2))
         }
-        "--option-a2-bin" => {
-            parsed.storage.option_a2_bin = PathBuf::from(require_str(flag, next)?);
+        "--stage2-overlay" => {
+            parsed.storage.stage2_overlay = Some(PathBuf::from(require_str(flag, next)?));
             Ok(Some(2))
         }
+        "--option-a2-bin" => Err(
+            "--option-a2-bin is retired in mzd-boot menu (Two-Stage Restore Factory routes through Stage 2 / p3:/mzd-boot/factory/stage2-overlay.cpio.gz; pass --stage2-overlay <PATH> to override)"
+                .to_string(),
+        ),
         "--drm-device" => {
             parsed.storage.drm_device = Some(PathBuf::from(require_str(flag, next)?));
             Ok(Some(2))

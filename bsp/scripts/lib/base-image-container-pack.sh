@@ -198,14 +198,15 @@ if os.environ.get("INCLUDE_SLIM_RADIO", "1") == "1":
     ]
     if leaked:
         raise SystemExit("ERROR: Slim radio gate violated: bloated tools/libs leaked into initramfs: " + " ".join(sorted(set(leaked))))
-# bluetoothctl was replaced by pure-Rust `mzdctl bt info` over mzdd IPC; forbid readline/tinfo unconditionally.
-always_forbidden = ("bluetoothctl", "libreadline", "libtinfo")
+# bluetoothctl was replaced by pure-Rust `mzdctl bt info`; option-a2-ffx00 lives strictly in
+# stage2-overlay.cpio.gz (/mzd-boot) and never in the runtime OS initramfs.
+always_forbidden = ("bluetoothctl", "libreadline", "libtinfo", "option-a2-ffx00")
 retired_leaked = [
     os.path.basename(e) for e in elfs
     if any(os.path.basename(e).startswith(pfx) for pfx in always_forbidden)
 ]
 if retired_leaked:
-    raise SystemExit("ERROR: Retired BT CLI / readline libs leaked into initramfs: " + " ".join(sorted(set(retired_leaked))))
+    raise SystemExit("ERROR: Retired/Stage-2-only binaries or libs leaked into runtime initramfs: " + " ".join(sorted(set(retired_leaked))))
 if os.environ.get("GREENLIGHT_BENCH_MODE", "0") != "1":
     bench_leaked = [os.path.basename(e) for e in elfs if os.path.basename(e) == "mzd-check"]
     if bench_leaked:

@@ -7,6 +7,7 @@
 use crate::menu_args::{parse_menu_args, MenuCliArgs};
 use crate::menu_dump::run_menu_dump_png;
 use crate::mzb1_cmd::persist_default_os_to_mzb1;
+use crate::uninstall_handoff::{execute_two_stage_uninstall, TwoStageUninstallRequest};
 use crate::{
     print_usage, read_installed_os_name_and_version, resolve_stock_toob_default, version_badge,
     CmdResult, EXIT_DEFERRED_ON_REVERSE, POST_SWITCH_ROOT_STOCK_TOOB_PATH,
@@ -273,8 +274,7 @@ pub(crate) fn run_menu(args: &[String]) -> Result<CmdResult, String> {
             action.clone(),
             &installed_base_name,
             &effective_stock_toob,
-            &parsed.storage.carrier_bin,
-            &parsed.storage.option_a2_bin,
+            &parsed.storage,
             outcome.scratch_dev.as_deref(),
         );
         match res {
@@ -299,30 +299,6 @@ pub(crate) fn run_menu(args: &[String]) -> Result<CmdResult, String> {
     }
 }
 
-pub(crate) fn build_uninstall_carrier_args(
-    stock_toob: &Path,
-    option_a2_bin: &Path,
-    installed_name: &str,
-    scratch_dev: Option<&Path>,
-) -> Vec<String> {
-    let mut args = vec![
-        "kexec-stock".to_string(),
-        "--ffx00-image".to_string(),
-        stock_toob.to_string_lossy().into_owned(),
-        "--flash-helper-action".to_string(),
-        "path-a-uninstall".to_string(),
-        "--option-a2-bin".to_string(),
-        option_a2_bin.to_string_lossy().into_owned(),
-        "--os-name".to_string(),
-        installed_name.to_string(),
-    ];
-    if let Some(dev) = scratch_dev {
-        args.push("--scratch-dev".to_string());
-        args.push(dev.to_string_lossy().into_owned());
-    }
-    args
-}
-
 fn try_force_reboot() -> bool {
     let _ = Command::new("sync").status();
     Command::new("/bin/busybox")
@@ -339,8 +315,7 @@ fn execute_standalone_menu_action(
     action: MenuAction,
     installed_name: &str,
     stock_toob: &Path,
-    carrier_bin: &Path,
-    option_a2_bin: &Path,
+    storage: &crate::menu_args::MenuStoragePaths,
     scratch_dev: Option<&Path>,
 ) -> Result<CmdResult, String> {
     match action {
@@ -403,29 +378,18 @@ fn execute_standalone_menu_action(
             "Install and update run exclusively from Stage 2 mzd-boot (Boot Options -> Install)"
                 .to_string(),
         ),
-        MenuAction::UninstallStock => {
-            if !Path::new("/dev/mmcblk0p4").exists() {
-                return Err(
-                    "Refusing restore: Two-Stage /dev/mmcblk0p4 not present (legacy Split-TOOB retired)"
-                        .to_string(),
-                );
-            }
-            let args = build_uninstall_carrier_args(
-                stock_toob,
-                option_a2_bin,
+        MenuAction::UninstallStock => execute_two_stage_uninstall(
+            &TwoStageUninstallRequest {
                 installed_name,
+                stock_toob,
+                carrier_bin: &storage.carrier_bin,
+                stage2_overlay_override: storage.stage2_overlay.as_deref(),
+                os_meta_path: storage.os_meta_path.as_deref(),
+                boot1_path: &storage.boot1_path,
+                allow_regular_boot1: storage.allow_regular_boot1,
                 scratch_dev,
-            );
-            let status = Command::new(carrier_bin)
-                .args(&args)
-                .status()
-                .map_err(|e| format!("spawn {}: {e}", carrier_bin.display()))?;
-            if !status.success() {
-                return Err(format!(
-                    "carrier uninstall kexec failed with status {status}"
-                ));
-            }
-            Ok(CmdResult::ok("MENU_ACTION: uninstall_stock".to_string()))
-        }
+            },
+            try_force_reboot,
+        ),
     }
 }

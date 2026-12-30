@@ -110,6 +110,20 @@ pub fn blank_lvds_backlight_write_only() {
     gpio_lvds::blank_lvds_backlight_write_only_linux();
 }
 
+/// Mount an ext4 block device strictly read-only (`MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC |
+/// MS_NOATIME | MS_NODIRATIME`), rejecting symlinked device or mountpoint paths fail-closed.
+pub fn mount_ext4_ro(dev: &Path, mnt: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_ffi::mount_ext4_ro_linux(dev, mnt)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (dev, mnt);
+        Err("mount_ext4_ro requires Linux".to_string())
+    }
+}
+
 /// Direct Linux `mount(NULL, mnt, NULL, MS_REMOUNT | ..., NULL)` helper for `mmcblk0p3`
 /// (bypasses BusyBox `/etc/fstab` lookup and preserves `exec` permissions — never sets `MS_NOEXEC`).
 pub fn remount_p3_mountpoint(mnt: &Path, rw: bool, sync_io: bool) -> Result<(), String> {

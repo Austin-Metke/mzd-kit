@@ -162,16 +162,15 @@ AutoEnable = true
 BTEOF
 chmod 644 "$STAGE/etc/bluetooth/main.conf"
 
-# In Phase 2B Fast-Boot mode (mzd-boot Split-TOOB), also embed static musl option-a2-ffx00 in type=1 initrd!
+# In Fast-Boot mode (Two-Stage mzd-boot), validate static musl /preview/option-a2-ffx00 for
+# stage2-overlay.cpio.gz (/mzd-boot) WITHOUT duplicating it into the runtime initramfs ($STAGE).
 if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
   if [ ! -f /preview/option-a2-ffx00 ] || [ -L /preview/option-a2-ffx00 ]; then
     echo "ERROR: --fastboot-emmc-boot1 requires static ARMv7 musl /preview/option-a2-ffx00 (pass --option-a2-bin <MUSL_BIN>)!" >&2
     exit 1
   fi
-  cp -f /preview/option-a2-ffx00 "$STAGE/bin/option-a2-ffx00"
-  chmod 755 "$STAGE/bin/option-a2-ffx00"
-  # Fail-closed static ARM32 ELF gate (matches #53 mzd-carrier validate_flash_helper_elf: 0 PT_INTERP, 0 DT_NEEDED!)
-  python3 - "$STAGE/bin/option-a2-ffx00" << "A2_STAGE_PYEOF"
+  # Fail-closed static ARM32 ELF gate (0 PT_INTERP, 0 DT_NEEDED)
+  python3 - /preview/option-a2-ffx00 << "A2_STAGE_PYEOF"
 import struct, subprocess, sys
 p = sys.argv[1]
 data = open(p, "rb").read()
@@ -191,7 +190,7 @@ out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-d", p], text=Tru
 needed = [line.split("[")[1].split("]")[0] for line in out.splitlines() if "(NEEDED)" in line and "[" in line]
 if needed:
     raise SystemExit(f"ERROR: {p} has DT_NEEDED entries (must be static musl!): {needed}")
-print(f"Fast-Boot /bin/option-a2-ffx00 static ARM32 ELF gate PASS ({len(data)} B, 0 PT_INTERP, 0 DT_NEEDED)")
+print(f"Fast-Boot Stage-2 /preview/option-a2-ffx00 static ARM32 ELF gate PASS ({len(data)} B, 0 PT_INTERP, 0 DT_NEEDED; omitted from runtime rootfs)")
 A2_STAGE_PYEOF
 fi
 

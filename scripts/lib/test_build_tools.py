@@ -50,7 +50,6 @@ class PatchBaseCpioTests(unittest.TestCase):
             pbc.CpioEntry(1, 0o040755, 0, 0, 2, 0, 0, 0, 0, 0, 0, "bin", b""),
             pbc.CpioEntry(2, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, "bin/mzdd", make_arm32_elf(b"OLD_MZDD")),
             pbc.CpioEntry(3, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, "bin/mzd-boot", make_arm32_elf(b"OLD_CLI")),
-            pbc.CpioEntry(4, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, "bin/option-a2-ffx00", make_arm32_elf(b"OLD_A2")),
         ])
         s2_cpio = gzip.compress(
             pbc.build_newc_cpio([
@@ -93,7 +92,8 @@ class PatchBaseCpioTests(unittest.TestCase):
         self.assertEqual(ir_cli["bin/mzd-boot"], new_cli)
         self.assertTrue(s2_cli["mzd-boot"].endswith(b"OLD_S2_A2"))
 
-        # Both mzd-boot + option-a2-ffx00: stage2 /mzd-boot gets option-a2-ffx00; initramfs bin/mzd-boot gets mzd-boot.
+        # Both mzd-boot + option-a2-ffx00: stage2 /mzd-boot gets option-a2-ffx00; initramfs bin/mzd-boot
+        # gets mzd-boot and NEVER gets bin/option-a2-ffx00 injected.
         bins_both = os.path.join(self.tmp, "bins-both")
         os.makedirs(bins_both)
         write_bytes(os.path.join(bins_both, "mzd-boot"), new_cli)
@@ -104,8 +104,20 @@ class PatchBaseCpioTests(unittest.TestCase):
         ir_both = {e.raw_name: e.data for e in pbc.parse_newc_cpio(m_both["initramfs/base.cpio"])}
         s2_both = {e.raw_name: e.data for e in pbc.parse_newc_cpio(gzip.decompress(m_both["stage2/stage2-overlay.cpio.gz"]))}
         self.assertEqual(ir_both["bin/mzd-boot"], new_cli)
-        self.assertEqual(ir_both["bin/option-a2-ffx00"], new_a2)
+        self.assertNotIn("bin/option-a2-ffx00", ir_both)
         self.assertEqual(s2_both["mzd-boot"], new_a2)
+
+        # Stage-2-only option-a2-ffx00 patch updates stage2 /mzd-boot cleanly and leaves initramfs byte-identical.
+        bins_a2 = os.path.join(self.tmp, "bins-a2-only")
+        os.makedirs(bins_a2)
+        write_bytes(os.path.join(bins_a2, "option-a2-ffx00"), new_a2)
+        out_a2 = os.path.join(self.tmp, "out-a2-only.tar")
+        _, m_orig = pbc.read_base_tar(base_tar)
+        self.assertEqual(pbc.patch_base_bundle(base_tar, bins_a2, None, out_a2), 0)
+        _, m_a2 = pbc.read_base_tar(out_a2)
+        self.assertEqual(m_a2["initramfs/base.cpio"], m_orig["initramfs/base.cpio"])
+        s2_a2 = {e.raw_name: e.data for e in pbc.parse_newc_cpio(gzip.decompress(m_a2["stage2/stage2-overlay.cpio.gz"]))}
+        self.assertEqual(s2_a2["mzd-boot"], new_a2)
 
     def test_anti_skew_refuses_mzdd_without_mzdctl(self) -> None:
         base_tar = self._make_two_stage_base()

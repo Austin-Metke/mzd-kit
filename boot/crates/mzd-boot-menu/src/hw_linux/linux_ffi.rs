@@ -417,6 +417,50 @@ pub(super) fn statvfs_free_bytes(dir: &Path) -> Option<u64> {
     Some(st.f_bavail.saturating_mul(unit))
 }
 
+pub(super) fn mount_ext4_ro_linux(dev: &Path, mnt: &Path) -> Result<(), String> {
+    let dev_meta =
+        fs::symlink_metadata(dev).map_err(|e| format!("lstat {} failed: {e}", dev.display()))?;
+    if dev_meta.file_type().is_symlink() || !dev_meta.file_type().is_block_device() {
+        return Err(format!(
+            "refusing non-block or symlink device {}",
+            dev.display()
+        ));
+    }
+    let mnt_meta =
+        fs::symlink_metadata(mnt).map_err(|e| format!("lstat {} failed: {e}", mnt.display()))?;
+    if mnt_meta.file_type().is_symlink() || !mnt_meta.file_type().is_dir() {
+        return Err(format!(
+            "refusing non-directory or symlink mountpoint {}",
+            mnt.display()
+        ));
+    }
+    let cdev = CString::new(dev.to_string_lossy().as_bytes())
+        .map_err(|_| format!("invalid device path {}", dev.display()))?;
+    let cmnt = CString::new(mnt.to_string_lossy().as_bytes())
+        .map_err(|_| format!("invalid mountpoint path {}", mnt.display()))?;
+    let cfs = CString::new("ext4").map_err(|e| e.to_string())?;
+    let flags = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME | MS_NODIRATIME;
+    // SAFETY: Valid NUL-terminated device, mountpoint, and fstype strings with RO flags.
+    let rc = unsafe {
+        mount(
+            cdev.as_ptr(),
+            cmnt.as_ptr(),
+            cfs.as_ptr(),
+            flags,
+            ptr::null(),
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "mount({}, {}, ext4, ro) failed: {}",
+            dev.display(),
+            mnt.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn remount_p3_mountpoint_linux(
     mnt: &Path,
     rw: bool,

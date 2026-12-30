@@ -28,7 +28,7 @@ if [ -n "$MZD_CARRIER_BIN" ]; then
   echo "Staged prebuilt mzd-carrier binary: $MZD_CARRIER_BIN"
 fi
 
-# Stage optional prebuilt static ARMv7 musl option-a2-ffx00 (for --fastboot-emmc-boot1 zero-USB uninstall)
+# Stage optional prebuilt static ARMv7 musl option-a2-ffx00 (packed strictly into stage2-overlay.cpio.gz:/mzd-boot)
 GREENLIGHT_OPTION_A2_PREBUILT=0
 if [ -n "$GREENLIGHT_OPTION_A2_BIN" ]; then
   dst_a2="$GREENLIGHT_OUT_DIR/option-a2-ffx00"

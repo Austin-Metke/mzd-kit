@@ -44,6 +44,9 @@ fi
 if ! grep -Fq 'usr/bin/bluetoothctl' "${BUILD_ALL[@]}" \
     && grep -Fq '"libreadline"' "${BUILD_ALL[@]}" \
     && grep -Fq '"libtinfo"' "${BUILD_ALL[@]}" \
+    && grep -Fq '"option-a2-ffx00"' "${REPO_DIR}/bsp/scripts/lib/base-image-container-pack.sh" \
+    && ! grep -Fq '$STAGE/bin/option-a2-ffx00' "${BUILD_ALL[@]}" \
+    && grep -Fq 'add_entry("mzd-boot", 0o100755, 1, opt_a2)' "${REPO_DIR}/bsp/scripts/lib/base-image-stage2.sh" \
     && grep -Fq 'usr/bin/media-ctl' "${BUILD_ALL[@]}" \
     && grep -Fq 'usr/bin/mzd-cam' "${BUILD_ALL[@]}" \
     && grep -Fq 'usr/bin/mzd-persist' "${BUILD_ALL[@]}" \
@@ -52,9 +55,9 @@ if ! grep -Fq 'usr/bin/bluetoothctl' "${BUILD_ALL[@]}" \
     && grep -Fq 'etc/bluetooth/main.conf' "${BUILD_ALL[@]}" \
     && grep -Fq 'AutoEnable = true' "${BUILD_ALL[@]}" \
     && grep -Fq 'drive-diag.sh' "${BUILD_ALL[@]}"; then
-    pass "Drive #2: build-base-image.sh drops bluetoothctl/readline/tinfo and stages main.conf (AutoEnable), media-ctl, mzd-cam, mzd-persist & drive-diag.sh (zero legacy symlinks)"
+    pass "Drive #2: build-base-image.sh drops bluetoothctl/readline/tinfo & runtime option-a2-ffx00 (kept strictly in stage2-overlay /mzd-boot) and stages main.conf, media-ctl, mzd-cam, mzd-persist & drive-diag.sh"
 else
-    fail "Drive #2: build-base-image.sh missing required RAM initramfs staging, BlueZ main.conf, slim readline/tinfo guard, or still has legacy greenlight-* symlinks"
+    fail "Drive #2: build-base-image.sh missing required RAM initramfs staging, BlueZ main.conf, slim readline/tinfo or runtime option-a2-ffx00 exclusion guard, or still has legacy greenlight-* symlinks"
 fi
 
 # 13b: P0-C race fix — concurrent ensure_atomic_wifi_psk callers observe the EXACT same PSK & 0600 mode
