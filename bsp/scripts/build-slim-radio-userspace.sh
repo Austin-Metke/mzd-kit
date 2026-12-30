@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Greenlight OS — ARMv7 Slim Radio & D-Bus Userspace Cross-Builder (#50)
+# Greenlight OS: ARMv7 Slim Radio & D-Bus Userspace Cross-Builder (#50)
 #
-# Cross-compiles minimal, stripped ARMv7 hard-float binaries from Debian Bookworm
-# upstream source tarballs inside Docker into a cached overlay directory:
+# Cross-compiles minimal, stripped ARMv7 hard-float binaries from pinned upstream
+# source tarballs inside Docker into a cached overlay directory:
 #   1. `dbus-daemon` + `libdbus-1.so.3` (dbus 1.14.10, --disable-systemd/--disable-selinux/
 #      --disable-apparmor/--disable-libaudit) -> eliminates libsystemd, libgcrypt,
 #      libgpg-error, libzstd, liblz4, libcap, liblzma (~-2.2 MiB uncompressed!).
 #   2. `bluetoothd` (bluez 5.66, --disable-systemd/--disable-udev/--disable-backtrace +
 #      minimal GAP/SDP/RFCOMM/iAP2/GATT daemon, no a2dp/avrcp/hid/obex/mesh/tools) ->
 #      eliminates libdw + libelf + unused profiles (~-1.0 MiB uncompressed!).
-#   3. `hostapd` + `wpa_supplicant` (wpa 2.11, CONFIG_TLS=internal + CONFIG_INTERNAL_LIBTOMMATH +
+#   3. `hostapd` (wpa 2.11, CONFIG_TLS=internal + CONFIG_INTERNAL_LIBTOMMATH +
 #      nl80211/WPA2-PSK/CCMP/802.11n, NO OpenSSL/D-Bus/EAP/RADIUS/VLAN/SAE/WPS) ->
-#      eliminates OpenSSL (libcrypto + libssl) and libnl-route bloat!
-#   4. Standard modern OpenSSH (`sshd`, `sshd-session`, `sshd-auth`, `ssh-keygen`, `sftp-server`,
+#      keeps CarPlay SoftAP strictly lean with zero OpenSSL bloat.
+#   4. `wpa_supplicant` (wpa 2.11, statically linked against lean OpenSSL 3.5.10 LTS
+#      with no-shared/no-module/enable-legacy and -Wl,--gc-sections) -> full WPA2-PSK,
+#      WPA3-SAE + 802.11w PMF, 802.1X EAP-TLS (TLS 1.2 + 1.3, modern PBES2 + legacy
+#      PBES1 PKCS#12 .p12/.pfx, separate PEM chains + encrypted private keys,
+#      domain_suffix_match), and EAP-PEAP + MSCHAPv2 with ZERO libcrypto.so/libssl.so
+#      or external ossl-modules/legacy.so in the initramfs!
+#   5. Standard modern OpenSSH (`sshd`, `sshd-session`, `sshd-auth`, `ssh-keygen`, `sftp-server`,
 #      `scp`; openssh 10.7p2, `--without-openssl --without-zlib --without-pam --without-selinux`) ->
 #      full `ssh-ed25519` + `ssh-ed25519-cert-v01@openssh.com` User CA (`TrustedUserCAKeys` /
 #      `cert-authority`) + `mlkem768x25519-sha256` + `chacha20-poly1305@openssh.com` with ZERO
@@ -45,16 +51,19 @@ JOBS="${JOBS:-}"
 
 DBUS_VER="${DBUS_VER:-1.14.10}"
 BLUEZ_VER="${BLUEZ_VER:-5.66}"
+OPENSSL_VER="${OPENSSL_VER:-3.5.10}"
 WPA_VER="${WPA_VER:-2.11}"
 OPENSSH_VER="${OPENSSH_VER:-10.7p2}"
 
 DBUS_URL="${DBUS_URL:-https://deb.debian.org/debian/pool/main/d/dbus/dbus_${DBUS_VER}.orig.tar.xz}"
 BLUEZ_URL="${BLUEZ_URL:-https://www.kernel.org/pub/linux/bluetooth/bluez-${BLUEZ_VER}.tar.xz}"
+OPENSSL_URL="${OPENSSL_URL:-https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz}"
 WPA_URL="${WPA_URL:-https://deb.debian.org/debian/pool/main/w/wpa/wpa_${WPA_VER}.orig.tar.xz}"
 OPENSSH_URL="${OPENSSH_URL:-https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-${OPENSSH_VER}.tar.gz}"
 
 DBUS_SHA256="${DBUS_SHA256:-ba1f21d2bd9d339da2d4aa8780c09df32fea87998b73da24f49ab9df1e36a50f}"
 BLUEZ_SHA256="${BLUEZ_SHA256:-39fea64b590c9492984a0c27a89fc203e1cdc74866086efb8f4698677ab2b574}"
+OPENSSL_SHA256="${OPENSSL_SHA256:-809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03}"
 WPA_SHA256="${WPA_SHA256:-4bc22d37533b53f0e9dfc4788cd7798457908dfb57e08ab5894a721061e66247}"
 OPENSSH_SHA256="${OPENSSH_SHA256:-16f91007ae0b9730bafaa2d5f2ecf085e03e815d2c4283c325b4bfbb20d12460}"
 
@@ -62,9 +71,10 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") [--out DIR] [--image IMAGE] [--jobs N]
 
-Cross-compiles slim ARMv7 dbus-daemon/libdbus-1, bluetoothd, CONFIG_TLS=internal hostapd +
-wpa_supplicant, and --without-openssl OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen,
-sftp-server, scp) with zero systemd/gcrypt/zstd/lz4/dw/OpenSSL bloat (#50).
+Cross-compiles slim ARMv7 dbus-daemon/libdbus-1, bluetoothd, CONFIG_TLS=internal hostapd,
+802.1X/WPA3-SAE wpa_supplicant (static lean OpenSSL ${OPENSSL_VER} LTS), and --without-openssl
+OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen, sftp-server, scp) with zero shared
+systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib bloat (#50).
 EOF
 }
 
@@ -113,32 +123,37 @@ esac
 echo "=== Greenlight OS Slim Radio & D-Bus Cross-Build (#50) ==="
 echo "  OUT_DIR      = $OUT_DIR"
 echo "  DOCKER_IMAGE = $DOCKER_IMAGE"
-echo "  VERSIONS     = dbus ${DBUS_VER}, bluez ${BLUEZ_VER}, wpa ${WPA_VER}, openssh ${OPENSSH_VER}"
+echo "  VERSIONS     = dbus ${DBUS_VER}, bluez ${BLUEZ_VER}, openssl-static ${OPENSSL_VER}, wpa ${WPA_VER}, openssh ${OPENSSH_VER}"
 
 docker run --rm \
   -v "${OUT_DIR}:/out" \
   -e JOBS="${JOBS}" \
+  -e SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" \
   -e DBUS_VER="${DBUS_VER}" \
   -e BLUEZ_VER="${BLUEZ_VER}" \
+  -e OPENSSL_VER="${OPENSSL_VER}" \
   -e WPA_VER="${WPA_VER}" \
   -e OPENSSH_VER="${OPENSSH_VER}" \
   -e DBUS_URL="${DBUS_URL}" \
   -e BLUEZ_URL="${BLUEZ_URL}" \
+  -e OPENSSL_URL="${OPENSSL_URL}" \
   -e WPA_URL="${WPA_URL}" \
   -e OPENSSH_URL="${OPENSSH_URL}" \
   -e DBUS_SHA256="${DBUS_SHA256}" \
   -e BLUEZ_SHA256="${BLUEZ_SHA256}" \
+  -e OPENSSL_SHA256="${OPENSSL_SHA256}" \
   -e WPA_SHA256="${WPA_SHA256}" \
   -e OPENSSH_SHA256="${OPENSSH_SHA256}" \
   "${DOCKER_IMAGE}" bash -euo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
+export TZ=UTC LC_ALL=C
 NPROC="${JOBS:-$(nproc)}"
 
-echo "[1/6] Installing Bookworm armhf cross-build prerequisites (expat, glib2, libnl3)..."
+echo "[1/7] Installing Bookworm armhf cross-build prerequisites (expat, glib2, libnl3)..."
 dpkg --add-architecture armhf
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends \
-  ca-certificates curl xz-utils pkg-config autoconf automake libtool \
+apt-get -o Acquire::ForceIPv4=true update -qq
+apt-get -o Acquire::ForceIPv4=true install -y -qq --no-install-recommends \
+  ca-certificates curl perl xz-utils pkg-config autoconf automake libtool \
   libexpat1-dev:armhf libglib2.0-dev:armhf libnl-3-dev:armhf libnl-genl-3-dev:armhf >/dev/null
 
 mkdir -p /tmp/src /tmp/stage /tmp/prefix/usr/lib/arm-linux-gnueabihf/pkgconfig
@@ -157,9 +172,9 @@ export RANLIB=arm-linux-gnueabihf-ranlib
 export STRIP=arm-linux-gnueabihf-strip
 export PKG_CONFIG=/usr/local/bin/armhf-pkg-config
 export COMMON_CFLAGS="-Os -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -ffunction-sections -fdata-sections"
-export COMMON_LDFLAGS="-Wl,--gc-sections"
+export COMMON_LDFLAGS="-Wl,--gc-sections -Wl,--build-id=none"
 
-echo "[2/6] Building slim dbus ${DBUS_VER} (--disable-systemd, zero libsystemd/libgcrypt/libzstd/liblz4)..."
+echo "[2/7] Building slim dbus ${DBUS_VER} (--disable-systemd, zero libsystemd/libgcrypt/libzstd/liblz4)..."
 : "${DBUS_SHA256:?ERROR: DBUS_SHA256 must be non-empty for fail-closed tarball verification}"
 curl -fsSL --proto "=https" --proto-redir "=https" "${DBUS_URL}" -o /tmp/src/dbus.tar.xz
 printf "%s  /tmp/src/dbus.tar.xz\n" "${DBUS_SHA256}" | sha256sum -c - >/dev/null
@@ -202,7 +217,7 @@ tar -xf /tmp/src/dbus.tar.xz -C /tmp/src/dbus --strip-components=1
 sed -i "s|^prefix=/usr|prefix=/tmp/prefix/usr|g; s|^exec_prefix=/usr|exec_prefix=/tmp/prefix/usr|g; s|^libdir=/usr/|libdir=/tmp/prefix/usr/|g; s|^includedir=/usr/|includedir=/tmp/prefix/usr/|g" \
   /tmp/prefix/usr/lib/arm-linux-gnueabihf/pkgconfig/dbus-1.pc
 
-echo "[3/6] Building slim bluez ${BLUEZ_VER} (bluetoothd GAP/SDP/RFCOMM/iAP2 only, zero libdw/libudev/libsystemd)..."
+echo "[3/7] Building slim bluez ${BLUEZ_VER} (bluetoothd GAP/SDP/RFCOMM/iAP2 only, zero libdw/libudev/libsystemd)..."
 : "${BLUEZ_SHA256:?ERROR: BLUEZ_SHA256 must be non-empty for fail-closed tarball verification}"
 curl -fsSL --proto "=https" --proto-redir "=https" "${BLUEZ_URL}" -o /tmp/src/bluez.tar.xz
 printf "%s  /tmp/src/bluez.tar.xz\n" "${BLUEZ_SHA256}" | sha256sum -c - >/dev/null
@@ -251,7 +266,37 @@ tar -xf /tmp/src/bluez.tar.xz -C /tmp/src/bluez --strip-components=1
   make -j"${NPROC}" >/dev/null
 )
 
-echo "[4/6] Building slim hostapd + wpa_supplicant ${WPA_VER} (CONFIG_TLS=internal, WPA2-PSK/CCMP, ZERO OpenSSL/D-Bus)..."
+echo "[4/7] Building static lean OpenSSL ${OPENSSL_VER} LTS (TLS 1.2/1.3, PKCS#12, built-in legacy MD4/DES/RC2, zero shared .so)..."
+: "${OPENSSL_SHA256:?ERROR: OPENSSL_SHA256 must be non-empty for fail-closed tarball verification}"
+curl -fsSL --proto "=https" --proto-redir "=https" "${OPENSSL_URL}" -o /tmp/src/openssl.tar.gz
+printf "%s  /tmp/src/openssl.tar.gz\n" "${OPENSSL_SHA256}" | sha256sum -c - >/dev/null
+mkdir -p /tmp/src/openssl
+tar -xf /tmp/src/openssl.tar.gz -C /tmp/src/openssl --strip-components=1
+(
+  cd /tmp/src/openssl
+  # OpenSSL Configure prepends --cross-compile-prefix onto CC/AR/RANLIB if set in env.
+  unset CC AR RANLIB STRIP
+  ./Configure linux-armv4 \
+    --cross-compile-prefix=arm-linux-gnueabihf- \
+    --prefix=/tmp/ossl-static \
+    --openssldir=/etc/ssl \
+    no-shared no-module no-dso no-engine no-dynamic-engine \
+    no-apps no-docs no-tests \
+    no-ssl3 no-ssl3-method no-tls1 no-tls1-method no-tls1_1 no-tls1_1-method \
+    no-dtls no-dtls1 no-dtls1-method no-dtls1_2 no-dtls1_2-method no-quic \
+    no-aria no-bf no-blake2 no-camellia no-cast no-dsa no-ec2m no-idea \
+    no-mdc2 no-ocb no-rc4 no-rc5 no-rmd160 no-scrypt no-seed no-siphash \
+    no-siv no-sm2 no-sm3 no-sm4 no-whirlpool no-gost \
+    no-cms no-ts no-ct no-srp no-psk no-nextprotoneg no-srtp no-comp no-zlib \
+    no-async no-ui-console no-cmp no-multiblock no-ssl-trace no-filenames \
+    no-ml-dsa no-ml-kem no-slh-dsa no-argon2 \
+    enable-legacy \
+    ${COMMON_CFLAGS} >/dev/null
+  make -j"${NPROC}" build_libs >/dev/null
+  make install_dev >/dev/null
+)
+
+echo "[5/7] Building slim hostapd (CONFIG_TLS=internal) + 802.1X/WPA3-SAE wpa_supplicant ${WPA_VER} (static OpenSSL ${OPENSSL_VER})..."
 : "${WPA_SHA256:?ERROR: WPA_SHA256 must be non-empty for fail-closed tarball verification}"
 curl -fsSL --proto "=https" --proto-redir "=https" "${WPA_URL}" -o /tmp/src/wpa.tar.xz
 printf "%s  /tmp/src/wpa.tar.xz\n" "${WPA_SHA256}" | sha256sum -c - >/dev/null
@@ -284,23 +329,29 @@ HCFG
   cat > .config << "WCFG"
 CONFIG_DRIVER_NL80211=y
 CONFIG_LIBNL32=y
-CONFIG_TLS=internal
-CONFIG_INTERNAL_LIBTOMMATH=y
-CONFIG_INTERNAL_LIBTOMMATH_FAST=y
+CONFIG_TLS=openssl
+CONFIG_EAP_TLS=y
+CONFIG_EAP_TLSV1_3=y
+CONFIG_EAP_PEAP=y
+CONFIG_EAP_MSCHAPV2=y
+CONFIG_PKCS12=y
+CONFIG_SAE=y
+CONFIG_IEEE80211W=y
 CONFIG_BACKEND=file
 CONFIG_NO_RANDOM_POOL=y
 CONFIG_NO_VLAN=y
 CONFIG_NO_RADIUS=y
 CONFIG_NO_ROAMING=y
 WCFG
-  # Note: wpa_supplicant nl80211 needs libnl-3 + libnl-genl-3 ONLY (zero OpenSSL, D-Bus, libnl-route, or pcsclite!)
-  CFLAGS="${COMMON_CFLAGS} $(/usr/local/bin/armhf-pkg-config --cflags libnl-3.0 libnl-genl-3.0)" \
-  LDFLAGS="${COMMON_LDFLAGS}" \
-  LIBS="$(/usr/local/bin/armhf-pkg-config --libs libnl-3.0 libnl-genl-3.0)" \
+  # Statically link lean OpenSSL 3.5 LTS (built-in legacy provider for MSCHAPv2 MD4/DES + legacy
+  # PKCS#12) so wpa_supplicant keeps DT_NEEDED strictly to libnl-3 + libnl-genl-3 + libc.
+  CFLAGS="${COMMON_CFLAGS} -I/tmp/ossl-static/include $(/usr/local/bin/armhf-pkg-config --cflags libnl-3.0 libnl-genl-3.0)" \
+  LDFLAGS="${COMMON_LDFLAGS} -L/tmp/ossl-static/lib" \
+  LIBS="/tmp/ossl-static/lib/libssl.a /tmp/ossl-static/lib/libcrypto.a $(/usr/local/bin/armhf-pkg-config --libs libnl-3.0 libnl-genl-3.0) -lpthread -ldl" \
   make -j"${NPROC}" CC=arm-linux-gnueabihf-gcc PKG_CONFIG=/usr/local/bin/armhf-pkg-config wpa_supplicant >/dev/null
 )
 
-echo "[5/6] Building slim OpenSSH ${OPENSSH_VER} (--without-openssl --without-zlib, User CA cert capable)..."
+echo "[6/7] Building slim OpenSSH ${OPENSSH_VER} (--without-openssl --without-zlib, User CA cert capable)..."
 : "${OPENSSH_SHA256:?ERROR: OPENSSH_SHA256 must be non-empty for fail-closed tarball verification}"
 curl -fsSL --proto "=https" --proto-redir "=https" "${OPENSSH_URL}" -o /tmp/src/openssh.tar.gz
 printf "%s  /tmp/src/openssh.tar.gz\n" "${OPENSSH_SHA256}" | sha256sum -c - >/dev/null
@@ -335,7 +386,7 @@ tar -xf /tmp/src/openssh.tar.gz -C /tmp/src/openssh --strip-components=1
   make -j"${NPROC}" sshd sshd-session sshd-auth ssh-keygen sftp-server scp >/dev/null
 )
 
-echo "[6/6] Staging stripped overlay & verifying zero systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib DT_NEEDED..."
+echo "[7/7] Staging stripped overlay & verifying zero systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib DT_NEEDED..."
 rm -rf /out/usr/bin /out/usr/sbin /out/usr/libexec /out/lib/arm-linux-gnueabihf /out/usr/share/greenlight
 mkdir -p /out/usr/bin /out/usr/sbin /out/usr/libexec/bluetooth /out/usr/libexec/openssh /out/lib/arm-linux-gnueabihf /out/usr/share/greenlight
 
@@ -368,13 +419,14 @@ for bin in \
 done
 
 cat > /out/usr/share/greenlight/slim-radio-profile.txt << PROFEOF
-schema=3
+schema=4
 dbus=${DBUS_VER}
 bluez=${BLUEZ_VER}
 hostapd=${WPA_VER}
 hostapd_tls=internal
 wpa_supplicant=${WPA_VER}
-wpa_supplicant_tls=internal
+wpa_supplicant_tls=openssl-${OPENSSL_VER}-static
+wpa_supplicant_features=wpa2-psk,wpa3-sae,ieee80211w,eap-tls,eap-tlsv1.3,pkcs12,eap-peap,eap-mschapv2,domain-suffix-match
 openssh=${OPENSSH_VER}
 openssh_openssl=no
 openssh_zlib=no
@@ -382,7 +434,7 @@ PROFEOF
 chmod 644 /out/usr/share/greenlight/slim-radio-profile.txt
 
 python3 - << "VERIFY_PYEOF"
-import os, subprocess
+import os, re, subprocess
 
 bins = [
     "/out/usr/bin/dbus-daemon",
@@ -411,27 +463,43 @@ for b in bins:
     out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-d", b], text=True)
     deps = [line.split("[")[1].split("]")[0] for line in out.splitlines() if "(NEEDED)" in line and "[" in line]
     bad = [d for d in deps if any(d.startswith(f) for f in forbidden)]
+    vinfo = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--version-info", b], text=True)
+    glibcs = [tuple(int(x) for x in m.split(".")) for m in re.findall(r"Name:\s+GLIBC_([0-9]+\.[0-9]+)", vinfo)]
+    max_g = max(glibcs) if glibcs else (0, 0)
     rel = os.path.relpath(b, "/out")
-    print(f"  {rel:44s} {sz/1024:7.1f} KiB  NEEDED={deps}")
+    print(f"  {rel:44s} {sz/1024:7.1f} KiB  max_glibc={max_g[0]}.{max_g[1]}  NEEDED={deps}")
     if bad:
         raise SystemExit(f"ERROR: forbidden dependency in {b}: {bad}")
+    # OpenSSH 10.7p2 links Bookworm native arc4random@GLIBC_2.36; enforce <= 2.34 on wpa_supplicant/radio ELFs.
+    glibc_cap = (2, 36) if "/openssh/" in b or os.path.basename(b) in ("sshd", "ssh-keygen", "scp") else (2, 34)
+    if max_g > glibc_cap:
+        raise SystemExit(f"ERROR: {b} requires GLIBC_{max_g[0]}.{max_g[1]} (> {glibc_cap[0]}.{glibc_cap[1]})")
 
 # Verify LIBDBUS_1_3 symbol version definition exists so downstream binaries (e.g. carplay-rx) match VERNEED
 vout = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--version-info", "/out/lib/arm-linux-gnueabihf/libdbus-1.so.3"], text=True)
 if "LIBDBUS_1_3" not in vout:
     raise SystemExit("ERROR: libdbus-1.so.3 missing LIBDBUS_1_3 VERDEF!")
 
-# Verify required hostapd.conf directives are compiled into slim hostapd
+# Verify required hostapd.conf directives are compiled into slim hostapd and OpenSSL stays excluded
 hdata = open("/out/usr/sbin/hostapd", "rb").read()
 for tok in (b"interworking", b"ieee80211n", b"vendor_elements", b"assocresp_elements", b"wpa_passphrase", b"ctrl_interface", b"beacon_int", b"basic_rates"):
     if tok not in hdata:
         raise SystemExit(f"ERROR: slim hostapd missing required config directive: {tok.decode()}")
+for bad_h in (b"Failed to parse PKCS12", b"OpenSSL "):
+    if bad_h in hdata:
+        raise SystemExit(f"ERROR: slim hostapd unexpectedly linked OpenSSL token: {bad_h.decode()}")
 
-# Verify required WPA2-PSK/CCMP directives are compiled into slim wpa_supplicant
+# Verify required WPA2-PSK, WPA3-SAE/PMF, 802.1X EAP-TLS (PKCS#12 + PEM + TLS 1.3), EAP-PEAP/MSCHAPv2 & domain_suffix_match tokens
 wdata = open("/out/usr/sbin/wpa_supplicant", "rb").read()
-for tok in (b"ap_scan", b"scan_ssid", b"key_mgmt", b"proto", b"pairwise", b"group", b"country", b"update_config", b"WPA-PSK", b"RSN", b"CCMP"):
+for tok in (
+    b"ap_scan", b"scan_ssid", b"key_mgmt", b"proto", b"pairwise", b"group",
+    b"country", b"update_config", b"WPA-PSK", b"WPA-EAP", b"SAE", b"RSN", b"CCMP",
+    b"ieee80211w", b"sae_password", b"EAP-TLS", b"PEAP", b"MSCHAPV2",
+    b"ca_cert", b"client_cert", b"private_key", b"private_key_passwd",
+    b"domain_suffix_match", b"Failed to parse PKCS12", b"TLSv1.3",
+):
     if tok not in wdata:
-        raise SystemExit(f"ERROR: slim wpa_supplicant missing required config directive: {tok.decode()}")
+        raise SystemExit(f"ERROR: slim wpa_supplicant missing required feature token: {tok.decode()}")
 
 # Verify modern OpenSSH User CA cert + Ed25519 + ChaCha20/ML-KEM support across sshd binaries
 sshd_checks = [

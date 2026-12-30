@@ -63,6 +63,31 @@ else
     fail "Post-Drive STA + OpenSSH: slim-radio ordering (sta=$sta_line slim=$slim_line), OpenSSH staging, or unconditional bloat gate broken"
 fi
 
+# 19a-2. 802.1X EAP-TLS (PKCS#12 + PEM + TLS 1.3) / EAP-PEAP MSCHAPv2 / WPA3-SAE + 802.11w PMF in wpa_supplicant
+# using pinned static lean OpenSSL while keeping hostapd (CONFIG_TLS=internal) & OpenSSH (--without-openssl) lean
+if grep -Fq 'OPENSSL_VER="${OPENSSL_VER:-3.5.10}"' "$SLIM_SH" \
+    && grep -Fq 'OPENSSL_SHA256="${OPENSSL_SHA256:-809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03}"' "$SLIM_SH" \
+    && grep -Fq 'no-shared no-module' "$SLIM_SH" \
+    && grep -Fq 'enable-legacy' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_TLS=internal' "$SLIM_SH" \
+    && grep -Fq 'hostapd_tls=internal' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_TLS=openssl' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_EAP_TLS=y' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_EAP_TLSV1_3=y' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_EAP_PEAP=y' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_EAP_MSCHAPV2=y' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_PKCS12=y' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_SAE=y' "$SLIM_SH" \
+    && grep -Fq 'CONFIG_IEEE80211W=y' "$SLIM_SH" \
+    && grep -Fq '/tmp/ossl-static/lib/libssl.a /tmp/ossl-static/lib/libcrypto.a' "$SLIM_SH" \
+    && grep -Fq -- '--without-openssl' "$SLIM_SH" \
+    && grep -Fq 'schema=4' "$SLIM_SH" \
+    && grep -Fq "grep -Fxq 'schema=4'" "$DAEMONS_SH"; then
+    pass "Slim Radio wpa_supplicant 802.1X + WPA3-SAE: pinned static OpenSSL 3.5.10 LTS (built-in legacy), hostapd internal TLS, OpenSSH without OpenSSL, schema=4 cache guard"
+else
+    fail "Slim Radio wpa_supplicant 802.1X + WPA3-SAE static contract failed in build-slim-radio-userspace.sh or base-image-daemons.sh"
+fi
+
 # Path A RO rootfs DNS symlink + udhcpc default script symlink + unconditional nsswitch dns + diag-queue + mzd-wifi-ap staging
 if grep -Fq 'ln -sf ../run/mzd-init/resolv.conf "$STAGE/etc/resolv.conf"' "$IR_SH" \
     && grep -Fq 'cp -f "$OVL/usr/share/udhcpc/default.script" "$STAGE/usr/share/udhcpc/default.script"' "$IR_SH" \

@@ -389,7 +389,7 @@ Options:
                                Debian 12 + Mesa 22.3.6) or 'trixie' (opt-in Post-1.0 evergreen:
                                Debian 13 armhf + lean Mesa 26.x/25.x direct-Gallium; Issue #34).
   --with-postdrive-sta         Stage lean post-drive STA and OpenSSH server tools (default ON):
-                               slim wpa_supplicant, iptables-legacy + 5 xtables plugins, ca-certificates.crt,
+                               slim 802.1X/WPA3-SAE wpa_supplicant (static lean OpenSSL), iptables-legacy + 5 xtables plugins, ca-certificates.crt,
                                and opt-in --without-openssl OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen,
                                sftp-server, scp; User CA cert capable, never auto-started at boot).
   --no-postdrive-sta           Omit post-drive STA and OpenSSH server tools from initramfs.
