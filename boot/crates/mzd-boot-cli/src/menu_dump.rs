@@ -155,25 +155,24 @@ pub(crate) fn run_menu_dump_png(
         install_tips: Vec::new(),
     };
     let (screen, usb) = resolve_dump_screen(parsed, dummy_usb)?;
-    let state = MenuState {
-        version: version_badge(),
-        installed_id: ctx.installed_id,
-        installed_name: ctx.installed_name,
-        installed_version: ctx.installed_version,
-        installed_rootfs_sha256: ctx.installed_rootfs_sha256,
-        installed_mzd_boot_sha256: ctx.installed_mzd_boot_sha256,
-        is_first_time_install: parsed.installed.first_install,
-        cancel_exits_to_stock: false,
-        default_os: ctx.initial_default_os,
-        require_scratch_for_uninstall: ctx.require_scratch_for_uninstall,
-        scratch_media: ctx.initial_scratch,
-        scratch_issue: parsed.scratch_issue_override,
-        status_notice: parsed.status_notice_override.clone(),
-        install_policy: ctx.install_policy,
-        allow_uninstall: ctx.allow_uninstall,
+    let mut state = MenuState::new_main(
+        version_badge(),
+        Some(&ctx.installed_name),
         usb,
-        screen,
-    };
+        ctx.install_policy.is_allowed(),
+        ctx.allow_uninstall,
+    );
+    state.installed_id = ctx.installed_id;
+    state.installed_version = ctx.installed_version;
+    state.installed_rootfs_sha256 = ctx.installed_rootfs_sha256;
+    state.installed_mzd_boot_sha256 = ctx.installed_mzd_boot_sha256;
+    state.is_first_time_install = parsed.installed.first_install;
+    state.default_os = ctx.initial_default_os;
+    state.require_scratch_for_uninstall = ctx.require_scratch_for_uninstall;
+    state.scratch_media = ctx.initial_scratch;
+    state.scratch_issue = parsed.scratch_issue_override;
+    state.status_notice = parsed.status_notice_override.clone();
+    state.screen = screen;
     let mut canvas = Canvas::new();
     render_menu(&state, &mut canvas);
     write_xrgb8888_png(png_path, &canvas.pixels, SCREEN_W as u32, SCREEN_H as u32)

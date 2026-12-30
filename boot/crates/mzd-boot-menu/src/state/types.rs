@@ -5,6 +5,24 @@
 
 use super::identity::{split_os_name_version, strip_trailing_version, DEFAULT_USB_NAME};
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// Bounded monotonic cooldown after dynamic USB menu insertion, update, or removal during which
+/// Commander Push (`MenuInput::OkPress`) is ignored to prevent accidental confirmation of a
+/// newly mutated menu while scroll navigation stays responsive.
+pub const USB_MUTATION_PRESS_INHIBIT: Duration = Duration::from_millis(400);
+
+/// Stable logical identity of each selectable row on the top-level boot menu (`Main` and
+/// `MainWithUsb`). Focus preservation and action dispatch key off this identity rather than raw
+/// row indices so dynamic USB discovery or removal can never shift selection onto another action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainMenuItem {
+    BootInstalled,
+    BootStock,
+    RestoreFactory,
+    TryUsb,
+    InstallUsb,
+}
 
 /// Whether USB OS installation is permitted alongside Live-USB Try mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

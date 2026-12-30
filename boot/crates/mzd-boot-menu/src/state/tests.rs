@@ -226,7 +226,9 @@ fn reverse_guard_blocks_flash_and_rolls_back_progress_screen() {
         "Greenlight 0.5.0"
     );
     assert_eq!(format_os_label(None, None), "<unnamed>");
-    st.handle_input(MenuInput::RotateCw); // row 1 = Install
+    for _ in 0..4 {
+        st.handle_input(MenuInput::RotateCw);
+    } // row 4 = Install
     st.handle_input(MenuInput::OkPress);
     st.handle_input(MenuInput::RotateCw); // focus 1 = Install
     assert_eq!(
@@ -309,7 +311,9 @@ fn unified_confirm_install_handles_same_different_first_time_and_hosted_modes() 
     let mut st = MenuState::new_main("v0.4.0", Some("Greenlight"), Some(usb_same), true, true);
     st.installed_version = Some("0.4.0".to_string());
     st.installed_mzd_boot_sha256 = Some(sha_a.clone());
-    st.handle_input(MenuInput::RotateCw); // Install
+    for _ in 0..4 {
+        st.handle_input(MenuInput::RotateCw);
+    } // row 4 = Install
     st.handle_input(MenuInput::OkPress); // -> ConfirmInstall
     assert!(!st.has_different_bundled_mzd_boot());
     assert_eq!(st.mzd_boot_transition_labels(), None);
@@ -362,7 +366,9 @@ fn unified_confirm_install_handles_same_different_first_time_and_hosted_modes() 
         Some(("0.4.0".to_string(), "bundled".to_string()))
     );
 
-    st_diff.handle_input(MenuInput::RotateCw);
+    for _ in 0..4 {
+        st_diff.handle_input(MenuInput::RotateCw);
+    } // row 4 = Install
     st_diff.handle_input(MenuInput::OkPress);
     assert_eq!(st_diff.row_count(), 2);
     st_diff.handle_input(MenuInput::RotateCw); // focus 1 = Install
@@ -374,7 +380,9 @@ fn unified_confirm_install_handles_same_different_first_time_and_hosted_modes() 
     // 3. First-time install -> 2 rows (`Cancel` / `Install <Name> <Ver>`), FirstTimeInstall
     let mut st_first = MenuState::new_main("v0.4.0", None, Some(usb_diff.clone()), true, true);
     st_first.is_first_time_install = true;
-    st_first.handle_input(MenuInput::RotateCw);
+    for _ in 0..4 {
+        st_first.handle_input(MenuInput::RotateCw);
+    } // row 4 = Install
     st_first.handle_input(MenuInput::OkPress);
     assert!(!st_first.has_different_bundled_mzd_boot());
     assert_eq!(st_first.row_count(), 2);
@@ -707,7 +715,9 @@ fn rotate_clamps_at_top_and_bottom_across_all_screens() {
         true,
         true,
     );
-    ci.handle_input(MenuInput::RotateCw); // row 1 = Install
+    for _ in 0..4 {
+        ci.handle_input(MenuInput::RotateCw);
+    } // row 4 = Install
     ci.handle_input(MenuInput::OkPress);
     ci.handle_input(MenuInput::RotateCcw);
     assert_eq!(
@@ -992,54 +1002,352 @@ fn visual_change_report_skips_redraw_on_noop_tick_release_and_clamped_scroll() {
 }
 
 #[test]
-fn usb_inserted_preserves_cursor_focus_when_user_scrolled_off_row_zero() {
-    // 1. User idle on row 0 (`Boot Greenlight`) -> USB arrival focuses row 0 (`Try USB`)
-    let mut st_idle = MenuState::new_main("v2.0.0", Some("Greenlight"), None, true, true);
-    st_idle.handle_input(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))));
-    assert_eq!(st_idle.screen, Screen::MainWithUsb { focus: 0 });
+fn usb_inserted_preserves_logical_item_identity_across_every_row_and_policy() {
+    let t0 = Instant::now();
+    let t_after = t0 + USB_MUTATION_PRESS_INHIBIT;
 
-    // 2. User already scrolled to row 1 (`Boot Mazda Connect`) with allow_install=true
-    //    (`usb_rows = 2`) -> focus shifts cleanly to row 3 (`Boot Mazda Connect`)!
-    let mut st_stock = MenuState::new_main("v2.0.0", Some("Greenlight"), None, true, true);
-    st_stock.handle_input(MenuInput::RotateCw);
-    assert_eq!(st_stock.screen, Screen::Main { focus: 1 });
-    st_stock.handle_input(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))));
-    assert_eq!(st_stock.screen, Screen::MainWithUsb { focus: 3 });
+    // 1. Installed menu (`allow_install=true, allow_uninstall=true`): USB rows append BELOW
+    //    core rows (`BootInstalled=0, BootStock=1, RestoreFactory=2, TryUsb=3, InstallUsb=4`).
+    //    Every existing row preserves BOTH its exact logical item and its exact index.
+    let cases = [
+        (
+            0usize,
+            MainMenuItem::BootInstalled,
+            MenuAction::BootInstalled,
+        ),
+        (1usize, MainMenuItem::BootStock, MenuAction::BootStock),
+        (2usize, MainMenuItem::RestoreFactory, MenuAction::None),
+    ];
+    for (start_row, expected_item, expected_ok) in cases {
+        let mut st = MenuState::new_main("v2.0.0", Some("Greenlight"), None, true, true);
+        for _ in 0..start_row {
+            st.handle_input_at(MenuInput::RotateCw, t0);
+        }
+        assert_eq!(st.screen, Screen::Main { focus: start_row });
+        assert_eq!(st.focused_main_item(), Some(expected_item));
+
+        st.handle_input_at(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))), t0);
+        assert_eq!(
+            st.screen,
+            Screen::MainWithUsb { focus: start_row },
+            "USB insertion must not shift existing row {expected_item:?}"
+        );
+        assert_eq!(st.focused_main_item(), Some(expected_item));
+        assert_eq!(
+            st.main_menu_items(),
+            vec![
+                MainMenuItem::BootInstalled,
+                MainMenuItem::BootStock,
+                MainMenuItem::RestoreFactory,
+                MainMenuItem::TryUsb,
+                MainMenuItem::InstallUsb,
+            ]
+        );
+        assert_eq!(st.handle_input_at(MenuInput::OkPress, t_after), expected_ok);
+        if expected_item == MainMenuItem::RestoreFactory {
+            assert_eq!(
+                st.screen,
+                Screen::ConfirmUninstall {
+                    focus: 0,
+                    return_to: ReturnScreen::MainWithUsb,
+                }
+            );
+        }
+    }
+
+    // 2. Try-only (`allow_install=false, allow_uninstall=true`): appends TryUsb at index 3.
+    let mut st_try_only = MenuState::new_main("v2.0.0", Some("Greenlight"), None, false, true);
+    st_try_only.handle_input_at(MenuInput::RotateCw, t0);
     assert_eq!(
-        st_stock.handle_input(MenuInput::OkPress),
+        st_try_only.focused_main_item(),
+        Some(MainMenuItem::BootStock)
+    );
+    st_try_only.handle_input_at(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))), t0);
+    assert_eq!(st_try_only.screen, Screen::MainWithUsb { focus: 1 });
+    assert_eq!(
+        st_try_only.focused_main_item(),
+        Some(MainMenuItem::BootStock)
+    );
+    assert_eq!(
+        st_try_only.main_menu_items(),
+        vec![
+            MainMenuItem::BootInstalled,
+            MainMenuItem::BootStock,
+            MainMenuItem::RestoreFactory,
+            MainMenuItem::TryUsb,
+        ]
+    );
+    assert_eq!(
+        st_try_only.handle_input_at(MenuInput::OkPress, t_after),
         MenuAction::BootStock
     );
 
-    // 3. User already scrolled to row 2 (`Restore Factory`) with allow_install=true
-    //    -> focus shifts cleanly to row 4 (`Restore Factory`)!
-    let mut st_restore = MenuState::new_main("v2.0.0", Some("Greenlight"), None, true, true);
-    st_restore.handle_input(MenuInput::RotateCw);
-    st_restore.handle_input(MenuInput::RotateCw);
-    assert_eq!(st_restore.screen, Screen::Main { focus: 2 });
-    st_restore.handle_input(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))));
-    assert_eq!(st_restore.screen, Screen::MainWithUsb { focus: 4 });
+    // 3. First-time menu (`allow_install=true, allow_uninstall=false`): appends TryUsb=2, InstallUsb=3.
+    let mut st_no_uninst = MenuState::new_main("v2.0.0", Some("Greenlight"), None, true, false);
+    st_no_uninst.handle_input_at(MenuInput::RotateCw, t0);
     assert_eq!(
-        st_restore.handle_input(MenuInput::OkPress),
+        st_no_uninst.focused_main_item(),
+        Some(MainMenuItem::BootStock)
+    );
+    st_no_uninst.handle_input_at(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))), t0);
+    assert_eq!(st_no_uninst.screen, Screen::MainWithUsb { focus: 1 });
+    assert_eq!(
+        st_no_uninst.main_menu_items(),
+        vec![
+            MainMenuItem::BootInstalled,
+            MainMenuItem::BootStock,
+            MainMenuItem::TryUsb,
+            MainMenuItem::InstallUsb,
+        ]
+    );
+    assert_eq!(
+        st_no_uninst.handle_input_at(MenuInput::OkPress, t_after),
+        MenuAction::BootStock
+    );
+}
+
+#[test]
+fn usb_removed_preserves_non_usb_focus_and_falls_back_safely_from_usb_rows() {
+    let t0 = Instant::now();
+    let t_after = t0 + USB_MUTATION_PRESS_INHIBIT;
+
+    // 1. Unplug while focused on any non-USB row preserves that exact logical item.
+    for (row, item) in [
+        (0usize, MainMenuItem::BootInstalled),
+        (1usize, MainMenuItem::BootStock),
+        (2usize, MainMenuItem::RestoreFactory),
+    ] {
+        let mut st = MenuState::new_main(
+            "v2.0.0",
+            Some("Greenlight"),
+            Some(sample_usb("MyOS")),
+            true,
+            true,
+        );
+        for _ in 0..row {
+            st.handle_input_at(MenuInput::RotateCw, t0);
+        }
+        assert_eq!(st.focused_main_item(), Some(item));
+        st.handle_input_at(MenuInput::UsbRemoved, t0);
+        assert_eq!(st.screen, Screen::Main { focus: row });
+        assert_eq!(st.focused_main_item(), Some(item));
+    }
+
+    // 2. Unplug while focused on TryUsb or InstallUsb falls back safely to BootInstalled (row 0),
+    //    never landing on RestoreFactory!
+    for (usb_row, usb_item) in [
+        (3usize, MainMenuItem::TryUsb),
+        (4usize, MainMenuItem::InstallUsb),
+    ] {
+        let mut st = MenuState::new_main(
+            "v2.0.0",
+            Some("Greenlight"),
+            Some(sample_usb("MyOS")),
+            true,
+            true,
+        );
+        for _ in 0..usb_row {
+            st.handle_input_at(MenuInput::RotateCw, t0);
+        }
+        assert_eq!(st.focused_main_item(), Some(usb_item));
+        st.handle_input_at(MenuInput::UsbRemoved, t0);
+        assert_eq!(st.screen, Screen::Main { focus: 0 });
+        assert_eq!(st.focused_main_item(), Some(MainMenuItem::BootInstalled));
+        // Confirm press right after unplug is inhibited; after 400 ms boots installed OS safely.
+        assert_eq!(
+            st.handle_input_at(MenuInput::OkPress, t0 + Duration::from_millis(100)),
+            MenuAction::None
+        );
+        assert_eq!(
+            st.handle_input_at(MenuInput::OkPress, t_after),
+            MenuAction::BootInstalled
+        );
+    }
+
+    // 3. Unplug while on ConfirmInstall returns to Main { focus: 0 } and inhibits immediate OK.
+    let mut st_ci = MenuState::new_main(
+        "v2.0.0",
+        Some("Greenlight"),
+        Some(sample_usb("MyOS")),
+        true,
+        true,
+    );
+    for _ in 0..4 {
+        st_ci.handle_input_at(MenuInput::RotateCw, t0);
+    }
+    assert_eq!(
+        st_ci.handle_input_at(MenuInput::OkPress, t0),
+        MenuAction::None
+    );
+    assert!(matches!(st_ci.screen, Screen::ConfirmInstall { .. }));
+    st_ci.handle_input_at(MenuInput::UsbRemoved, t0);
+    assert_eq!(st_ci.screen, Screen::Main { focus: 0 });
+    assert_eq!(
+        st_ci.handle_input_at(MenuInput::OkPress, t0 + Duration::from_millis(200)),
         MenuAction::None
     );
     assert_eq!(
-        st_restore.screen,
-        Screen::ConfirmUninstall {
-            focus: 0,
-            return_to: ReturnScreen::MainWithUsb
-        }
+        st_ci.handle_input_at(MenuInput::OkPress, t_after),
+        MenuAction::BootInstalled
+    );
+}
+
+#[test]
+fn usb_mutation_press_inhibit_blocks_ok_for_400ms_while_keeping_scroll_responsive() {
+    assert_eq!(USB_MUTATION_PRESS_INHIBIT, Duration::from_millis(400));
+    let t0 = Instant::now();
+
+    // 1. Dynamic USB insertion arms 400 ms OkPress inhibit while keeping scrolling responsive.
+    let mut st = MenuState::new_main("v2.0.0", Some("Greenlight"), None, true, true);
+    let (act, sup, changed) = st.handle_input_with_change_report_at(
+        MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))),
+        false,
+        t0,
+    );
+    assert_eq!((act, sup, changed), (MenuAction::None, None, true));
+    assert!(st.is_usb_press_inhibited_at(t0));
+    assert_eq!(
+        st.usb_press_inhibit_remaining(t0 + Duration::from_millis(150)),
+        Some(Duration::from_millis(250))
     );
 
-    // 4. allow_install=false (`usb_rows = 1`) -> row 1 (`Boot Mazda Connect`) shifts to row 2!
-    let mut st_try_only = MenuState::new_main("v2.0.0", Some("Greenlight"), None, false, true);
-    st_try_only.handle_input(MenuInput::RotateCw);
-    assert_eq!(st_try_only.screen, Screen::Main { focus: 1 });
-    st_try_only.handle_input(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))));
-    assert_eq!(st_try_only.screen, Screen::MainWithUsb { focus: 2 });
+    // Immediate OkPress at +0 ms and +100 ms are silently rejected (no redraw, no Reverse warn).
+    for dt_ms in [0u64, 100] {
+        let (act, sup, changed) = st.handle_input_with_change_report_at(
+            MenuInput::OkPress,
+            true,
+            t0 + Duration::from_millis(dt_ms),
+        );
+        assert_eq!((act, sup, changed), (MenuAction::None, None, false));
+    }
+
+    // Scrolling during the 400 ms window stays immediately responsive and NEVER cancels the guard.
+    for (step, dt_ms) in [(1usize, 120u64), (2, 160), (3, 200), (4, 240)] {
+        let (act, sup, changed) = st.handle_input_with_change_report_at(
+            MenuInput::RotateCw,
+            false,
+            t0 + Duration::from_millis(dt_ms),
+        );
+        assert_eq!((act, sup, changed), (MenuAction::None, None, true));
+        assert_eq!(st.screen, Screen::MainWithUsb { focus: step });
+    }
+    assert_eq!(st.focused_main_item(), Some(MainMenuItem::InstallUsb));
+
+    // Commander Push at +399 ms (1 ms before expiry) MUST still be rejected on InstallUsb!
+    let (act, sup, changed) = st.handle_input_with_change_report_at(
+        MenuInput::OkPress,
+        false,
+        t0 + Duration::from_millis(399),
+    );
+    assert_eq!((act, sup, changed), (MenuAction::None, None, false));
+    assert_eq!(st.screen, Screen::MainWithUsb { focus: 4 });
+
+    // At +400 ms exact boundary, Commander Push succeeds normally and opens ConfirmInstall!
+    assert!(!st.is_usb_press_inhibited_at(t0 + Duration::from_millis(400)));
+    let (act, sup, changed) = st.handle_input_with_change_report_at(
+        MenuInput::OkPress,
+        false,
+        t0 + Duration::from_millis(400),
+    );
+    assert_eq!((act, sup, changed), (MenuAction::None, None, true));
     assert_eq!(
-        st_try_only.handle_input(MenuInput::OkPress),
+        st.screen,
+        Screen::ConfirmInstall {
+            focus: 0,
+            return_to: ReturnScreen::MainWithUsb,
+        }
+    );
+}
+
+#[test]
+fn usb_mutation_press_inhibit_handles_duplicate_swap_recovery_and_policy_change() {
+    let t1 = Instant::now();
+
+    // 1. Idempotent duplicate UsbInserted with identical bundle MUST NOT re-arm press-inhibit.
+    let mut st_dup = MenuState::new_main(
+        "v2.0.0",
+        Some("Greenlight"),
+        Some(sample_usb("MyOS")),
+        true,
+        true,
+    );
+    for _ in 0..3 {
+        st_dup.handle_input_at(MenuInput::RotateCw, t1); // focus 3 = TryUsb
+    }
+    st_dup.handle_input_at(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))), t1);
+    assert!(!st_dup.is_usb_press_inhibited_at(t1));
+    assert_eq!(st_dup.focused_main_item(), Some(MainMenuItem::TryUsb));
+    assert!(matches!(
+        st_dup.handle_input_at(MenuInput::OkPress, t1),
+        MenuAction::TryUsb(_)
+    ));
+
+    // 2. Different USB bundle arriving while on ConfirmInstall resets focus to Cancel (0) + inhibits OK.
+    let mut st_swap = MenuState::new_main(
+        "v2.0.0",
+        Some("Greenlight"),
+        Some(sample_usb("StickA")),
+        true,
+        true,
+    );
+    for _ in 0..4 {
+        st_swap.handle_input_at(MenuInput::RotateCw, t1);
+    }
+    st_swap.handle_input_at(MenuInput::OkPress, t1);
+    st_swap.handle_input_at(MenuInput::RotateCw, t1); // focus 1 = Install
+    assert_eq!(
+        st_swap.screen,
+        Screen::ConfirmInstall {
+            focus: 1,
+            return_to: ReturnScreen::MainWithUsb,
+        }
+    );
+    st_swap.handle_input_at(MenuInput::UsbInserted(Box::new(sample_usb("StickB"))), t1);
+    assert_eq!(
+        st_swap.screen,
+        Screen::ConfirmInstall {
+            focus: 0,
+            return_to: ReturnScreen::MainWithUsb,
+        }
+    );
+    assert!(st_swap.is_usb_press_inhibited_at(t1));
+    assert_eq!(
+        st_swap.handle_input_at(MenuInput::OkPress, t1 + Duration::from_millis(100)),
+        MenuAction::None
+    );
+
+    // 3. UsbInserted on Recovery does not change its rows or falsely inhibit OK.
+    let mut rec = MenuState::new_recovery("v2.0.0", Some("Greenlight"), 5, true, true);
+    rec.handle_input_at(MenuInput::UsbInserted(Box::new(sample_usb("MyOS"))), t1);
+    assert!(!rec.is_usb_press_inhibited_at(t1));
+    assert_eq!(
+        rec.handle_input_at(MenuInput::OkPress, t1),
         MenuAction::BootStock
     );
+
+    // 4. Dynamic set_allow_install_at(false) while on InstallUsb falls back safely to TryUsb + inhibits OK.
+    let mut st_pol = MenuState::new_main(
+        "v2.0.0",
+        Some("Greenlight"),
+        Some(sample_usb("MyOS")),
+        true,
+        true,
+    );
+    for _ in 0..4 {
+        st_pol.handle_input_at(MenuInput::RotateCw, t1);
+    }
+    assert_eq!(st_pol.focused_main_item(), Some(MainMenuItem::InstallUsb));
+    st_pol.set_allow_install_at(false, t1);
+    assert_eq!(st_pol.focused_main_item(), Some(MainMenuItem::TryUsb));
+    assert!(st_pol.is_usb_press_inhibited_at(t1));
+    assert_eq!(
+        st_pol.handle_input_at(MenuInput::OkPress, t1 + Duration::from_millis(200)),
+        MenuAction::None
+    );
+    assert!(matches!(
+        st_pol.handle_input_at(MenuInput::OkPress, t1 + USB_MUTATION_PRESS_INHIBIT),
+        MenuAction::TryUsb(_)
+    ));
 }
 
 #[test]

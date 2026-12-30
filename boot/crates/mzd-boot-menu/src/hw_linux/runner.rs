@@ -29,6 +29,7 @@ fn apply_usb_scan_event(
     ev: UsbScanEvent,
     recovered_stock_toob: &mut Option<PathBuf>,
     state: &mut MenuState,
+    now: Instant,
 ) -> MenuInput {
     match ev {
         UsbScanEvent::Inserted {
@@ -38,7 +39,7 @@ fn apply_usb_scan_event(
             if recovered_stock_toob.is_none() {
                 if let Some(path) = staged {
                     *recovered_stock_toob = Some(path);
-                    state.set_allow_install(true);
+                    state.set_allow_install_at(true, now);
                 }
             }
             MenuInput::UsbInserted(info)
@@ -198,7 +199,7 @@ impl StandaloneMenuSession {
             let usb_ev = scanner.poll_with_keepalive(fallback_dst, || vip.pump_discard());
             if let Some(ev) = usb_ev {
                 if let MenuInput::UsbInserted(info) =
-                    apply_usb_scan_event(ev, recovered_stock_toob, state)
+                    apply_usb_scan_event(ev, recovered_stock_toob, state, now)
                 {
                     state.usb = Some(*info);
                     break;
@@ -263,6 +264,7 @@ impl StandaloneMenuSession {
                 ev,
                 &mut self.recovered_stock_toob,
                 state,
+                now,
             ));
         }
         if usb_probe_next {
@@ -329,6 +331,7 @@ impl StandaloneMenuSession {
                             ev,
                             &mut self.recovered_stock_toob,
                             state,
+                            now,
                         ));
                     }
                     if next_usb {
@@ -387,14 +390,25 @@ impl StandaloneMenuSession {
         F: FnMut(DefaultOsChoice) -> Result<(), String>,
     {
         for ev in events.drain(..) {
+            let dispatch_now = Instant::now();
             let prev_screen = state.screen;
+            if matches!(ev, MenuInput::OkPress) {
+                if let Some(rem) = state.usb_press_inhibit_remaining(dispatch_now) {
+                    crate::diag_log::log_stderr(&format!(
+                        "MZD_BOOT_USB_PRESS_INHIBITED: screen={:?} remaining_ms={}",
+                        state.screen,
+                        rem.as_millis()
+                    ));
+                }
+            }
             let rev = if state.input_needs_reverse_check(&ev) {
                 is_reverse_gpio_engaged()
             } else {
                 false
             };
             let prev_default = state.default_os;
-            let (act, suppressed, visual_changed) = state.handle_input_with_change_report(ev, rev);
+            let (act, suppressed, visual_changed) =
+                state.handle_input_with_change_report_at(ev, rev, dispatch_now);
             if let Some(ref sup) = suppressed {
                 crate::diag_log::log_stderr(&format!(
                     "MZD_BOOT_REVERSE_SUPPRESSED: action={} screen={:?}",

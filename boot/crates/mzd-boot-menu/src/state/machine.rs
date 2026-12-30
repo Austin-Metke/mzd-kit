@@ -9,9 +9,10 @@ use super::identity::{
     DEFAULT_COMPLETE_AUTO_RESTART_S, DEFAULT_INSTALLED_NAME, DEFAULT_USB_NAME,
 };
 use super::types::{
-    CompleteKind, DefaultOsChoice, ErrorScreenKind, InstallPolicy, ScratchIssue, ScratchMedia,
-    Screen, UsbBundleInfo,
+    CompleteKind, DefaultOsChoice, ErrorScreenKind, InstallPolicy, MainMenuItem, ScratchIssue,
+    ScratchMedia, Screen, UsbBundleInfo, USB_MUTATION_PRESS_INHIBIT,
 };
+use std::time::{Duration, Instant};
 
 /// Complete `mzd-boot` UI state.
 #[derive(Debug, Clone)]
@@ -45,6 +46,9 @@ pub struct MenuState {
     pub allow_uninstall: bool,
     pub usb: Option<UsbBundleInfo>,
     pub screen: Screen,
+    /// Monotonic deadline until which `MenuInput::OkPress` is ignored after a dynamic USB menu
+    /// mutation (`UsbInserted` / `UsbRemoved` changing visible rows or active USB target).
+    usb_press_inhibit_until: Option<Instant>,
 }
 
 impl MenuState {
@@ -78,6 +82,7 @@ impl MenuState {
             allow_uninstall,
             usb,
             screen,
+            usb_press_inhibit_until: None,
         }
     }
 
@@ -110,6 +115,7 @@ impl MenuState {
                 countdown_s: countdown_s.max(1),
                 paused: false,
             },
+            usb_press_inhibit_until: None,
         }
     }
 
@@ -137,6 +143,7 @@ impl MenuState {
             allow_uninstall: false,
             usb: Some(usb),
             screen: Screen::ParkedPopup { focus: 0 },
+            usb_press_inhibit_until: None,
         }
     }
 
@@ -172,6 +179,7 @@ impl MenuState {
                 media_removed,
                 auto_restart_s,
             },
+            usb_press_inhibit_until: None,
         }
     }
 
@@ -201,6 +209,7 @@ impl MenuState {
                 kind,
                 can_return_to_menu,
             },
+            usb_press_inhibit_until: None,
         }
     }
 
@@ -209,9 +218,114 @@ impl MenuState {
         self.install_policy.is_allowed()
     }
 
-    /// Update whether USB installation is permitted.
+    /// Update whether USB installation is permitted, preserving logical focus on `MainWithUsb`
+    /// and arming the USB press-inhibit cooldown if the visible menu list mutated.
     pub fn set_allow_install(&mut self, allowed: bool) {
-        self.install_policy = InstallPolicy::from_allowed(allowed);
+        self.set_allow_install_at(allowed, Instant::now());
+    }
+
+    /// Deterministic timestamped variant of [`Self::set_allow_install`].
+    pub fn set_allow_install_at(&mut self, allowed: bool, now: Instant) {
+        let next_policy = InstallPolicy::from_allowed(allowed);
+        if self.install_policy == next_policy {
+            return;
+        }
+        let prev_item = self.focused_main_item();
+        let prev_items = self.main_menu_items();
+        self.install_policy = next_policy;
+        match self.screen {
+            Screen::MainWithUsb { .. } => {
+                let next_focus = prev_item
+                    .and_then(|item| self.focus_index_for_main_item(item))
+                    .or_else(|| {
+                        (prev_item == Some(MainMenuItem::InstallUsb))
+                            .then(|| self.focus_index_for_main_item(MainMenuItem::TryUsb))
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                self.screen = Screen::MainWithUsb { focus: next_focus };
+                if self.main_menu_items() != prev_items {
+                    self.arm_usb_press_inhibit(now);
+                }
+            }
+            Screen::ParkedPopup { focus } => {
+                let max_idx = self.row_count().saturating_sub(1);
+                if focus > max_idx {
+                    self.screen = Screen::ParkedPopup { focus: 0 };
+                }
+                self.arm_usb_press_inhibit(now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Ordered logical items currently displayed on `Screen::Main` / `Screen::MainWithUsb`.
+    ///
+    /// Core boot rows (`BootInstalled`, `BootStock`, and optional `RestoreFactory`) always occupy
+    /// fixed top indices (`0`, `1`, `2`), while dynamically discovered USB actions (`TryUsb` and
+    /// optional `InstallUsb`) are strictly appended below them so USB hotplug never shifts any
+    /// existing row above or under the user's cursor.
+    pub fn main_menu_items(&self) -> Vec<MainMenuItem> {
+        if !matches!(
+            self.screen,
+            Screen::Main { .. } | Screen::MainWithUsb { .. }
+        ) {
+            return Vec::new();
+        }
+        let mut items = Vec::with_capacity(5);
+        items.push(MainMenuItem::BootInstalled);
+        items.push(MainMenuItem::BootStock);
+        if self.allow_uninstall {
+            items.push(MainMenuItem::RestoreFactory);
+        }
+        if matches!(self.screen, Screen::MainWithUsb { .. }) && self.usb.is_some() {
+            items.push(MainMenuItem::TryUsb);
+            if self.install_allowed() {
+                items.push(MainMenuItem::InstallUsb);
+            }
+        }
+        items
+    }
+
+    /// Currently highlighted logical item on `Screen::Main` / `Screen::MainWithUsb`.
+    pub fn focused_main_item(&self) -> Option<MainMenuItem> {
+        let focus = match self.screen {
+            Screen::Main { focus } | Screen::MainWithUsb { focus } => focus,
+            _ => return None,
+        };
+        self.main_menu_items().get(focus).copied()
+    }
+
+    pub(super) fn focus_index_for_main_item(&self, item: MainMenuItem) -> Option<usize> {
+        self.main_menu_items().iter().position(|&it| it == item)
+    }
+
+    /// True iff Commander Push (`MenuInput::OkPress`) is currently inhibited at `now` following a
+    /// dynamic USB menu mutation.
+    pub fn is_usb_press_inhibited_at(&self, now: Instant) -> bool {
+        self.usb_press_inhibit_remaining(now).is_some()
+    }
+
+    /// Remaining duration of the active post-USB-mutation Commander Push inhibit window at `now`.
+    pub fn usb_press_inhibit_remaining(&self, now: Instant) -> Option<Duration> {
+        let until = self.usb_press_inhibit_until?;
+        if now < until {
+            Some(until.saturating_duration_since(now))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn arm_usb_press_inhibit(&mut self, now: Instant) {
+        self.usb_press_inhibit_until = now.checked_add(USB_MUTATION_PRESS_INHIBIT);
+    }
+
+    pub(super) fn clear_expired_usb_press_inhibit(&mut self, now: Instant) {
+        if let Some(until) = self.usb_press_inhibit_until {
+            if now >= until {
+                self.usb_press_inhibit_until = None;
+            }
+        }
     }
 
     /// Return `(base_name, optional_version)` for the currently installed OS without double versions.
@@ -369,31 +483,22 @@ impl MenuState {
     /// (`Boot <Name>` or `Boot Mazda Connect` on `Main` / `MainWithUsb`), controlling whether
     /// the contextual footer displays `★ Default`.
     pub fn focus_supports_favorite_default(&self) -> bool {
-        match self.screen {
-            Screen::Main { focus } => focus == 0 || focus == 1,
-            Screen::MainWithUsb { focus } => {
-                let usb_rows = if self.install_allowed() { 2 } else { 1 };
-                focus == usb_rows || focus == usb_rows + 1
-            }
-            _ => false,
-        }
+        matches!(
+            self.focused_main_item(),
+            Some(MainMenuItem::BootInstalled | MainMenuItem::BootStock)
+        )
     }
 
     /// Number of selectable rows on the current screen.
     pub fn row_count(&self) -> usize {
         match self.screen {
-            Screen::Main { .. } | Screen::Recovery { .. } => {
+            Screen::Main { .. } | Screen::MainWithUsb { .. } => self.main_menu_items().len(),
+            Screen::Recovery { .. } => {
                 if self.allow_uninstall {
                     3
                 } else {
                     2
                 }
-            }
-            Screen::MainWithUsb { .. } => {
-                let usb_rows = if self.install_allowed() { 2 } else { 1 };
-                let sys_rows = 2;
-                let uninst_rows = usize::from(self.allow_uninstall);
-                usb_rows + sys_rows + uninst_rows
             }
             Screen::ConfirmUninstall { .. } => {
                 // Option 2A gate (Path A only): Uninstall row stays disabled until 3 GB writable USB/SD is ready.

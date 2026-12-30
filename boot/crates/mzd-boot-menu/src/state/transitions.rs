@@ -6,9 +6,10 @@
 use super::identity::DEFAULT_RECOVERY_COUNTDOWN_S;
 use super::machine::MenuState;
 use super::types::{
-    DefaultOsChoice, ErrorScreenKind, InitialScreen, MenuAction, MenuInput, ProgressKind,
-    ReturnScreen, ScratchMedia, Screen, UsbBundleInfo,
+    DefaultOsChoice, ErrorScreenKind, InitialScreen, MainMenuItem, MenuAction, MenuInput,
+    ProgressKind, ReturnScreen, Screen,
 };
+use std::time::Instant;
 
 impl MenuState {
     /// Apply a requested `--initial-screen` after initial USB/scratch settle.
@@ -82,8 +83,17 @@ impl MenuState {
         }
     }
 
-    /// Apply one Commander/hotplug/timer event and return the resulting action (if any).
+    /// Apply one Commander/hotplug/timer event at the current monotonic instant and return the
+    /// resulting action (if any).
     pub fn handle_input(&mut self, input: MenuInput) -> MenuAction {
+        self.handle_input_at(input, Instant::now())
+    }
+
+    /// Deterministic timestamped variant of [`Self::handle_input`] enforcing the bounded
+    /// post-USB-mutation Commander Push inhibit window at monotonic instant `now`.
+    pub fn handle_input_at(&mut self, input: MenuInput, now: Instant) -> MenuAction {
+        self.clear_expired_usb_press_inhibit(now);
+
         // Progress screens lock ALL user inputs cleanly!
         if matches!(self.screen, Screen::Progress { .. }) {
             return MenuAction::None;
@@ -113,8 +123,8 @@ impl MenuState {
                 MenuAction::None
             }
             MenuInput::Tick1s => self.handle_tick_1s(),
-            MenuInput::UsbInserted(info) => self.handle_usb_inserted(*info),
-            MenuInput::UsbRemoved => self.handle_usb_removed(),
+            MenuInput::UsbInserted(info) => self.handle_usb_inserted(*info, now),
+            MenuInput::UsbRemoved => self.handle_usb_removed(now),
             MenuInput::RotateCw | MenuInput::Right => {
                 self.status_notice = None;
                 self.rotate(1);
@@ -134,27 +144,13 @@ impl MenuState {
                 self.handle_back()
             }
             MenuInput::OkPress => {
+                if self.is_usb_press_inhibited_at(now) {
+                    return MenuAction::None;
+                }
                 self.status_notice = None;
                 self.handle_ok()
             }
         }
-    }
-
-    fn handle_scratch_media_changed(&mut self, media: Option<ScratchMedia>) -> MenuAction {
-        self.scratch_media = media;
-        if media.is_some() {
-            self.scratch_issue = None;
-        }
-        if let Screen::ConfirmUninstall { focus, return_to } = self.screen {
-            if !self.uninstall_ready() && focus > 0 {
-                // Immediately clamp focus back to Cancel if scratch drive is unplugged!
-                self.screen = Screen::ConfirmUninstall {
-                    focus: 0,
-                    return_to,
-                };
-            }
-        }
-        MenuAction::None
     }
 
     fn handle_tick_1s(&mut self) -> MenuAction {
@@ -194,72 +190,10 @@ impl MenuState {
         MenuAction::None
     }
 
-    fn handle_usb_inserted(&mut self, info: UsbBundleInfo) -> MenuAction {
-        self.usb = Some(info);
-        // Intentionally only transition from `Main` -> `MainWithUsb`; `Recovery` keeps
-        // its 12s auto-rescue countdown active so a forgotten USB stick cannot disarm
-        // automatic crash-loop fallback to Mazda Connect.
-        // If the driver already scrolled off row 0 on `Main` (e.g. to "Boot Mazda Connect"
-        // or "Restore Factory") while async USB verification was running, shift `focus`
-        // down by `usb_rows` so their highlighted row never jumps out from under them.
-        if let Screen::Main { focus } = self.screen {
-            let usb_rows = if self.install_allowed() { 2 } else { 1 };
-            let shifted = if focus > 0 {
-                focus.saturating_add(usb_rows)
-            } else {
-                0
-            };
-            self.screen = Screen::MainWithUsb { focus: 0 };
-            let max_idx = self.row_count().saturating_sub(1);
-            self.screen = Screen::MainWithUsb {
-                focus: shifted.min(max_idx),
-            };
-        } else if let Screen::ConfirmInstall { focus, return_to } = self.screen {
-            let max_idx = self.row_count().saturating_sub(1);
-            if focus > max_idx {
-                self.screen = Screen::ConfirmInstall {
-                    focus: 0,
-                    return_to,
-                };
-            }
-        }
-        MenuAction::None
-    }
-
-    fn handle_usb_removed(&mut self) -> MenuAction {
-        self.usb = None;
-        match self.screen {
-            Screen::MainWithUsb { .. } => {
-                self.screen = Screen::Main { focus: 0 };
-                MenuAction::None
-            }
-            Screen::ConfirmInstall { return_to, .. } => {
-                if return_to == ReturnScreen::ParkedPopup {
-                    MenuAction::Preempted
-                } else {
-                    self.screen = Screen::Main { focus: 0 };
-                    MenuAction::None
-                }
-            }
-            Screen::ParkedPopup { .. } => MenuAction::Preempted,
-            _ => MenuAction::None,
-        }
-    }
-
     fn handle_favorite(&mut self) -> MenuAction {
-        let target = match self.screen {
-            Screen::Main { focus: 0 } => Some(DefaultOsChoice::Custom),
-            Screen::Main { focus: 1 } => Some(DefaultOsChoice::Stock),
-            Screen::MainWithUsb { focus } => {
-                let usb_rows = if self.install_allowed() { 2 } else { 1 };
-                if focus == usb_rows {
-                    Some(DefaultOsChoice::Custom)
-                } else if focus == usb_rows + 1 {
-                    Some(DefaultOsChoice::Stock)
-                } else {
-                    None
-                }
-            }
+        let target = match self.focused_main_item() {
+            Some(MainMenuItem::BootInstalled) => Some(DefaultOsChoice::Custom),
+            Some(MainMenuItem::BootStock) => Some(DefaultOsChoice::Stock),
             _ => None,
         };
         if let Some(choice) = target {
@@ -349,34 +283,31 @@ impl MenuState {
         }
     }
 
-    fn handle_ok_main_with_usb(&mut self, focus: usize) -> MenuAction {
-        let usb_rows = if self.install_allowed() { 2 } else { 1 };
-        if focus == 0 {
-            if let Some(usb) = self.usb.clone() {
-                MenuAction::TryUsb(Box::new(usb))
-            } else {
+    fn handle_ok_main_menu(&mut self, return_to: ReturnScreen) -> MenuAction {
+        match self.focused_main_item() {
+            Some(MainMenuItem::BootInstalled) => MenuAction::BootInstalled,
+            Some(MainMenuItem::BootStock) => MenuAction::BootStock,
+            Some(MainMenuItem::RestoreFactory) if self.allow_uninstall => {
+                self.screen = Screen::ConfirmUninstall {
+                    focus: 0,
+                    return_to,
+                };
                 MenuAction::None
             }
-        } else if self.install_allowed() && focus == 1 {
-            if self.usb.is_some() {
-                self.screen = Screen::ConfirmInstall {
-                    focus: 0,
-                    return_to: ReturnScreen::MainWithUsb,
-                };
+            Some(MainMenuItem::TryUsb) => self
+                .usb
+                .clone()
+                .map_or(MenuAction::None, |usb| MenuAction::TryUsb(Box::new(usb))),
+            Some(MainMenuItem::InstallUsb) if self.install_allowed() => {
+                if self.usb.is_some() {
+                    self.screen = Screen::ConfirmInstall {
+                        focus: 0,
+                        return_to: ReturnScreen::MainWithUsb,
+                    };
+                }
+                MenuAction::None
             }
-            MenuAction::None
-        } else if focus == usb_rows {
-            MenuAction::BootInstalled
-        } else if focus == usb_rows + 1 {
-            MenuAction::BootStock
-        } else if self.allow_uninstall && focus == usb_rows + 2 {
-            self.screen = Screen::ConfirmUninstall {
-                focus: 0,
-                return_to: ReturnScreen::MainWithUsb,
-            };
-            MenuAction::None
-        } else {
-            MenuAction::None
+            _ => MenuAction::None,
         }
     }
 
@@ -405,18 +336,7 @@ impl MenuState {
 
     fn handle_ok(&mut self) -> MenuAction {
         match self.screen {
-            Screen::Main { focus } => match focus {
-                0 => MenuAction::BootInstalled,
-                1 => MenuAction::BootStock,
-                2 if self.allow_uninstall => {
-                    self.screen = Screen::ConfirmUninstall {
-                        focus: 0,
-                        return_to: ReturnScreen::Main,
-                    };
-                    MenuAction::None
-                }
-                _ => MenuAction::None,
-            },
+            Screen::Main { .. } => self.handle_ok_main_menu(ReturnScreen::Main),
             Screen::Recovery { focus, .. } => match focus {
                 0 => MenuAction::BootStock,
                 1 => MenuAction::BootInstalled,
@@ -429,7 +349,7 @@ impl MenuState {
                 }
                 _ => MenuAction::None,
             },
-            Screen::MainWithUsb { focus } => self.handle_ok_main_with_usb(focus),
+            Screen::MainWithUsb { .. } => self.handle_ok_main_menu(ReturnScreen::MainWithUsb),
             Screen::ConfirmUninstall { focus, return_to } => {
                 if focus == 0 || !self.uninstall_ready() {
                     self.cancel_or_return(return_to)
@@ -510,12 +430,22 @@ impl MenuState {
 
     /// Apply one input event while enforcing the FMVSS 111 Reverse interlock and report whether
     /// any rendered menu state actually changed (`visual_changed == false` for no-op `Tick1s`,
-    /// `OkRelease`, clamped scrolls past row ends, Reverse-suppressed clicks, or unchanged media
-    /// polls), eliminating wasted full-screen `/dev/fb0` redraws.
+    /// `OkRelease`, clamped scrolls past row ends, Reverse-suppressed clicks, USB press-inhibited
+    /// clicks, or unchanged media polls), eliminating wasted full-screen `/dev/fb0` redraws.
     pub fn handle_input_with_change_report(
         &mut self,
         input: MenuInput,
         reverse_engaged: bool,
+    ) -> (MenuAction, Option<MenuAction>, bool) {
+        self.handle_input_with_change_report_at(input, reverse_engaged, Instant::now())
+    }
+
+    /// Deterministic timestamped variant of [`Self::handle_input_with_change_report`].
+    pub fn handle_input_with_change_report_at(
+        &mut self,
+        input: MenuInput,
+        reverse_engaged: bool,
+        now: Instant,
     ) -> (MenuAction, Option<MenuAction>, bool) {
         let prev_screen = self.screen;
         let prev_default = self.default_os;
@@ -527,7 +457,8 @@ impl MenuState {
             MenuInput::UsbRemoved => self.usb.is_some(),
             _ => false,
         };
-        let (act, suppressed) = self.handle_input_with_reverse_guard_report(input, reverse_engaged);
+        let (act, suppressed) =
+            self.handle_input_with_reverse_guard_report_at(input, reverse_engaged, now);
         let visual_changed = self.screen != prev_screen
             || self.default_os != prev_default
             || self.scratch_media != prev_scratch_media
@@ -546,8 +477,18 @@ impl MenuState {
         input: MenuInput,
         reverse_engaged: bool,
     ) -> (MenuAction, Option<MenuAction>) {
+        self.handle_input_with_reverse_guard_report_at(input, reverse_engaged, Instant::now())
+    }
+
+    /// Deterministic timestamped variant of [`Self::handle_input_with_reverse_guard_report`].
+    pub fn handle_input_with_reverse_guard_report_at(
+        &mut self,
+        input: MenuInput,
+        reverse_engaged: bool,
+        now: Instant,
+    ) -> (MenuAction, Option<MenuAction>) {
         let prev_screen = self.screen;
-        let act = self.handle_input(input);
+        let act = self.handle_input_at(input, now);
         if reverse_engaged
             && !matches!(
                 act,

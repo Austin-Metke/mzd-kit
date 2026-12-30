@@ -13,11 +13,11 @@ use super::widgets::{
     draw_row, draw_status_notice_if_any, InlineOsLabel, RowDensity, RowKind, RowSpec,
 };
 use super::{
-    BODY_H, BODY_Y, COL_AMBER, COL_BG, COL_BORDER, COL_DIM_BAR, COL_DIM_BOX, COL_DIM_BOX_BORDER,
-    COL_FG, COL_MODAL_BORDER, COL_MUTED, FOOTER_Y, PAD_X, ROW_TEXT_PAD, ROW_W, SCREEN_W,
+    BODY_Y, COL_AMBER, COL_BG, COL_BORDER, COL_DIM_BAR, COL_DIM_BOX, COL_DIM_BOX_BORDER, COL_FG,
+    COL_MODAL_BORDER, COL_MUTED, FOOTER_Y, PAD_X, ROW_TEXT_PAD, ROW_W, SCREEN_W,
 };
 use crate::font_inter::{INTER_BOLD_22, INTER_BOLD_24};
-use crate::state::{DefaultOsChoice, ErrorScreenKind, MenuState, Screen};
+use crate::state::{DefaultOsChoice, ErrorScreenKind, MainMenuItem, MenuState, Screen};
 
 /// Render the current [`MenuState`] into an 800×480 `XRGB8888` [`Canvas`].
 pub fn render_menu(state: &MenuState, c: &mut Canvas) {
@@ -25,13 +25,13 @@ pub fn render_menu(state: &MenuState, c: &mut Canvas) {
     let fav_footer = state.focus_supports_favorite_default();
 
     match state.screen {
-        Screen::Main { focus } => render_main(c, state, focus, fav_footer),
+        Screen::Main { focus } => render_main_menu(c, state, focus, false, fav_footer),
         Screen::Recovery {
             focus,
             countdown_s,
             paused,
         } => render_recovery(c, state, focus, countdown_s, paused),
-        Screen::MainWithUsb { focus } => render_main_with_usb(c, state, focus, fav_footer),
+        Screen::MainWithUsb { focus } => render_main_menu(c, state, focus, true, fav_footer),
         Screen::ConfirmUninstall { focus, .. } => {
             draw_header(c, &state.version);
             draw_footer(c, true, false);
@@ -76,17 +76,23 @@ pub fn render_menu(state: &MenuState, c: &mut Canvas) {
     }
 }
 
-fn render_main(c: &mut Canvas, state: &MenuState, focus: usize, fav_footer: bool) {
+fn render_main_menu(
+    c: &mut Canvas,
+    state: &MenuState,
+    focus: usize,
+    show_usb: bool,
+    fav_footer: bool,
+) {
     draw_header(c, &state.version);
     draw_footer(c, true, fav_footer);
     let (inst_base, inst_ver) = state.installed_name_and_version();
-    let h = RowDensity::Regular.height();
-    let total_h = if state.allow_uninstall {
-        h + 4 + h + 21 + h
-    } else {
-        h + 4 + h
-    };
-    let mut y = BODY_Y + (BODY_H - total_h) / 2;
+    let focused_item = state.main_menu_items().get(focus).copied();
+    let h = RowDensity::Dense.height();
+    // Anchor core rows at the exact same top Y and density on both Main and MainWithUsb so
+    // dynamic USB insertion or removal never shifts any existing row vertically, while leaving
+    // row 4 strictly above the transient status notice (`FOOTER_Y - 36 = 388`).
+    let mut y = BODY_Y + 14;
+
     let boot_label = format!("Boot {inst_base}");
     draw_row(
         c,
@@ -94,48 +100,110 @@ fn render_main(c: &mut Canvas, state: &MenuState, focus: usize, fav_footer: bool
             x: PAD_X,
             y,
             w: ROW_W,
-            density: RowDensity::Regular,
+            density: RowDensity::Dense,
             kind: RowKind::Normal,
-            focused: focus == 0,
+            focused: focused_item == Some(MainMenuItem::BootInstalled),
             starred: state.default_os == DefaultOsChoice::Custom,
             label: &boot_label,
             version: inst_ver,
         },
     );
-    y += h + 4;
+    y += h + 3;
     draw_row(
         c,
         RowSpec {
             x: PAD_X,
             y,
             w: ROW_W,
-            density: RowDensity::Regular,
+            density: RowDensity::Dense,
             kind: RowKind::Normal,
-            focused: focus == 1,
+            focused: focused_item == Some(MainMenuItem::BootStock),
             starred: state.default_os == DefaultOsChoice::Stock,
             label: "Boot Mazda Connect",
             version: None,
         },
     );
+    y += h;
+
     if state.allow_uninstall {
-        y += h + 10;
+        y += 5;
         c.fill_rect(PAD_X, y, ROW_W, 1, COL_BORDER);
-        y += 11;
+        y += 6;
         draw_row(
             c,
             RowSpec {
                 x: PAD_X,
                 y,
                 w: ROW_W,
-                density: RowDensity::Regular,
+                density: RowDensity::Dense,
                 kind: RowKind::Subtle,
-                focused: focus == 2,
+                focused: focused_item == Some(MainMenuItem::RestoreFactory),
                 starred: false,
                 label: "Restore Factory",
                 version: None,
             },
         );
+        y += h;
     }
+
+    if show_usb && state.usb.is_some() {
+        let (usb_base, usb_ver) = state.usb_name_and_version();
+        let sec_h = 22;
+        y += 5;
+        c.fill_rect(PAD_X, y, ROW_W, 1, COL_BORDER);
+        y += 6;
+        c.draw_text_vcenter(
+            &INTER_BOLD_22,
+            PAD_X + ROW_TEXT_PAD,
+            y,
+            sec_h,
+            COL_MUTED,
+            "USB",
+        );
+        y += sec_h + 3;
+
+        let try_label = format!("Try {usb_base}");
+        draw_row(
+            c,
+            RowSpec {
+                x: PAD_X,
+                y,
+                w: ROW_W,
+                density: RowDensity::Dense,
+                kind: RowKind::Normal,
+                focused: focused_item == Some(MainMenuItem::TryUsb),
+                starred: false,
+                label: &try_label,
+                version: usb_ver,
+            },
+        );
+        y += h;
+
+        if state.install_allowed() {
+            y += 3;
+            let action_verb = if state.is_same_os_upgrade() {
+                "Upgrade"
+            } else {
+                "Install"
+            };
+            let action_label = format!("{action_verb} {usb_base}");
+            draw_row(
+                c,
+                RowSpec {
+                    x: PAD_X,
+                    y,
+                    w: ROW_W,
+                    density: RowDensity::Dense,
+                    kind: RowKind::Normal,
+                    focused: focused_item == Some(MainMenuItem::InstallUsb),
+                    starred: false,
+                    label: &action_label,
+                    version: usb_ver,
+                },
+            );
+        }
+    }
+
     draw_status_notice_if_any(c, state.status_notice.as_deref());
 }
 
@@ -209,130 +277,6 @@ fn render_recovery(c: &mut Canvas, state: &MenuState, focus: usize, countdown_s:
             },
         );
     }
-}
-
-fn render_main_with_usb(c: &mut Canvas, state: &MenuState, focus: usize, fav_footer: bool) {
-    draw_header(c, &state.version);
-    draw_footer(c, true, fav_footer);
-    let (usb_base, usb_ver) = state.usb_name_and_version();
-    let (inst_base, inst_ver) = state.installed_name_and_version();
-    let h = RowDensity::Dense.height();
-    let allow_install = state.install_allowed();
-    let usb_rows = if allow_install { 2 } else { 1 };
-    let sec_h = 26;
-    let usb_block_h = if allow_install { h + 3 + h } else { h };
-    let sys_block_h = h + 3 + h;
-    let uninst_h = if state.allow_uninstall { 13 + h } else { 0 };
-    let total_h = sec_h + 6 + usb_block_h + 13 + sys_block_h + uninst_h;
-    let mut y = BODY_Y + (BODY_H - total_h) / 2 + 4;
-
-    c.draw_text_vcenter(
-        &INTER_BOLD_22,
-        PAD_X + ROW_TEXT_PAD,
-        y,
-        sec_h,
-        COL_MUTED,
-        "USB",
-    );
-    y += sec_h + 6;
-
-    let try_label = format!("Try {usb_base}");
-    draw_row(
-        c,
-        RowSpec {
-            x: PAD_X,
-            y,
-            w: ROW_W,
-            density: RowDensity::Dense,
-            kind: RowKind::Normal,
-            focused: focus == 0,
-            starred: false,
-            label: &try_label,
-            version: usb_ver,
-        },
-    );
-    y += h;
-    if allow_install {
-        y += 3;
-        let action_verb = if state.is_same_os_upgrade() {
-            "Upgrade"
-        } else {
-            "Install"
-        };
-        let action_label = format!("{action_verb} {usb_base}");
-        draw_row(
-            c,
-            RowSpec {
-                x: PAD_X,
-                y,
-                w: ROW_W,
-                density: RowDensity::Dense,
-                kind: RowKind::Normal,
-                focused: focus == 1,
-                starred: false,
-                label: &action_label,
-                version: usb_ver,
-            },
-        );
-        y += h;
-    }
-
-    y += 6;
-    c.fill_rect(PAD_X, y, ROW_W, 1, COL_BORDER);
-    y += 7;
-
-    let boot_label = format!("Boot {inst_base}");
-    draw_row(
-        c,
-        RowSpec {
-            x: PAD_X,
-            y,
-            w: ROW_W,
-            density: RowDensity::Dense,
-            kind: RowKind::Normal,
-            focused: focus == usb_rows,
-            starred: state.default_os == DefaultOsChoice::Custom,
-            label: &boot_label,
-            version: inst_ver,
-        },
-    );
-    y += h + 3;
-    draw_row(
-        c,
-        RowSpec {
-            x: PAD_X,
-            y,
-            w: ROW_W,
-            density: RowDensity::Dense,
-            kind: RowKind::Normal,
-            focused: focus == usb_rows + 1,
-            starred: state.default_os == DefaultOsChoice::Stock,
-            label: "Boot Mazda Connect",
-            version: None,
-        },
-    );
-    y += h;
-
-    if state.allow_uninstall {
-        y += 6;
-        c.fill_rect(PAD_X, y, ROW_W, 1, COL_BORDER);
-        y += 7;
-        draw_row(
-            c,
-            RowSpec {
-                x: PAD_X,
-                y,
-                w: ROW_W,
-                density: RowDensity::Dense,
-                kind: RowKind::Subtle,
-                focused: focus == usb_rows + 2,
-                starred: false,
-                label: "Restore Factory",
-                version: None,
-            },
-        );
-    }
-    draw_status_notice_if_any(c, state.status_notice.as_deref());
 }
 
 fn render_parked_popup(c: &mut Canvas, state: &MenuState, focus: usize) {

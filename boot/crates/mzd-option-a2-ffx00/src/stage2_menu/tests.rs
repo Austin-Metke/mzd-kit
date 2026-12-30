@@ -12,7 +12,7 @@ use mzd_boot_layout::mzb1_io::write_mzb1_atomic_to_boot1;
 use mzd_boot_layout::os_meta::{DefaultOs, OS_META_REL_PATH, OsMeta, save_os_meta_atomic};
 use mzd_boot_menu::state::{
     CompleteKind, DEFAULT_COMPLETE_AUTO_RESTART_S, DefaultOsChoice, ErrorScreenKind, InitialScreen,
-    MenuAction, MenuInput, MenuState, Screen, UsbBundleInfo,
+    MenuAction, MenuInput, MenuState, Screen, USB_MUTATION_PRESS_INHIBIT, UsbBundleInfo,
 };
 use std::collections::VecDeque;
 use std::fs;
@@ -194,9 +194,16 @@ impl ScriptedStage2Hw {
         let usb_dev = usb_dev.map(PathBuf::from);
         let scratch_dev = scratch_dev.map(PathBuf::from);
         self.steps.push_back(Box::new(move |state, store| {
+            let mut now = std::time::Instant::now();
             for ev in &inputs {
                 let prev = state.default_os;
-                let act = state.handle_input(ev.clone());
+                let act = state.handle_input_at(ev.clone(), now);
+                if matches!(ev, MenuInput::UsbInserted(_) | MenuInput::UsbRemoved) {
+                    // Advance synthetic clock past the 400 ms post-USB-mutation press-inhibit
+                    // window so scripted functional flow tests model deliberate post-enumeration
+                    // user presses cleanly.
+                    now += USB_MUTATION_PRESS_INHIBIT;
+                }
                 if let MenuAction::PersistDefaultOs(choice) = act {
                     if store.save_default_os(choice).is_err() {
                         state.default_os = prev;
@@ -323,11 +330,14 @@ fn stage2_confirm_install_runs_first_time_install_to_complete_and_restart() {
     let mut hw = ScriptedStage2Hw::new();
     let bundle = sample_usb_bundle("Greenlight", "2.0.0");
 
-    // Step 1: USB plugged -> enters MainWithUsb -> select Install -> ConfirmInstall -> Rotate to Install -> OK!
+    // Step 1: USB plugged -> enters MainWithUsb (0=BootInstalled, 1=BootStock, 2=Try, 3=Install)
+    //         -> select Install -> ConfirmInstall -> Rotate to Install -> OK!
     hw.push_inputs(
         vec![
             MenuInput::UsbInserted(Box::new(bundle)),
-            MenuInput::RotateCw, // focus=1 ("Install Greenlight 2.0.0")
+            MenuInput::RotateCw, // focus=1 (BootStock)
+            MenuInput::RotateCw, // focus=2 (Try Greenlight 2.0.0)
+            MenuInput::RotateCw, // focus=3 (Install Greenlight 2.0.0)
             MenuInput::OkPress,  // enters ConfirmInstall (focus=0 Cancel)
             MenuInput::RotateCw, // focus=1 ("Install Greenlight 2.0.0")
             MenuInput::OkPress,  // triggers MenuAction::InstallUsb!
@@ -370,13 +380,14 @@ fn stage2_main_menu_favorites_star_toggle_ab_update_try_and_restore_factory() {
         vec![
             MenuInput::RotateCw, // focus=1 (Boot Mazda Connect)
             MenuInput::Favorite, // toggles ★ default -> Stock!
-            // UsbInserted preserves cursor on Boot Mazda Connect (focus=1 -> focus=3 = 1+2)!
+            // UsbInserted keeps cursor pinned on Boot Mazda Connect (focus=1 -> focus=1)!
             MenuInput::UsbInserted(Box::new(update_usb)),
-            MenuInput::RotateCcw, // focus=2 (Boot Greenlight)
-            MenuInput::RotateCcw, // focus=1 (Install Greenlight 2.1.0)
-            MenuInput::OkPress,   // ConfirmInstall
-            MenuInput::RotateCw,  // focus=1 (Install)
-            MenuInput::OkPress,   // triggers single-slot OS update
+            MenuInput::RotateCw, // focus=2 (Restore Factory)
+            MenuInput::RotateCw, // focus=3 (Try Greenlight 2.1.0)
+            MenuInput::RotateCw, // focus=4 (Upgrade Greenlight 2.1.0)
+            MenuInput::OkPress,  // ConfirmInstall
+            MenuInput::RotateCw, // focus=1 (Upgrade/Install)
+            MenuInput::OkPress,  // triggers single-slot OS update
         ],
         Some("/dev/sda1"),
         None,
@@ -404,7 +415,10 @@ fn stage2_main_menu_favorites_star_toggle_ab_update_try_and_restore_factory() {
     hw_try.push_inputs(
         vec![
             MenuInput::UsbInserted(Box::new(sample_usb_bundle("DemoOS", "0.9.0"))),
-            MenuInput::OkPress, // focus=0 -> Try DemoOS 0.9.0
+            MenuInput::RotateCw, // focus=1 (BootStock)
+            MenuInput::RotateCw, // focus=2 (RestoreFactory)
+            MenuInput::RotateCw, // focus=3 (Try DemoOS 0.9.0)
+            MenuInput::OkPress,  // triggers TryUsb
         ],
         Some("/dev/sda1"),
         None,
@@ -863,7 +877,9 @@ fn stage2_low_battery_guard_refuses_below_11v_and_allows_at_or_above_11v() {
     hw.push_inputs_with_battery(
         vec![
             MenuInput::UsbInserted(Box::new(bundle)),
-            MenuInput::RotateCw,
+            MenuInput::RotateCw, // focus=1 (BootStock)
+            MenuInput::RotateCw, // focus=2 (Try)
+            MenuInput::RotateCw, // focus=3 (Install)
             MenuInput::OkPress,
             MenuInput::RotateCw,
             MenuInput::OkPress,
@@ -1154,7 +1170,10 @@ fn stage2_os_swap_uses_install_complete_not_update_complete() {
     hw.push_inputs(
         vec![
             MenuInput::UsbInserted(Box::new(other_usb)),
-            MenuInput::RotateCw, // focus=1 (Install OtherOS 1.0.0)
+            MenuInput::RotateCw, // focus=1 (BootStock)
+            MenuInput::RotateCw, // focus=2 (RestoreFactory)
+            MenuInput::RotateCw, // focus=3 (Try OtherOS 1.0.0)
+            MenuInput::RotateCw, // focus=4 (Install OtherOS 1.0.0)
             MenuInput::OkPress,  // ConfirmInstall (Install button)
             MenuInput::RotateCw, // focus=1 (Install)
             MenuInput::OkPress,  // triggers single-slot OS swap

@@ -7,8 +7,8 @@ use super::modal_screens::format_restore_factory_subtitle;
 use super::*;
 use crate::font_inter::INTER_REG_22;
 use crate::state::{
-    CompleteKind, DefaultOsChoice, ErrorScreenKind, InstallPolicy, MenuState, ProgressKind,
-    ReturnScreen, ScratchIssue, ScratchMedia, Screen, UsbBundleInfo,
+    CompleteKind, DefaultOsChoice, ErrorScreenKind, MenuState, ProgressKind, ReturnScreen,
+    ScratchIssue, ScratchMedia, Screen, UsbBundleInfo,
 };
 use std::path::PathBuf;
 
@@ -39,25 +39,13 @@ fn base_render_state(
     default_os: DefaultOsChoice,
     scratch_media: Option<ScratchMedia>,
 ) -> MenuState {
-    MenuState {
-        version: "v0.4.0".to_string(),
-        installed_id: Some("greenlight".to_string()),
-        installed_name: "Greenlight".to_string(),
-        installed_version: Some("0.4.0".to_string()),
-        installed_rootfs_sha256: None,
-        installed_mzd_boot_sha256: None,
-        is_first_time_install: false,
-        cancel_exits_to_stock: false,
-        default_os,
-        require_scratch_for_uninstall: true,
-        scratch_media,
-        scratch_issue: None,
-        status_notice: None,
-        install_policy: InstallPolicy::AllowInstall,
-        allow_uninstall: true,
-        usb,
-        screen,
-    }
+    let mut state = MenuState::new_main("v0.4.0", Some("Greenlight"), usb, true, true);
+    state.installed_id = Some("greenlight".to_string());
+    state.installed_version = Some("0.4.0".to_string());
+    state.default_os = default_os;
+    state.scratch_media = scratch_media;
+    state.screen = screen;
+    state
 }
 
 #[test]
@@ -188,13 +176,11 @@ fn confirm_uninstall_unlocked_renders_red_focus_bar_and_locked_renders_amber_gat
     assert!(c.pixels.contains(&COL_AMBER));
     assert!(!c.pixels.contains(&COL_DANGER_BG));
 
-    let st_ready = MenuState {
-        scratch_media: Some(ScratchMedia::UsbDrive),
-        screen: Screen::ConfirmUninstall {
-            focus: 1,
-            return_to: ReturnScreen::Main,
-        },
-        ..st_locked.clone()
+    let mut st_ready = st_locked.clone();
+    st_ready.scratch_media = Some(ScratchMedia::UsbDrive);
+    st_ready.screen = Screen::ConfirmUninstall {
+        focus: 1,
+        return_to: ReturnScreen::Main,
     };
     render_menu(&st_ready, &mut c);
     assert!(c.pixels.contains(&COL_DANGER_BG));
@@ -202,14 +188,12 @@ fn confirm_uninstall_unlocked_renders_red_focus_bar_and_locked_renders_amber_gat
     assert!(!c.pixels.contains(&COL_AMBER));
 
     // Legacy non-p3 Split-TOOB confirm renders red focus bar without amber scratch notice
-    let st_legacy = MenuState {
-        require_scratch_for_uninstall: false,
-        scratch_media: None,
-        screen: Screen::ConfirmUninstall {
-            focus: 1,
-            return_to: ReturnScreen::Main,
-        },
-        ..st_locked
+    let mut st_legacy = st_locked;
+    st_legacy.require_scratch_for_uninstall = false;
+    st_legacy.scratch_media = None;
+    st_legacy.screen = Screen::ConfirmUninstall {
+        focus: 1,
+        return_to: ReturnScreen::Main,
     };
     render_menu(&st_legacy, &mut c);
     assert!(c.pixels.contains(&COL_DANGER_BG));
@@ -241,16 +225,12 @@ fn unified_confirm_install_variants_and_inline_versions_render_distinctly() {
     usb_same.version = Some("1.0".to_string());
     usb_same.bundled_mzd_boot_sha256 = Some(sha_b);
     usb_same.bundled_mzd_boot_version = Some("0.5.0".to_string());
-    let st_diff = MenuState {
-        usb: Some(usb_same.clone()),
-        ..st_same.clone()
-    };
+    let mut st_diff = st_same.clone();
+    st_diff.usb = Some(usb_same.clone());
 
-    let st_first = MenuState {
-        is_first_time_install: true,
-        usb: Some(usb_same),
-        ..st_same.clone()
-    };
+    let mut st_first = st_same.clone();
+    st_first.is_first_time_install = true;
+    st_first.usb = Some(usb_same);
 
     let mut c_same = Canvas::new();
     let mut c_diff = Canvas::new();
@@ -271,10 +251,8 @@ fn unified_confirm_install_variants_and_inline_versions_render_distinctly() {
 
     // Main menu focused row renders inline muted version in COL_DISABLED (#52525B) on white bar
     let mut c_main = Canvas::new();
-    let st_main = MenuState {
-        screen: Screen::Main { focus: 0 },
-        ..st_same
-    };
+    let mut st_main = st_same;
+    st_main.screen = Screen::Main { focus: 0 };
     render_menu(&st_main, &mut c_main);
     assert!(c_main.pixels.contains(&COL_FG));
     assert!(c_main.pixels.contains(&COL_DISABLED));
@@ -826,10 +804,10 @@ fn upgrade_vs_install_confirm_and_popup_render_distinct_sha_and_wording() {
 
     // MainWithUsb & ParkedPopup show distinct "Upgrade" vs "Install" rows
     let mut st_usb_upg = st_rel.clone();
-    st_usb_upg.screen = Screen::MainWithUsb { focus: 1 };
+    st_usb_upg.screen = Screen::MainWithUsb { focus: 4 };
     let mut st_usb_inst = st_rel;
     st_usb_inst.usb.as_mut().unwrap().id = Some("otheros".to_string());
-    st_usb_inst.screen = Screen::MainWithUsb { focus: 1 };
+    st_usb_inst.screen = Screen::MainWithUsb { focus: 4 };
     assert_ne!(render(&st_usb_upg), render(&st_usb_inst));
 
     let mut st_pop_upg = st_usb_upg;
@@ -944,4 +922,57 @@ fn progress_and_standalone_upgrade_sha_transitions_render_distinctly() {
     assert!(s_upg_sha.pixels.contains(&COL_FG));
     assert!(s_upg_sha.pixels.contains(&COL_AMBER));
     assert!(s_upg_long.pixels.contains(&COL_FG));
+}
+
+#[test]
+fn main_and_main_with_usb_keep_core_rows_pixel_anchored_without_status_overlap() {
+    let usb = sample_render_usb("greenlight", "Greenlight", Some("2.1.0"));
+    for (allow_uninstall, core_rows, core_bottom_y) in [(true, 3usize, 244usize), (false, 2, 181)] {
+        for focus in 0..core_rows {
+            let mut st_main =
+                MenuState::new_main("v0.4.7", Some("Greenlight"), None, true, allow_uninstall);
+            st_main.installed_id = Some("greenlight".to_string());
+            st_main.installed_version = Some("2.0.0".to_string());
+            st_main.screen = Screen::Main { focus };
+
+            let mut st_usb = st_main.clone();
+            st_usb.usb = Some(usb.clone());
+            st_usb.screen = Screen::MainWithUsb { focus };
+
+            let mut c_main = Canvas::new();
+            let mut c_usb = Canvas::new();
+            render_menu(&st_main, &mut c_main);
+            render_menu(&st_usb, &mut c_usb);
+
+            let top_slice_len = core_bottom_y * SCREEN_W;
+            assert_eq!(
+                c_main.pixels[..top_slice_len],
+                c_usb.pixels[..top_slice_len],
+                "core rows (y < {core_bottom_y}) must remain bit-for-bit anchored on USB arrival (allow_uninstall={allow_uninstall}, focus={focus})"
+            );
+            assert_ne!(
+                c_main.pixels[top_slice_len..],
+                c_usb.pixels[top_slice_len..],
+                "appended USB section must render below y={core_bottom_y}"
+            );
+        }
+    }
+
+    // With all 5 rows + transient amber status_notice visible, row 4 (y=331..383) and
+    // status_notice (y=388..416) remain cleanly separated at y=383..388.
+    let mut st_full = MenuState::new_main("v0.4.7", Some("Greenlight"), Some(usb), true, true);
+    st_full.installed_id = Some("greenlight".to_string());
+    st_full.installed_version = Some("2.0.0".to_string());
+    st_full.status_notice = Some("Could not save default.".to_string());
+    st_full.screen = Screen::MainWithUsb { focus: 4 };
+    let mut c_full = Canvas::new();
+    render_menu(&st_full, &mut c_full);
+    assert!(c_full.pixels.contains(&COL_AMBER));
+    for y in 383..388 {
+        let row = &c_full.pixels[y * SCREEN_W..(y + 1) * SCREEN_W];
+        assert!(
+            row.iter().all(|&p| p == COL_BG),
+            "expected clean background gap between row 4 and status_notice at y={y}"
+        );
+    }
 }
