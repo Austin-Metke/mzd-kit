@@ -63,16 +63,18 @@ else
     fail "Post-Drive STA + OpenSSH: slim-radio ordering (sta=$sta_line slim=$slim_line), OpenSSH staging, or unconditional bloat gate broken"
 fi
 
-# Path A RO rootfs DNS symlink + unconditional nsswitch dns + diag-queue + mzd-wifi-ap staging
+# Path A RO rootfs DNS symlink + udhcpc default script symlink + unconditional nsswitch dns + diag-queue + mzd-wifi-ap staging
 if grep -Fq 'ln -sf ../run/mzd-init/resolv.conf "$STAGE/etc/resolv.conf"' "$IR_SH" \
+    && grep -Fq 'cp -f "$OVL/usr/share/udhcpc/default.script" "$STAGE/usr/share/udhcpc/default.script"' "$IR_SH" \
+    && grep -Fq 'ln -sf ../../usr/share/udhcpc/default.script "$STAGE/etc/udhcpc/default.script"' "$IR_SH" \
     && grep -Fq 'var/lib/mzd/diag-queue' "$IR_SH" \
     && grep -Fq 'hosts: files dns' "$PACK_SH" \
     && ! grep -Fq 'hosts: files$' "$PACK_SH" \
     && grep -Fq 'mzd-wifi-ap.sh' "$PACK_SH" \
     && grep -Fq 'ln -sf ../../etc/mzd/init/mzd-wifi-ap.sh "$STAGE/usr/sbin/mzd-wifi-ap"' "$PACK_SH"; then
-    pass "Post-Drive STA: /etc/resolv.conf -> ../run/mzd-init/resolv.conf, nsswitch dns, diag-queue & /usr/sbin/mzd-wifi-ap staged"
+    pass "Post-Drive STA: /etc/resolv.conf + /etc/udhcpc/default.script symlinks, nsswitch dns, diag-queue & /usr/sbin/mzd-wifi-ap staged"
 else
-    fail "Post-Drive STA: missing resolv.conf symlink, nsswitch dns, diag-queue, or /usr/sbin/mzd-wifi-ap staging"
+    fail "Post-Drive STA: missing resolv.conf/udhcpc symlinks, nsswitch dns, diag-queue, or /usr/sbin/mzd-wifi-ap staging"
 fi
 
 # Security guard: sshd and dropbear MUST NEVER be auto-started anywhere in /init or bsp/mazda-gen1/init/*.sh
@@ -287,11 +289,17 @@ st_resumed=$(run_ap_helper status --iface wlan0)
 [ -n "$H_RESUMED_PID" ] && kill -KILL "$H_RESUMED_PID" 2>/dev/null && wait "$H_RESUMED_PID" 2>/dev/null || true
 [ -n "$U_RESUMED_PID" ] && kill -KILL "$U_RESUMED_PID" 2>/dev/null && wait "$U_RESUMED_PID" 2>/dev/null || true
 
+flush_line=$(grep -nFx 'ip -4 addr flush dev wlan0' "$AP_LOG" | head -n 1 | cut -d: -f1)
+route_del_line=$(grep -nFx 'ip -4 route del default dev wlan0' "$AP_LOG" | head -n 1 | cut -d: -f1)
+replace_line=$(grep -nFx 'ip addr replace 192.168.100.1/24 dev wlan0' "$AP_LOG" | head -n 1 | cut -d: -f1)
+
 if [ "$resume_out" = "MZD_WIFI_AP_RESUMED: iface=wlan0" ] \
     && [ ! -e "${AP_DIR}/run/wifi-ap-sta-paused" ] \
     && [ "$(cat "${AP_DIR}/proc/sys/net/ipv6/conf/wlan0/disable_ipv6")" = "1" ] \
     && [ "$(cat "${AP_DIR}/proc/sys/net/ipv6/conf/wlan0/accept_ra")" = "0" ] \
     && [ "$(cat "${AP_DIR}/debugfs/phy0/wlcore/sleep_auth")" = "0" ] \
+    && [ -n "$route_del_line" ] && [ -n "$flush_line" ] && [ -n "$replace_line" ] \
+    && [ "$route_del_line" -lt "$replace_line" ] && [ "$flush_line" -lt "$replace_line" ] \
     && grep -Fq 'ip link set wlan0 down' "$AP_LOG" \
     && grep -Fq 'iw dev wlan0 set type __ap' "$AP_LOG" \
     && grep -Fq "hostapd -B -P ${AP_DIR}/run/hostapd.pid ${AP_DIR}/tmp/hostapd.conf" "$AP_LOG" \
@@ -299,9 +307,9 @@ if [ "$resume_out" = "MZD_WIFI_AP_RESUMED: iface=wlan0" ] \
     && grep -Fq 'iw dev wlan0 set power_save off' "$AP_LOG" \
     && grep -Fq "udhcpd -a 0 ${AP_DIR}/tmp/udhcpd.conf" "$AP_LOG" \
     && [ "$st_resumed" = "MZD_WIFI_AP_STATUS: iface=wlan0 paused=0 hostapd=up udhcpd=up carrier=1" ]; then
-    pass "mzd-wifi-ap resume: restores __ap, IPv4-only, sleep_auth=0, hostapd, 192.168.100.1/24, power_save off, udhcpd & clears marker"
+    pass "mzd-wifi-ap resume: flushes stale STA routes/IPv4 before 192.168.100.1/24, restores __ap, IPv4-only, sleep_auth=0, hostapd, power_save off, udhcpd & clears marker"
 else
-    fail "mzd-wifi-ap resume failed (out='$resume_out' status='$st_resumed' log=$(cat "$AP_LOG" 2>/dev/null))"
+    fail "mzd-wifi-ap resume failed (out='$resume_out' status='$st_resumed' rdel=$route_del_line flush=$flush_line rep=$replace_line log=$(cat "$AP_LOG" 2>/dev/null))"
 fi
 
 # Stale dead-PID lockdir recovery + invalid iface & symlink fail-closed checks
@@ -459,4 +467,42 @@ if grep -Fq 'DRIVE_DIAG_RAM_DETACHED: reason=marker_removed' "$RAM_OUT" \
     pass "drive-diag dev-diag-ram (19e-4): marker removal returns to dormant, runtime marker re-arms, and SIGTERM stamps flushed cleanly"
 else
     fail "drive-diag dev-diag-ram (19e-4): detach/re-arm/SIGTERM lifecycle failed ($(cat "$RAM_OUT" 2>/dev/null))"
+fi
+
+# 19e-5: Arming dev-diag-ram at uptime >= 15 s during active Reverse MUST defer heavy probes until Reverse clears
+RREV_DIR="${TMP_ROOT}/dev-diag-ram-rev"
+mkdir -p "${RREV_DIR}/usb" "${RREV_DIR}/run" "${RREV_DIR}/sys" "${RREV_DIR}/logs"
+printf '1\n' > "${RREV_DIR}/rev"
+printf '1\n' > "${RREV_DIR}/gpio43"
+printf '25.00 50.00\n' > "${RREV_DIR}/proc-uptime"
+printf 'quiet\n' > "${RREV_DIR}/cmdline"
+printf '1\n' > "${RREV_DIR}/sys/dev-diag-ram"
+MZD_DIAG_RUN_DIR="${RREV_DIR}/run" \
+MZD_CMUBOOT_LOCK_DIR="${RREV_DIR}/run/cmuboot.lock" \
+MZD_USB_FAT32_LOCK="${RREV_DIR}/run/usb-fat32.lock" \
+MZD_DIAG_LOG_SRC_DIR="${RREV_DIR}/logs" \
+MZD_DIAG_STAGE_DIR="${RREV_DIR}/stage" \
+MZD_DIAG_ADV_LOG="${RREV_DIR}/adv.log" \
+MZD_DIAG_HEAVY_CAM="${RREV_DIR}/hcam.txt" \
+MZD_DIAG_HEAVY_HW="${RREV_DIR}/hhw.txt" \
+MZD_DIAG_TELEM_LOG="${RREV_DIR}/telemetry.jsonl" \
+MZD_DIAG_WIFI_1HZ_LOG="${RREV_DIR}/wifi-1hz.jsonl" \
+MZD_DIAG_WLCORE_POST90="${RREV_DIR}/post90.txt" \
+MZD_DIAG_REVERSE_FILE="${RREV_DIR}/rev" \
+MZD_DIAG_GPIO43_FILE="${RREV_DIR}/gpio43" \
+MZD_DIAG_SHM_CAM="${RREV_DIR}/no-shm" \
+MZD_DIAG_PROC_UPTIME="${RREV_DIR}/proc-uptime" \
+MZD_DIAG_PROC_CMDLINE="${RREV_DIR}/cmdline" \
+MZD_DIAG_DEV_RAM_SYS_MARKER="${RREV_DIR}/sys/dev-diag-ram" \
+MZD_DIAG_DEV_RAM_RUN_MARKER="${RREV_DIR}/run/dev-diag-ram" \
+MZD_DIAG_STARTUP_HEAVY_MIN_UPTIME_S=15 \
+MZD_DIAG_POLL_US=30000 \
+sh "${INIT_DIR}/drive-diag.sh" --auto-scan --once --dir "${RREV_DIR}/usb" >"${RREV_DIR}/diag.out" 2>&1
+if grep -Fq 'DRIVE_DIAG_RAM_ARMED: mode=startup' "${RREV_DIR}/diag.out" \
+    && [ ! -e "${RREV_DIR}/hhw.txt" ] \
+    && [ ! -e "${RREV_DIR}/adv.log" ] \
+    && [ -s "${RREV_DIR}/telemetry.jsonl" ]; then
+    pass "drive-diag dev-diag-ram (19e-5): arming during active Reverse at uptime>=15s defers heavy & ADV7180 probes"
+else
+    fail "drive-diag dev-diag-ram (19e-5): Reverse active heavy probe guard failed ($(cat "${RREV_DIR}/diag.out" 2>/dev/null))"
 fi

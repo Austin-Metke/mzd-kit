@@ -330,12 +330,20 @@ _wap_do_status() {
     echo "MZD_WIFI_AP_STATUS: iface=${_wap_iface} paused=${_st_paused} hostapd=${_st_h} udhcpd=${_st_u} carrier=${_st_c}"
 }
 
+_wap_flush_ipv4_state() {
+    _fi_i=0
+    while [ "$_fi_i" -lt 8 ] && "$_wap_ip_bin" -4 route del default dev "$_wap_iface" 2>/dev/null; do
+        _fi_i=$((_fi_i + 1))
+    done
+    "$_wap_ip_bin" -4 addr flush dev "$_wap_iface" 2>/dev/null || true
+}
+
 _wap_do_pause() {
     _wap_write_pause_marker || return 1
     _wap_stop_pidfile "$_wap_hostapd_pid" hostapd || return 1
     _wap_stop_pidfile "$_wap_udhcpd_pid" udhcpd || return 1
     _wap_remove_ctrl_sock || return 1
-    "$_wap_ip_bin" -4 addr flush dev "$_wap_iface" 2>/dev/null || true
+    _wap_flush_ipv4_state
     echo "MZD_WIFI_AP_PAUSED: iface=${_wap_iface}"
     return 0
 }
@@ -357,6 +365,7 @@ _wap_do_resume() {
     _wap_remove_ctrl_sock || return 1
 
     "$_wap_ip_bin" link set "$_wap_iface" down 2>/dev/null || true
+    _wap_flush_ipv4_state
     if [ -x "$_wap_iw_bin" ]; then
         "$_wap_iw_bin" dev "$_wap_iface" set type __ap 2>/dev/null || true
     fi

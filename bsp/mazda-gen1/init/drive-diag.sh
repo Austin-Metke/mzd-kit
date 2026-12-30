@@ -334,7 +334,7 @@ init_armed_diag_session() {
     if [ "$prev_rev" -eq 0 ]; then
         capture_adv7180 "$_iad_reason"
     fi
-    if startup_heavy_ready; then
+    if [ "$prev_rev" -eq 0 ] && startup_heavy_ready; then
         capture_heavy_snapshot "$_iad_reason"
         startup_heavy_pending=0
     else

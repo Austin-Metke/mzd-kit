@@ -349,7 +349,7 @@ if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}" = "1" ]; then
     echo "ERROR: postdrive-sta missing regular etc/ssl/certs/ca-certificates.crt!" >&2
     exit 1
   fi
-  mkdir -p "$STAGE/etc/ssl/certs" "$STAGE/usr/share/udhcpc"
+  mkdir -p "$STAGE/etc/ssl/certs" "$STAGE/usr/share/udhcpc" "$STAGE/etc/udhcpc"
   cp -f "$OVL/etc/ssl/certs/ca-certificates.crt" "$STAGE/etc/ssl/certs/ca-certificates.crt"
   chmod 644 "$STAGE/etc/ssl/certs/ca-certificates.crt"
   if [ ! -f "$OVL/usr/share/udhcpc/default.script" ] || [ -L "$OVL/usr/share/udhcpc/default.script" ]; then
@@ -358,6 +358,11 @@ if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}" = "1" ]; then
   fi
   cp -f "$OVL/usr/share/udhcpc/default.script" "$STAGE/usr/share/udhcpc/default.script"
   chmod 755 "$STAGE/usr/share/udhcpc/default.script"
+  ln -sf ../../usr/share/udhcpc/default.script "$STAGE/etc/udhcpc/default.script"
+  if [ "$(readlink "$STAGE/etc/udhcpc/default.script" 2>/dev/null || true)" != "../../usr/share/udhcpc/default.script" ]; then
+    echo "ERROR: postdrive-sta etc/udhcpc/default.script must symlink to ../../usr/share/udhcpc/default.script!" >&2
+    exit 1
+  fi
   echo "Staged lean Post-Drive STA + opt-in OpenSSH tools directly into RAM initramfs (xt_mods=$sta_xt_mods)"
 fi
 

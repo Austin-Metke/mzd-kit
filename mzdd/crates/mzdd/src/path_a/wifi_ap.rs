@@ -6,7 +6,8 @@ use super::diag::{
     stop_process_from_pidfile,
 };
 use super::spawn_and_wait_logged;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -22,6 +23,104 @@ pub(crate) const IW_BIN_PATH: &str = "/usr/bin/iw";
 pub(crate) const WIFI_AP_IP_CIDR: &str = "192.168.100.1/24";
 pub(crate) const WLAN0_DISABLE_IPV6_PATH: &str = "/proc/sys/net/ipv6/conf/wlan0/disable_ipv6";
 pub(crate) const WIFI_AP_STA_PAUSED_PATH: &str = "/run/mzd-init/wifi-ap-sta-paused";
+pub(crate) const WIFI_AP_CTL_LOCK_DIR: &str = "/run/mzd-init/wifi-ap-ctl.lock";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApRecoveryCancel {
+    None,
+    GenerationChanged,
+    StaPaused,
+}
+
+fn check_recovery_cancel(
+    recover_gen: &AtomicU64,
+    expected_gen: u64,
+    pause_marker: &Path,
+) -> ApRecoveryCancel {
+    if recover_gen.load(Ordering::Acquire) != expected_gen {
+        ApRecoveryCancel::GenerationChanged
+    } else if is_wifi_ap_sta_paused_at(pause_marker) {
+        ApRecoveryCancel::StaPaused
+    } else {
+        ApRecoveryCancel::None
+    }
+}
+
+/// Shared mkdir-based lock matching `/usr/sbin/mzd-wifi-ap` (`/run/mzd-init/wifi-ap-ctl.lock`)
+/// so AP recovery and post-drive STA `pause`/`resume` transitions are strictly serialized.
+struct WifiApLockGuard {
+    lock_dir: PathBuf,
+}
+
+impl WifiApLockGuard {
+    fn acquire(
+        lock_dir: &Path,
+        recover_gen: &AtomicU64,
+        expected_gen: u64,
+        timeout: Duration,
+    ) -> Option<Self> {
+        let parent = lock_dir.parent()?;
+        let parent_meta = std::fs::symlink_metadata(parent).ok()?;
+        if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+            return None;
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            if recover_gen.load(Ordering::Acquire) != expected_gen {
+                return None;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(lock_dir) {
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+            }
+            match std::fs::create_dir(lock_dir) {
+                Ok(()) => {
+                    let pid_path = lock_dir.join("pid");
+                    let _ = std::fs::write(&pid_path, format!("{}\n", std::process::id()));
+                    return Some(Self {
+                        lock_dir: lock_dir.to_path_buf(),
+                    });
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    if Self::try_reclaim_stale(lock_dir) {
+                        continue;
+                    }
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn try_reclaim_stale(lock_dir: &Path) -> bool {
+        let pid_path = lock_dir.join("pid");
+        if !is_regular_non_symlink_file(&pid_path) {
+            return false;
+        }
+        let Ok(raw) = std::fs::read_to_string(&pid_path) else {
+            return false;
+        };
+        let Some(owner_pid) = raw.trim().parse::<libc::pid_t>().ok().filter(|&p| p > 1) else {
+            return false;
+        };
+        if !is_pid_gone_or_zombie(owner_pid) {
+            return false;
+        }
+        remove_non_symlink_if_exists(&pid_path);
+        std::fs::remove_dir(lock_dir).is_ok()
+    }
+}
+
+impl Drop for WifiApLockGuard {
+    fn drop(&mut self) {
+        remove_non_symlink_if_exists(&self.lock_dir.join("pid"));
+        let _ = std::fs::remove_dir(&self.lock_dir);
+    }
+}
 
 /// Returns `true` when `/usr/sbin/mzd-wifi-ap pause` has stamped its regular non-symlink pause
 /// marker, signaling that post-drive STA owns `wlan0` and `mzdd` must not relaunch `hostapd`.
@@ -151,32 +250,174 @@ pub(crate) fn spawn_wifi_ap_recovery_after_cancelled_acc_off(
     }
 }
 
+fn flush_wlan0_ipv4_state(busybox_bin: &Path) {
+    if !is_regular_non_symlink_file(busybox_bin) {
+        return;
+    }
+    for _ in 0..8 {
+        match Command::new(busybox_bin)
+            .args(["ip", "-4", "route", "del", "default", "dev", "wlan0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(st) if st.success() => {}
+            _ => break,
+        }
+    }
+    let flush_args = [
+        "ip".to_owned(),
+        "-4".to_owned(),
+        "addr".to_owned(),
+        "flush".to_owned(),
+        "dev".to_owned(),
+        "wlan0".to_owned(),
+    ];
+    if let Err(e) = spawn_and_wait_logged(busybox_bin.to_string_lossy().as_ref(), &flush_args) {
+        eprintln!("mzdd: WARNING: AP recovery ip -4 addr flush failed: {e}");
+    }
+}
+
+fn apply_wlan0_ap_ipv4_and_power_save() {
+    let busybox = Path::new(BUSYBOX_BIN_PATH);
+    flush_wlan0_ipv4_state(busybox);
+    if is_regular_non_symlink_file(busybox) {
+        let ip_args = [
+            "ip".to_owned(),
+            "addr".to_owned(),
+            "replace".to_owned(),
+            WIFI_AP_IP_CIDR.to_owned(),
+            "dev".to_owned(),
+            "wlan0".to_owned(),
+        ];
+        if let Err(e) = spawn_and_wait_logged(BUSYBOX_BIN_PATH, &ip_args) {
+            eprintln!("mzdd: WARNING: AP recovery ip addr replace failed: {e}");
+        }
+    }
+    if is_regular_non_symlink_file(Path::new(IW_BIN_PATH)) {
+        let iw_args = [
+            "dev".to_owned(),
+            "wlan0".to_owned(),
+            "set".to_owned(),
+            "power_save".to_owned(),
+            "off".to_owned(),
+        ];
+        if let Err(e) = spawn_and_wait_logged(IW_BIN_PATH, &iw_args) {
+            eprintln!("mzdd: WARNING: AP recovery wlan0 power_save off failed: {e}");
+        }
+    }
+}
+
+fn teardown_cancelled_recovery(
+    cancel: ApRecoveryCancel,
+    stop_hostapd: impl FnOnce(),
+    bring_wlan0_down: impl FnOnce(),
+) {
+    match cancel {
+        ApRecoveryCancel::None => {}
+        // On STA pause (`recover_gen == expected_gen`), stop only our just-spawned `hostapd` and
+        // never yank `wlan0` down so a live STA client is never disrupted.
+        ApRecoveryCancel::StaPaused => stop_hostapd(),
+        ApRecoveryCancel::GenerationChanged => {
+            stop_hostapd();
+            bring_wlan0_down();
+        }
+    }
+}
+
+fn finish_after_hostapd_launch(
+    hostapd_ok: bool,
+    mut check_cancel: impl FnMut() -> ApRecoveryCancel,
+    apply_ap_net: impl FnOnce(),
+    stop_hostapd: impl FnOnce(),
+    bring_wlan0_down: impl FnOnce(),
+) -> ApRecoveryCancel {
+    let pre_cancel = check_cancel();
+    if pre_cancel != ApRecoveryCancel::None {
+        teardown_cancelled_recovery(pre_cancel, stop_hostapd, bring_wlan0_down);
+        return pre_cancel;
+    }
+    if hostapd_ok {
+        apply_ap_net();
+    }
+    let post_cancel = check_cancel();
+    if post_cancel != ApRecoveryCancel::None {
+        teardown_cancelled_recovery(post_cancel, stop_hostapd, bring_wlan0_down);
+        return post_cancel;
+    }
+    ApRecoveryCancel::None
+}
+
+fn wait_prev_hostapd_exit(
+    prev_hostapd_pid: Option<libc::pid_t>,
+    recover_gen: &AtomicU64,
+    expected_gen: u64,
+) -> bool {
+    let Some(pid) = prev_hostapd_pid else {
+        return true;
+    };
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !is_pid_gone_or_zombie(pid) && Instant::now() < deadline {
+        if check_recovery_cancel(
+            recover_gen,
+            expected_gen,
+            Path::new(WIFI_AP_STA_PAUSED_PATH),
+        ) != ApRecoveryCancel::None
+        {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !is_pid_gone_or_zombie(pid) {
+        let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
+        let kill_deadline = Instant::now() + Duration::from_millis(100);
+        while !is_pid_gone_or_zombie(pid) && Instant::now() < kill_deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    true
+}
+
+fn open_hostapd_log_stdio() -> Stdio {
+    let log_path = Path::new(HOSTAPD_LOG_PATH);
+    let symlink_safe = std::fs::symlink_metadata(log_path)
+        .map(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .unwrap_or(true);
+    if symlink_safe {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+        {
+            return Stdio::from(f);
+        }
+    }
+    Stdio::null()
+}
+
 fn recover_wifi_ap_blocking(
     prev_hostapd_pid: Option<libc::pid_t>,
     recover_gen: &AtomicU64,
     expected_gen: u64,
 ) {
+    let pause_marker = Path::new(WIFI_AP_STA_PAUSED_PATH);
     // 1. Wait briefly for prior `hostapd` SIGTERM exit so nl80211 AP interface & control socket
     //    are completely released before relaunching (bounded 500 ms + SIGKILL fallback).
-    if let Some(pid) = prev_hostapd_pid {
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while !is_pid_gone_or_zombie(pid) && Instant::now() < deadline {
-            if recover_gen.load(Ordering::Acquire) != expected_gen {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if !is_pid_gone_or_zombie(pid) {
-            let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
-            let kill_deadline = Instant::now() + Duration::from_millis(100);
-            while !is_pid_gone_or_zombie(pid) && Instant::now() < kill_deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
+    if !wait_prev_hostapd_exit(prev_hostapd_pid, recover_gen, expected_gen) {
+        return;
     }
-    if recover_gen.load(Ordering::Acquire) != expected_gen
-        || is_wifi_ap_sta_paused_at(Path::new(WIFI_AP_STA_PAUSED_PATH))
-    {
+
+    // Serialize AP bring-up against `/usr/sbin/mzd-wifi-ap pause|resume` via shared lockdir.
+    let Some(_ap_lock) = WifiApLockGuard::acquire(
+        Path::new(WIFI_AP_CTL_LOCK_DIR),
+        recover_gen,
+        expected_gen,
+        Duration::from_secs(3),
+    ) else {
+        return;
+    };
+    if check_recovery_cancel(recover_gen, expected_gen, pause_marker) != ApRecoveryCancel::None {
         return;
     }
     if !is_regular_non_symlink_file(Path::new(HOSTAPD_BIN_PATH))
@@ -185,11 +426,12 @@ fn recover_wifi_ap_blocking(
         return;
     }
 
-    // 2. Clean stale PID/control socket files (non-symlink only), restore `__ap` mode while
-    //    down (in case STA exited abruptly), and re-assert IPv4-only wlan0 + IFF_UP.
+    // 2. Clean stale PID/control socket files (non-symlink only), flush any stale STA IPv4 state,
+    //    restore `__ap` mode while down, and re-assert IPv4-only wlan0 + IFF_UP.
     remove_non_symlink_if_exists(Path::new(HOSTAPD_PID_PATH));
     remove_non_symlink_if_exists(Path::new(HOSTAPD_CTRL_SOCK_PATH));
     let _ = bring_wlan0_down_ioctl();
+    flush_wlan0_ipv4_state(Path::new(BUSYBOX_BIN_PATH));
     if is_regular_non_symlink_file(Path::new(IW_BIN_PATH)) {
         let ap_mode_args = [
             "dev".to_owned(),
@@ -207,75 +449,42 @@ fn recover_wifi_ap_blocking(
 
     // 3. Relaunch `hostapd -B` cleanly (reaped via `.status()`, stdout/stderr appended to
     //    non-symlink `/tmp/hostapd.log` or `/dev/null` so background daemon never holds a pipe).
-    let open_log = || -> Stdio {
-        let log_path = Path::new(HOSTAPD_LOG_PATH);
-        let symlink_safe = std::fs::symlink_metadata(log_path)
-            .map(|m| !m.file_type().is_symlink() && m.file_type().is_file())
-            .unwrap_or(true);
-        if symlink_safe {
-            if let Ok(f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_path)
-            {
-                return Stdio::from(f);
-            }
-        }
-        Stdio::null()
-    };
-    match Command::new(HOSTAPD_BIN_PATH)
+    let hostapd_ok = match Command::new(HOSTAPD_BIN_PATH)
         .args(["-B", "-P", HOSTAPD_PID_PATH, HOSTAPD_CONF_PATH])
         .stdin(Stdio::null())
-        .stdout(open_log())
-        .stderr(open_log())
+        .stdout(open_hostapd_log_stdio())
+        .stderr(open_hostapd_log_stdio())
         .status()
     {
-        Ok(st) if st.success() => {
-            // 4. Re-assert static AP IPv4 (`192.168.100.1/24`) & disable power_save on `wlan0`.
-            if is_regular_non_symlink_file(Path::new(BUSYBOX_BIN_PATH)) {
-                let ip_args = [
-                    "ip".to_owned(),
-                    "addr".to_owned(),
-                    "replace".to_owned(),
-                    WIFI_AP_IP_CIDR.to_owned(),
-                    "dev".to_owned(),
-                    "wlan0".to_owned(),
-                ];
-                if let Err(e) = spawn_and_wait_logged(BUSYBOX_BIN_PATH, &ip_args) {
-                    eprintln!("mzdd: WARNING: AP recovery ip addr replace failed: {e}");
-                }
-            }
-            if is_regular_non_symlink_file(Path::new(IW_BIN_PATH)) {
-                let iw_args = [
-                    "dev".to_owned(),
-                    "wlan0".to_owned(),
-                    "set".to_owned(),
-                    "power_save".to_owned(),
-                    "off".to_owned(),
-                ];
-                if let Err(e) = spawn_and_wait_logged(IW_BIN_PATH, &iw_args) {
-                    eprintln!("mzdd: WARNING: AP recovery wlan0 power_save off failed: {e}");
-                }
-            }
-            eprintln!("mzdd: Wi-Fi AP recovered after cancelled ACC-OFF");
-        }
+        Ok(st) if st.success() => true,
         Ok(st) => {
             eprintln!("mzdd: WARNING: AP recovery hostapd exited non-zero: {st}");
+            false
         }
         Err(e) => {
             eprintln!("mzdd: WARNING: AP recovery failed to launch hostapd: {e}");
+            false
         }
-    }
+    };
 
-    // 5. Double-bounce / STA-pause race guard: if ACC dropped OFF again or `mzd-wifi-ap pause`
-    //    claimed `wlan0` while `hostapd -B` was starting, immediately tear the AP back down.
-    if recover_gen.load(Ordering::Acquire) != expected_gen
-        || is_wifi_ap_sta_paused_at(Path::new(WIFI_AP_STA_PAUSED_PATH))
-    {
-        let _ = stop_hostapd_for_acc_off();
-        if let Err(e) = bring_wlan0_down_ioctl() {
-            eprintln!("mzdd: WARNING: AP double-bounce teardown wlan0 down failed: {e}");
-        }
+    // 4 & 5. Re-check cancel/STA-pause BEFORE touching wlan0 IPv4/power_save and again afterward;
+    //    never yank `wlan0` down on STA pause when `recover_gen == expected_gen`.
+    let cancel = finish_after_hostapd_launch(
+        hostapd_ok,
+        || check_recovery_cancel(recover_gen, expected_gen, pause_marker),
+        apply_wlan0_ap_ipv4_and_power_save,
+        || {
+            let _ = stop_hostapd_for_acc_off();
+            remove_non_symlink_if_exists(Path::new(HOSTAPD_CTRL_SOCK_PATH));
+        },
+        || {
+            if let Err(e) = bring_wlan0_down_ioctl() {
+                eprintln!("mzdd: WARNING: AP double-bounce teardown wlan0 down failed: {e}");
+            }
+        },
+    );
+    if hostapd_ok && cancel == ApRecoveryCancel::None {
+        eprintln!("mzdd: Wi-Fi AP recovered after cancelled ACC-OFF");
     }
 }
 
@@ -342,6 +551,71 @@ mod tests {
         let sub = dir.join("dir-marker");
         std::fs::create_dir(&sub).expect("create dir");
         assert!(!is_wifi_ap_sta_paused_at(&sub));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_hostapd_sta_pause_skips_ipv4_and_never_downs_wlan0() {
+        let dir = unique_tmp_dir("post-hostapd-sta");
+        let marker = dir.join("wifi-ap-sta-paused");
+        std::fs::write(&marker, b"iface=wlan0\n").expect("write pause marker");
+        let gen = AtomicU64::new(7);
+
+        let (mut applied, mut stopped, mut downed) = (false, false, false);
+        let cancel = finish_after_hostapd_launch(
+            true,
+            || check_recovery_cancel(&gen, 7, &marker),
+            || applied = true,
+            || stopped = true,
+            || downed = true,
+        );
+        assert_eq!(cancel, ApRecoveryCancel::StaPaused);
+        assert!(!applied, "Step 4 must not run once STA pause is active");
+        assert!(stopped, "newly launched hostapd must be stopped");
+        assert!(!downed, "STA pause must never bring live STA wlan0 down");
+
+        // Contrast: ACC-OFF generation change MUST skip Step 4 AND bring wlan0 down.
+        gen.store(8, Ordering::Release);
+        let (mut applied2, mut stopped2, mut downed2) = (false, false, false);
+        let cancel2 = finish_after_hostapd_launch(
+            true,
+            || check_recovery_cancel(&gen, 7, &marker),
+            || applied2 = true,
+            || stopped2 = true,
+            || downed2 = true,
+        );
+        assert_eq!(cancel2, ApRecoveryCancel::GenerationChanged);
+        assert!(!applied2);
+        assert!(stopped2);
+        assert!(downed2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wifi_ap_ctl_lock_serializes_and_reclaims_stale_dead_pid() {
+        let dir = unique_tmp_dir("lock");
+        let lock_dir = dir.join("wifi-ap-ctl.lock");
+        let gen = AtomicU64::new(1);
+
+        let guard = WifiApLockGuard::acquire(&lock_dir, &gen, 1, Duration::from_millis(200))
+            .expect("initial lock acquire");
+        assert!(lock_dir.is_dir());
+        assert!(
+            WifiApLockGuard::acquire(&lock_dir, &gen, 1, Duration::from_millis(40)).is_none(),
+            "live holder must block concurrent acquire"
+        );
+        drop(guard);
+        assert!(!lock_dir.exists(), "drop must remove lock directory");
+
+        // Simulate crashed mzd-wifi-ap holding lock with dead PID -> must reclaim cleanly.
+        std::fs::create_dir(&lock_dir).expect("create stale lockdir");
+        std::fs::write(lock_dir.join("pid"), b"999999\n").expect("write dead pid");
+        let reclaimed = WifiApLockGuard::acquire(&lock_dir, &gen, 1, Duration::from_millis(200));
+        assert!(reclaimed.is_some(), "stale dead-PID lock must be reclaimed");
+        drop(reclaimed);
+        assert!(!lock_dir.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
