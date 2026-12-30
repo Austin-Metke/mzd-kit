@@ -20,7 +20,7 @@ Every `Verified on car` and `Verified on bench` row is backed by a real trace re
 | Simulator only | `17` | Implemented in `mzd-vm`; not yet confirmed on car or bench hardware |
 | **Known in stock, not yet decoded** | `1` | Known in Stock Mazda Connect firmware, not yet decoded or wired in `mzd-kit` |
 | Not possible on Gen-1 | `2` | Physically limited or permanently blocked by Gen-1 zero-brick safety invariants |
-| **Total cataloged capabilities** | **`48`** | Covers 100% of `PROTOCOL_V1` (83 HAL opcodes, 21 `state.shm` fields, 25 status flags) plus documented Gen-1 gaps |
+| **Total cataloged capabilities** | **`48`** | Covers 100% of `PROTOCOL_V1` (85 HAL opcodes, 21 `state.shm` fields, 25 status flags) plus documented Gen-1 gaps |
 <!-- generated:capabilities-summary:end -->
 
 > **Hardware stewardship, eMMC wear, `1970-01-01` cold-boot TLS traps, thermal/1 GiB RAM budgets, and zero-interference safety opt-outs (including disabling `mzdd` to drive hardware via `libmzd`)** are documented in [`docs/HARDWARE_GUIDANCE.md`](HARDWARE_GUIDANCE.md).
@@ -65,7 +65,7 @@ Bose and standard speakers, independent volume streams, and the built-in FM/AM t
 | **Volume & music-only mute** | Bidirectional | **Verified on car** | Control music, navigation, voice, and phone call volumes independently, and mute music without silencing directions or calls. Noisy amp startup bursts are filtered out automatically. | [PROTOCOL_V1 §6.6](PROTOCOL_V1.md#66-audio-bose-eq-evtvolumeui-and-night-trim-ranges) |
 | **Nav, voice & call audio** | Bidirectional | **Verified on car** | Switch cleanly between music, navigation prompts, voice assistants, and phone calls, automatically powering the cabin microphone whenever a call or voice session starts. | [PROTOCOL_V1 §6.3 (0x0103) & §6.6](PROTOCOL_V1.md#66-audio-bose-eq-evtvolumeui-and-night-trim-ranges) |
 | **Bose & tone equalizer** | Bidirectional | **Verified on car** | Adjust Bass, Treble, Fade, Balance, and speed-compensated volume, plus Bose Centerpoint and AudioPilot on Bose-equipped cars. Unsupported controls hide automatically on standard trims. | [PROTOCOL_V1 §6.6](PROTOCOL_V1.md#66-audio-bose-eq-evtvolumeui-and-night-trim-ranges) |
-| **FM & AM radio tuning** | OS → Car (write) | Verified on bench | Tune the car's built-in FM and AM tuner directly to any station frequency or seek to the next strong station, with automatic North America, Europe, and Japan channel spacing. | [PROTOCOL_V1 §6.5](PROTOCOL_V1.md#65-fmam-radio-units-band-bounds-and-commands) |
+| **FM & AM radio tuning** | OS → Car (write) | Verified on bench | The simulator supports regional FM and AM grids. Experimental hardware tuning requires a confirmed Bose amplifier and an opt-in North American FM Live USB Try session. In-car station reception still needs verification. | [PROTOCOL_V1 §6.5](PROTOCOL_V1.md#65-fmam-radio-units-band-bounds-and-commands) |
 | **Station name & song info** | Car → OS (event) | Simulator only | Read the current FM/AM frequency, signal strength, stereo lock, and live radio station and song text. Works in the simulator today with a clean-room decoder; awaiting live in-car verification against a real Mazda tuner unit. | [PROTOCOL_V1 §6.2 (0x000B) & §6.5](PROTOCOL_V1.md#65-fmam-radio-units-band-bounds-and-commands) |
 
 ### 04. Car Data & Settings
