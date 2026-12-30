@@ -13,14 +13,6 @@ use mzdd_core::engine::DEFAULT_BT_ADAPTER_NAME;
 use std::time::Duration;
 
 impl<T: DbusTransport> BluezDbusClient<T> {
-    fn is_busy_err(err: &DbusError) -> bool {
-        err.is_remote(&[
-            "org.bluez.Error.Busy",
-            "org.bluez.Error.InProgress",
-            "org.bluez.Error.NotReady",
-        ])
-    }
-
     fn set_property_retry_busy(
         &mut self,
         path: &str,
@@ -31,7 +23,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
         for attempt in 0..BOOTSTRAP_BUSY_MAX_ATTEMPTS {
             match self.set_property(path, iface, prop, value.clone()) {
                 Ok(()) => return Ok(()),
-                Err(e) if Self::is_busy_err(&e) && attempt + 1 < BOOTSTRAP_BUSY_MAX_ATTEMPTS => {
+                Err(e) if e.is_transient_busy() && attempt + 1 < BOOTSTRAP_BUSY_MAX_ATTEMPTS => {
                     std::thread::sleep(Duration::from_millis(BOOTSTRAP_BUSY_BACKOFF_MS));
                 }
                 Err(e) => return Err(e),
@@ -59,6 +51,11 @@ impl<T: DbusTransport> BluezDbusClient<T> {
     /// `bluetoothd` AutoEnable completes), set `Adapter1.Alias` to `adapter_alias`, and explicitly
     /// clear `Pairable = false` & `Discoverable = false` when idle so BlueZ's default
     /// `Pairable = true` never latches `BT_PAIRING_ACTIVE` or blocks CarPlay Wi-Fi radio coex.
+    /// Note: on Linux 7.3.7 (`KERNEL_CONN_CONTROL`), BlueZ 5.66 intentionally clears global
+    /// `MGMT_SETTING_CONNECTABLE` (`Connectable=no` in `MGMT_OP_READ_INFO`) when not discoverable
+    /// while adding every paired BR/EDR device to the kernel accept list (`MGMT_OP_ADD_DEVICE`),
+    /// so `hci_update_scan_sync()` keeps BR/EDR Page Scan enabled for inbound paired-phone
+    /// reconnects without exposing the adapter to unpaired devices.
     pub fn bootstrap_bluez(&mut self, adapter_alias: &str) -> Result<bool, DbusError> {
         let alias = {
             let t = adapter_alias.trim();
@@ -83,38 +80,17 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             "Alias",
             DbusValue::String(alias.into()),
         )?;
-        if !self.desired_discoverable {
-            Self::warn_or_fatal(
-                "bootstrap Pairable=false",
-                self.set_property_retry_busy(
-                    &p,
-                    BLUEZ_IFACE_ADAPTER,
-                    "Pairable",
-                    DbusValue::Bool(false),
-                ),
-            )?;
-            Self::warn_or_fatal(
-                "bootstrap Discoverable=false",
-                self.set_property_retry_busy(
-                    &p,
-                    BLUEZ_IFACE_ADAPTER,
-                    "Discoverable",
-                    DbusValue::Bool(false),
-                ),
-            )?;
-            self.pending_clear_pairable = false;
-        }
         if let Some(ref mut a) = self.adapter {
             a.powered = true;
             a.alias = alias.into();
-            if !self.desired_discoverable {
-                a.pairable = false;
-                a.discoverable = false;
-            }
         }
         self.emit_snapshot_diffs();
-        if !self.desired_discoverable {
-            self.emit_adapter_state_if_changed();
+        if !self.mode.pairing_active_intent() {
+            // Delegate idle Pairable=false / Discoverable=false to the single-owner async mode
+            // reconciler so boot cleanup never blocks on 1.5 s sync timeouts or collides with a
+            // concurrent EnablePairing request if cprxd is mid-5.12 s BR/EDR page in hci_sync.
+            self.mode.request_disable_pairing(false);
+            self.pump_mode_machine()?;
         }
         Ok(true)
     }

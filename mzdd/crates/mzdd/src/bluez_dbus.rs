@@ -10,13 +10,14 @@
 //! - `org.bluez.Device1` (`Connect`, `Disconnect`, `Pair`, `Trusted`, `Paired`, `Connected`,
 //!   `Address`, `Name`)
 //! - `org.bluez.AgentManager1` + `org.bluez.Agent1` (`NoInputNoOutput` headless auto-accept for
-//!   1-tap Wireless CarPlay & iAP2 `AuthorizeService`, plus bounded 5x 500 ms `Discoverable` retry
-//!   for transient TI WL1285Q `HCI_Write_Current_IAC_LAP` `-EINVAL`).
+//!   1-tap Wireless CarPlay & iAP2 `AuthorizeService`, plus non-blocking single-in-flight
+//!   `Adapter1` mode transitions and bounded retries spanning past the 5.12 s BR/EDR page timeout).
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod bootstrap;
 mod client;
+mod mode;
 mod pairing;
 mod signals;
 #[cfg(test)]
@@ -43,7 +44,11 @@ pub const BLUEZ_SERVICE: &str = "org.bluez";
 pub const BLUEZ_AGENT_PATH: &str = "/org/mzd/bt_agent";
 pub const BLUEZ_AGENT_CAPABILITY: &str = "NoInputNoOutput";
 pub const DISCOVERABLE_RETRY_BACKOFF_MS: u64 = 400;
-pub const DISCOVERABLE_MAX_RETRIES: u8 = 5;
+pub const DISCOVERABLE_MAX_RETRIES: u8 = 18;
+pub const ADAPTER_MODE_CALL_TIMEOUT_MS: u64 = 7_000;
+const DISCOVERABLE_RETRY_WINDOW_MS: u64 = 6_800;
+const DISABLE_MAX_RETRIES: u8 = 12;
+const DISABLE_RETRY_WINDOW_MS: u64 = 5_500;
 const DISCOVERABLE_STALE_SIGNAL_GRACE: Duration = Duration::from_millis(1_500);
 const BOOTSTRAP_BUSY_MAX_ATTEMPTS: u8 = 4;
 #[cfg(not(test))]
@@ -150,5 +155,18 @@ impl DbusError {
 
     fn is_remote(&self, names: &[&str]) -> bool {
         matches!(self, Self::Remote { name, .. } if names.contains(&name.as_str()))
+    }
+
+    pub(super) fn is_transient_busy(&self) -> bool {
+        match self {
+            Self::Remote { name, message } => {
+                name == "org.bluez.Error.Busy"
+                    || name == "org.bluez.Error.InProgress"
+                    || name == "org.bluez.Error.NotReady"
+                    || (name == "org.bluez.Error.Failed"
+                        && message.to_ascii_lowercase().contains("busy"))
+            }
+            _ => false,
+        }
     }
 }

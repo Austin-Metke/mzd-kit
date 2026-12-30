@@ -95,6 +95,11 @@ impl BluetoothController {
         };
         self.discoverable = false;
         self.pairable = false;
+        // In hardware mode, do not optimistically wipe an active fault before BlueZ confirms
+        // `CancelPairing` succeeded on a powered adapter (`PairingCleared -> Fault(None)`).
+        if self.sim_mode {
+            self.fault = None;
+        }
         coex.sync(
             self.is_pairing_active_or_pending(),
             false,

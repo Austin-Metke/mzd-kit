@@ -477,7 +477,22 @@ fn dbus_two_client_boot_order_bonded_and_paired_handoff() {
     client
         .set_discoverable(true, 120)
         .expect("set_discoverable");
-    let _ = client.poll().expect("poll after set_discoverable");
+    let mut pairing_confirmed = false;
+    for _ in 0..100 {
+        let evs = client.poll().expect("poll after set_discoverable");
+        if evs.contains(&BluezDbusEvent::AdapterStateChanged {
+            discoverable: true,
+            pairable: true,
+        }) {
+            pairing_confirmed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        pairing_confirmed,
+        "expected async set_discoverable(true) to confirm over live dbus-daemon"
+    );
 
     go_tx.send("emit_bonded").unwrap();
     assert_eq!(

@@ -1,74 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Adapter pairing, discoverable/pairable retry state machine, discovery, and event polling for
-//! [`BluezDbusClient`].
+//! Adapter pairing, non-blocking single-in-flight mode transitions, discovery, and event polling
+//! for [`BluezDbusClient`].
 
 use super::client::{BluezDbusClient, BluezDbusEvent};
+use super::mode::{AdapterModeState, ModeGoal, ModeStep, RetryDecision};
 use super::transport::DbusTransport;
 use super::wire::DbusValue;
 use super::{
-    DbusError, BLUEZ_IFACE_ADAPTER, BLUEZ_IFACE_DEVICE, DISCOVERABLE_MAX_RETRIES,
-    DISCOVERABLE_RETRY_BACKOFF_MS, DISCOVERABLE_STALE_SIGNAL_GRACE,
+    DbusError, BLUEZ_IFACE_ADAPTER, BLUEZ_IFACE_DEVICE, DISABLE_MAX_RETRIES,
+    DISCOVERABLE_MAX_RETRIES,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
+
+const MAX_PUMP_ITERS: usize = 16;
 
 impl<T: DbusTransport> BluezDbusClient<T> {
+    /// Returns `true` when an `Adapter1` mode `Set` call is in flight or immediately ready to
+    /// dispatch (allows the worker loop to poll snappily while a mode sequence progresses).
+    pub fn has_active_mode_op(&self) -> bool {
+        self.mode.has_active_work()
+    }
+
     /// Record a pairing window requested before `bootstrap_bluez()` completes so bootstrap does
     /// not emit a transient `(false, false)` adapter state flicker right before enabling pairing,
     /// and pre-bootstrap stale `Adapter1` `PropertiesChanged(Discoverable=false)` signals cannot
-    /// clear `desired_discoverable` or trip `pending_clear_pairable`.
+    /// clear pairing intent or trip `pending_clear_pairable`.
     pub fn set_initial_pairing_intent(&mut self, discoverable: bool, timeout_s: u16) {
-        self.desired_discoverable = discoverable;
-        if discoverable {
-            self.desired_discoverable_timeout_s = timeout_s;
-            self.discoverable_grace_until = Some(Instant::now() + DISCOVERABLE_STALE_SIGNAL_GRACE);
-            self.pending_clear_pairable = false;
-        } else {
-            self.discoverable_grace_until = None;
-        }
-    }
-
-    fn set_pairable_internal(
-        &mut self,
-        enabled: bool,
-        timeout_s: u16,
-        emit_state: bool,
-    ) -> Result<(), DbusError> {
-        let p = self.adapter_path_or_err()?;
-        if enabled {
-            Self::warn_or_fatal(
-                "PairableTimeout",
-                self.set_property(
-                    &p,
-                    BLUEZ_IFACE_ADAPTER,
-                    "PairableTimeout",
-                    DbusValue::Uint32(u32::from(timeout_s)),
-                ),
-            )?;
-        } else {
-            self.pending_clear_pairable = false;
-        }
-        self.set_property(
-            &p,
-            BLUEZ_IFACE_ADAPTER,
-            "Pairable",
-            DbusValue::Bool(enabled),
-        )?;
-        if let Some(ref mut a) = self.adapter {
-            a.pairable = enabled;
-        }
-        if emit_state {
-            self.emit_adapter_state_if_changed();
-        }
-        Ok(())
+        self.mode
+            .set_initial_pairing_intent(discoverable, timeout_s, Instant::now());
     }
 
     pub fn set_pairable(&mut self, enabled: bool) -> Result<(), DbusError> {
+        let _ = self.adapter_path_or_err()?;
         let timeout_s = if enabled {
-            self.desired_discoverable_timeout_s
+            self.mode.desired_timeout_s()
         } else {
             0
         };
-        self.set_pairable_internal(enabled, timeout_s, true)
+        self.mode.request_set_pairable(enabled, timeout_s);
+        self.pump_mode_machine()
     }
 
     pub fn set_discoverable(&mut self, enabled: bool, timeout_s: u16) -> Result<(), DbusError> {
@@ -76,75 +46,30 @@ impl<T: DbusTransport> BluezDbusClient<T> {
         {
             self.pairing_cmd_gen = self.pairing_cmd_gen.wrapping_add(1);
         }
-        self.desired_discoverable = enabled;
+        let now = Instant::now();
         if enabled {
-            self.desired_discoverable_timeout_s = timeout_s;
-            self.discoverable_grace_until = Some(Instant::now() + DISCOVERABLE_STALE_SIGNAL_GRACE);
+            self.mode.request_enable_pairing(timeout_s, now);
+            self.pump_mode_machine()
         } else {
-            self.discoverable_grace_until = None;
-        }
-        self.discoverable_retry_at = None;
-        self.discoverable_retries_used = 0;
-        self.pending_clear_pairable = false;
-        if enabled {
-            self.apply_discoverable_on(timeout_s)
-        } else {
-            let p = self.adapter_path_or_err()?;
-            // Clear Pairable BEFORE Discoverable so we never emit a transient
-            // `{ discoverable: false, pairable: true }` blip that would keep BT_PAIRING_ACTIVE set.
-            Self::warn_or_fatal(
-                "disable Pairable",
-                self.set_property(&p, BLUEZ_IFACE_ADAPTER, "Pairable", DbusValue::Bool(false)),
-            )?;
-            self.set_property(
-                &p,
-                BLUEZ_IFACE_ADAPTER,
-                "Discoverable",
-                DbusValue::Bool(false),
-            )?;
-            if let Some(ref mut a) = self.adapter {
-                a.pairable = false;
-                a.discoverable = false;
+            if self.adapter.is_none() && !self.mode.has_in_flight() {
+                self.mode.on_external_powered_off();
+                return Err(DbusError::NoAdapter);
             }
-            self.emit_adapter_state_if_changed();
-            Ok(())
+            self.mode.request_disable_pairing(true);
+            self.pump_mode_machine()
         }
     }
 
-    fn handle_discoverable_step_err(
+    fn dispatch_mode_step(
         &mut self,
-        step: &str,
-        err: DbusError,
+        goal: ModeGoal,
+        step: ModeStep,
+        is_retry: bool,
+        now: Instant,
     ) -> Result<(), DbusError> {
-        if err.is_transport_fatal() {
-            return Err(err);
-        }
-        eprintln!("mzdd: bluez {step} failed: {err}");
-        if self.discoverable_retries_used < DISCOVERABLE_MAX_RETRIES {
-            self.discoverable_retry_at =
-                Some(Instant::now() + Duration::from_millis(DISCOVERABLE_RETRY_BACKOFF_MS));
-            Ok(())
-        } else {
-            self.desired_discoverable = false;
-            self.discoverable_retry_at = None;
-            self.discoverable_grace_until = None;
-            self.pending_clear_pairable = false;
-            let _ = self.set_pairable_internal(false, 0, false);
-            if let Some(ref mut a) = self.adapter {
-                a.discoverable = false;
-                a.pairable = false;
-            }
-            self.last_emitted_adapter_state = Some((false, false));
-            self.pending_events
-                .push_back(BluezDbusEvent::DiscoverableFailed(err.to_string()));
-            Ok(())
-        }
-    }
-
-    fn apply_discoverable_on(&mut self, timeout_s: u16) -> Result<(), DbusError> {
         let adapter_path = match self.adapter_path_or_err() {
             Ok(p) => p,
-            Err(DbusError::NoAdapter) => {
+            Err(DbusError::NoAdapter) if matches!(goal, ModeGoal::EnablePairing { .. }) => {
                 if let Err(e) = self.refresh_managed_objects_internal(false) {
                     if e.is_transport_fatal() {
                         return Err(e);
@@ -152,77 +77,258 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                 }
                 match self.adapter_path_or_err() {
                     Ok(p) => p,
-                    Err(e) => return self.handle_discoverable_step_err("adapter_lookup", e),
+                    Err(e) => {
+                        self.handle_mode_step_failure(goal, step, e, now);
+                        return Ok(());
+                    }
                 }
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                self.handle_mode_step_failure(goal, step, e, now);
+                return Ok(());
+            }
         };
-        // Always assert Powered=true FIRST before enabling Pairable / Discoverable.
-        if let Err(e) = self.set_property(
+        if is_retry {
+            let max = match goal {
+                ModeGoal::EnablePairing { .. } => DISCOVERABLE_MAX_RETRIES,
+                ModeGoal::DisablePairing { .. } | ModeGoal::SetPairable { .. } => {
+                    DISABLE_MAX_RETRIES
+                }
+                ModeGoal::Idle => 0,
+            };
+            eprintln!(
+                "mzdd: bluez retrying {} ({}/{max})",
+                step.label(),
+                self.mode.retries_used()
+            );
+        }
+        let serial = self.send_property_set_async(
             &adapter_path,
             BLUEZ_IFACE_ADAPTER,
-            "Powered",
-            DbusValue::Bool(true),
-        ) {
-            return self.handle_discoverable_step_err("Powered=true", e);
-        }
-        if let Some(ref mut a) = self.adapter {
-            a.powered = true;
-        }
-        Self::warn_or_fatal(
-            "PairableTimeout",
-            self.set_property(
-                &adapter_path,
-                BLUEZ_IFACE_ADAPTER,
-                "PairableTimeout",
-                DbusValue::Uint32(u32::from(timeout_s)),
-            ),
+            step.property_name(),
+            step.property_value(),
         )?;
-        if let Err(e) = self.set_property(
-            &adapter_path,
-            BLUEZ_IFACE_ADAPTER,
-            "Pairable",
-            DbusValue::Bool(true),
-        ) {
-            return self.handle_discoverable_step_err("Pairable=true", e);
-        }
+        self.mode.set_in_flight(serial, step, goal, now);
+        Ok(())
+    }
+
+    fn apply_step_success_to_cache(&mut self, step: ModeStep) {
         if let Some(ref mut a) = self.adapter {
-            a.pairable = true;
+            match step {
+                ModeStep::PoweredOn => a.powered = true,
+                ModeStep::Pairable(b) => a.pairable = b,
+                ModeStep::Discoverable(b) => a.discoverable = b,
+                ModeStep::PairableTimeout(_) | ModeStep::DiscoverableTimeout(_) => {}
+            }
         }
-        Self::warn_or_fatal(
-            "DiscoverableTimeout",
-            self.set_property(
-                &adapter_path,
-                BLUEZ_IFACE_ADAPTER,
-                "DiscoverableTimeout",
-                DbusValue::Uint32(u32::from(timeout_s)),
-            ),
-        )?;
-        if let Err(e) = self.set_property(
-            &adapter_path,
-            BLUEZ_IFACE_ADAPTER,
-            "Discoverable",
-            DbusValue::Bool(true),
-        ) {
-            return self.handle_discoverable_step_err("Discoverable=true", e);
+    }
+
+    fn complete_mode_goal(&mut self, goal: ModeGoal, now: Instant) {
+        self.mode.finish_goal(now);
+        match goal {
+            ModeGoal::EnablePairing { .. } => {
+                if let Some(ref mut a) = self.adapter {
+                    a.powered = true;
+                    a.pairable = true;
+                    a.discoverable = true;
+                }
+                // Always emit confirmed `(true, true)` after all steps succeed so `mzdd-core`
+                // starts (or refreshes) the 120 s countdown strictly upon BlueZ confirmation.
+                self.last_emitted_adapter_state = Some((true, true));
+                self.pending_events
+                    .push_back(BluezDbusEvent::AdapterStateChanged {
+                        discoverable: true,
+                        pairable: true,
+                    });
+            }
+            ModeGoal::DisablePairing { notify_clear } => {
+                if let Some(ref mut a) = self.adapter {
+                    a.pairable = false;
+                    a.discoverable = false;
+                }
+                self.emit_adapter_state_if_changed();
+                // Only emit PairingCleared when the adapter is actually powered; BlueZ 5.66
+                // property_set_mode() treats Pairable=false / Discoverable=false as instant
+                // no-ops while Powered == false, which must not clear a powered-off fault.
+                let adapter_powered = self.adapter.as_ref().is_some_and(|a| a.powered);
+                if notify_clear && adapter_powered {
+                    self.pending_events
+                        .push_back(BluezDbusEvent::PairingCleared);
+                }
+            }
+            ModeGoal::SetPairable { enabled, .. } => {
+                if let Some(ref mut a) = self.adapter {
+                    a.pairable = enabled;
+                }
+                self.emit_adapter_state_if_changed();
+            }
+            ModeGoal::Idle => {}
         }
-        if let Some(ref mut a) = self.adapter {
-            a.powered = true;
-            a.pairable = true;
-            a.discoverable = true;
+    }
+
+    fn handle_mode_step_failure(
+        &mut self,
+        goal: ModeGoal,
+        step: ModeStep,
+        err: DbusError,
+        now: Instant,
+    ) {
+        eprintln!("mzdd: bluez {} failed: {err}", step.label());
+        // Never retry a 7.0 s hung-call Timeout (retrying risks stacking on a wedged bluetoothd),
+        // and never spin-retry non-transient errors on disable/pairable cleanup.
+        let can_retry = match goal {
+            ModeGoal::EnablePairing { .. } => !matches!(err, DbusError::Timeout),
+            ModeGoal::DisablePairing { .. } | ModeGoal::SetPairable { .. } => {
+                err.is_transient_busy()
+            }
+            ModeGoal::Idle => false,
+        };
+        let decision = if can_retry {
+            self.mode.schedule_retry_or_exhaust(step, now)
+        } else {
+            self.mode.exhaust_current_goal();
+            RetryDecision::Exhausted
+        };
+        match decision {
+            RetryDecision::RetryAt(_) => {}
+            RetryDecision::Exhausted => match goal {
+                ModeGoal::EnablePairing { .. } => {
+                    let pairable_left_on = self.adapter.as_ref().is_some_and(|a| a.pairable);
+                    let may_commit_discoverable_late =
+                        step == ModeStep::Discoverable(true) && matches!(err, DbusError::Timeout);
+                    let may_commit_pairable_late =
+                        step == ModeStep::Pairable(true) && matches!(err, DbusError::Timeout);
+                    self.mode.on_external_powered_off();
+                    if let Some(ref mut a) = self.adapter {
+                        a.discoverable = false;
+                    }
+                    self.last_emitted_adapter_state = Some((false, false));
+                    self.pending_events
+                        .push_back(BluezDbusEvent::DiscoverableFailed(err.to_string()));
+                    if may_commit_discoverable_late {
+                        // A timed-out Discoverable=true might still commit late in bluetoothd;
+                        // queue Pairable=false + Discoverable=false with notify_clear=false so
+                        // the genuine DiscoverableFailed fault stays intact.
+                        self.mode.request_disable_pairing(false);
+                    } else if pairable_left_on || may_commit_pairable_late {
+                        // Clean up Pairable=false asynchronously without emitting PairingCleared
+                        // (so the genuine DiscoverableFailed fault stays intact).
+                        self.mode.request_set_pairable(false, 0);
+                    }
+                }
+                ModeGoal::DisablePairing { .. } => {
+                    if let Some(ref mut a) = self.adapter {
+                        a.pairable = false;
+                        a.discoverable = false;
+                    }
+                    self.emit_adapter_state_if_changed();
+                }
+                ModeGoal::SetPairable { enabled: false, .. } => {
+                    if let Some(ref mut a) = self.adapter {
+                        a.pairable = false;
+                    }
+                    self.emit_adapter_state_if_changed();
+                }
+                ModeGoal::SetPairable { enabled: true, .. } | ModeGoal::Idle => {}
+            },
         }
-        self.discoverable_retries_used = 0;
-        self.discoverable_retry_at = None;
-        self.discoverable_grace_until = Some(Instant::now() + DISCOVERABLE_STALE_SIGNAL_GRACE);
-        self.pending_clear_pairable = false;
-        // Always emit confirmed `(true, true)` after all three properties succeed so `mzdd-core`
-        // starts (or refreshes) the 120 s countdown strictly upon BlueZ confirmation.
-        self.last_emitted_adapter_state = Some((true, true));
-        self.pending_events
-            .push_back(BluezDbusEvent::AdapterStateChanged {
-                discoverable: true,
-                pairable: true,
-            });
+    }
+
+    pub(super) fn on_mode_call_reply(
+        &mut self,
+        serial: u32,
+        res: Result<(), DbusError>,
+    ) -> Result<(), DbusError> {
+        let Some(call) = self.mode.take_in_flight_if_serial(serial) else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if res.is_ok() {
+            self.apply_step_success_to_cache(call.step);
+        }
+        // If desired goal generation changed while this call was in flight (e.g. CancelPairing
+        // or CancelPairing + StartPairing ABA arrived during a slow Discoverable=true), discard
+        // the superseded result cleanly; the next pump iteration will dispatch the active goal.
+        if call.goal_gen != self.mode.goal_gen() {
+            if let Err(ref e) = res {
+                if e.is_transport_fatal() {
+                    return Err(e.clone());
+                }
+                eprintln!(
+                    "mzdd: bluez superseded {} finished with error (ignored): {e}",
+                    call.step.label()
+                );
+            }
+            return Ok(());
+        }
+        match res {
+            Ok(()) => {
+                if let Some(next) = AdapterModeState::next_step_after(call.for_goal, call.step) {
+                    self.mode.set_next_step(next);
+                } else {
+                    self.complete_mode_goal(call.for_goal, now);
+                }
+            }
+            Err(e) if e.is_transport_fatal() => return Err(e),
+            Err(e) if call.step.is_optional_timeout() => {
+                eprintln!("mzdd: bluez {} warn: {e}", call.step.label());
+                if let Some(next) = AdapterModeState::next_step_after(call.for_goal, call.step) {
+                    self.mode.set_next_step(next);
+                } else {
+                    self.complete_mode_goal(call.for_goal, now);
+                }
+            }
+            Err(e)
+                if matches!(call.for_goal, ModeGoal::DisablePairing { .. })
+                    && call.step == ModeStep::Pairable(false)
+                    && !e.is_transient_busy() =>
+            {
+                eprintln!("mzdd: bluez disable Pairable warn: {e}");
+                self.mode.set_next_step(ModeStep::Discoverable(false));
+            }
+            Err(e) => {
+                self.handle_mode_step_failure(call.for_goal, call.step, e, now);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn pump_mode_machine(&mut self) -> Result<(), DbusError> {
+        for _ in 0..MAX_PUMP_ITERS {
+            let now = Instant::now();
+            if let Some(timed_out) = self.mode.take_timed_out_in_flight(now) {
+                if timed_out.goal_gen == self.mode.goal_gen() {
+                    self.handle_mode_step_failure(
+                        timed_out.for_goal,
+                        timed_out.step,
+                        DbusError::Timeout,
+                        now,
+                    );
+                } else {
+                    eprintln!(
+                        "mzdd: bluez superseded {} timed out after in-flight wait",
+                        timed_out.step.label()
+                    );
+                }
+            }
+            if !self.mode.has_in_flight() {
+                if let Some((goal, step, is_retry)) = self.mode.ready_step(now) {
+                    self.dispatch_mode_step(goal, step, is_retry, now)?;
+                } else {
+                    break;
+                }
+            }
+            if !self.mode.has_in_flight() {
+                continue;
+            }
+            self.drain_socket_nonblocking()?;
+            while let Some(msg) = self.deferred.pop_front() {
+                self.handle_incoming(msg)?;
+            }
+            if self.mode.has_in_flight() {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -269,37 +375,10 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                 eprintln!("mzdd: bluez device trusted path={path}");
             }
         }
-        if self.pending_clear_pairable {
-            self.pending_clear_pairable = false;
-            self.desired_discoverable = false;
-            self.discoverable_grace_until = None;
-            if let Err(e) = self.set_pairable_internal(false, 0, true) {
-                if e.is_transport_fatal() {
-                    return Err(e);
-                }
-                eprintln!("mzdd: bluez clear pairable warn: {e}");
-                if let Some(ref mut a) = self.adapter {
-                    a.pairable = false;
-                }
-                self.emit_adapter_state_if_changed();
-            }
+        if self.mode.take_pending_clear_pairable() {
+            self.mode.request_set_pairable(false, 0);
         }
-        if !self.desired_discoverable {
-            self.discoverable_retry_at = None;
-            self.discoverable_retries_used = 0;
-        } else if let Some(due) = self.discoverable_retry_at {
-            if Instant::now() >= due {
-                self.discoverable_retry_at = None;
-                if self.discoverable_retries_used < DISCOVERABLE_MAX_RETRIES {
-                    self.discoverable_retries_used += 1;
-                    eprintln!(
-                        "mzdd: bluez retrying Discoverable=true ({}/{DISCOVERABLE_MAX_RETRIES})",
-                        self.discoverable_retries_used
-                    );
-                    self.apply_discoverable_on(self.desired_discoverable_timeout_s)?;
-                }
-            }
-        }
+        self.pump_mode_machine()?;
         Ok(self.pending_events.drain(..).collect())
     }
 }

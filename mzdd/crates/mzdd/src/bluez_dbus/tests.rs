@@ -8,9 +8,9 @@ mod live_dbus_tests;
 mod mock_transport;
 
 use super::*;
-use mock_transport::{dev_info, dict_sv, obj_entry, pv, MockDbusTransport};
+use mock_transport::{dev_info, dict_sv, obj_entry, pv, HoldAdapterSet, MockDbusTransport};
 use mzd_protocol::BluetoothDevice;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[test]
 fn dbus_wire_codec_roundtrips_nested_object_manager_and_empty_containers() {
@@ -146,7 +146,7 @@ fn dbus_multi_phone_switch_forget_connect_failure_and_discoverable_retry() {
     client.set_discoverable(true, 120).unwrap();
     assert!(!client.transport.adapter.discoverable);
     assert!(client.transport.adapter.pairable && client.transport.adapter.pairable_timeout == 120);
-    client.discoverable_retry_at = Instant::now().checked_sub(Duration::from_millis(1));
+    client.mode.expire_retry_for_test();
     let _ = client.poll().unwrap();
     assert!(
         client.transport.adapter.discoverable
@@ -155,7 +155,7 @@ fn dbus_multi_phone_switch_forget_connect_failure_and_discoverable_retry() {
     // Advance past post-start stale-signal grace window before simulating BlueZ's
     // 120 s DiscoverableTimeout expiry while Pairable is still true:
     // poll() must clear Pairable=false and emit atomic (false, false) without leaking Pairable=true!
-    client.discoverable_grace_until = Instant::now().checked_sub(Duration::from_millis(1));
+    client.mode.expire_grace_for_test();
     client.transport_mut().adapter.discoverable = false;
     client.transport_mut().emit_signal(
         "/org/bluez/hci0",
@@ -545,15 +545,15 @@ fn dbus_set_discoverable_asserts_powered_and_ignores_stale_discoverable_false_du
 fn dbus_set_discoverable_exhausted_retries_and_missing_adapter_emit_fault() {
     // Case A: Discoverable=true fails persistently -> retries bounded then emits DiscoverableFailed.
     let mut mock = MockDbusTransport::new(vec![]);
-    mock.faults.fail_discoverable_times = 10;
+    mock.faults.fail_discoverable_times = u32::from(DISCOVERABLE_MAX_RETRIES) + 5;
     let mut client = BluezDbusClient::from_transport(mock, 0).unwrap();
     assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
     let _ = client.poll().unwrap();
 
     client.set_discoverable(true, 120).unwrap();
     let mut all_evs = client.poll().unwrap();
-    for _ in 0..DISCOVERABLE_MAX_RETRIES {
-        client.discoverable_retry_at = Instant::now().checked_sub(Duration::from_millis(1));
+    for _ in 0..=DISCOVERABLE_MAX_RETRIES {
+        client.mode.expire_retry_for_test();
         all_evs.extend(client.poll().unwrap());
     }
     assert!(
@@ -569,6 +569,10 @@ fn dbus_set_discoverable_exhausted_retries_and_missing_adapter_emit_fault() {
             .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(_))),
         "must emit DiscoverableFailed after bounded retries: {all_evs:?}"
     );
+    assert!(
+        !all_evs.contains(&BluezDbusEvent::PairingCleared),
+        "failure cleanup must NEVER emit PairingCleared and erase the fault: {all_evs:?}"
+    );
     assert!(!client.transport.adapter.pairable && !client.transport.adapter.discoverable);
 
     // Case B: Missing adapter (`hci0` never appeared) -> emits DiscoverableFailed.
@@ -578,8 +582,8 @@ fn dbus_set_discoverable_exhausted_retries_and_missing_adapter_emit_fault() {
     assert!(!client2.bootstrap_bluez("Mazda Greenlight").unwrap());
     client2.set_discoverable(true, 120).unwrap();
     let mut no_hci_evs = client2.poll().unwrap();
-    for _ in 0..DISCOVERABLE_MAX_RETRIES {
-        client2.discoverable_retry_at = Instant::now().checked_sub(Duration::from_millis(1));
+    for _ in 0..=DISCOVERABLE_MAX_RETRIES {
+        client2.mode.expire_retry_for_test();
         no_hci_evs.extend(client2.poll().unwrap());
     }
     assert!(
@@ -677,8 +681,8 @@ fn dbus_pre_bootstrap_pairing_intent_and_simultaneous_expiry_behave_cleanly() {
     );
     let pre_evs = client.poll().unwrap();
     assert!(
-        client.desired_discoverable && !client.pending_clear_pairable,
-        "pre-bootstrap stale Discoverable=false must preserve desired_discoverable and not trip pending_clear_pairable"
+        client.mode.pairing_active_intent() && !client.mode.pending_clear_pairable_for_test(),
+        "pre-bootstrap stale Discoverable=false must preserve pairing intent and not trip pending_clear_pairable"
     );
     assert!(
         !pre_evs.contains(&BluezDbusEvent::AdapterStateChanged {
@@ -695,9 +699,9 @@ fn dbus_pre_bootstrap_pairing_intent_and_simultaneous_expiry_behave_cleanly() {
     assert!(client.transport.adapter.discoverable && client.transport.adapter.pairable);
 
     // Expire grace window and deliver simultaneous Discoverable=false + Pairable=false
-    // expiry -> must clear desired_discoverable so a later idle Powered=false does NOT
+    // expiry -> must clear pairing intent so a later idle Powered=false does NOT
     // emit a spurious DiscoverableFailed("Bluetooth adapter powered off").
-    client.discoverable_grace_until = Instant::now().checked_sub(Duration::from_millis(1));
+    client.mode.expire_grace_for_test();
     client.transport_mut().emit_signal(
         "/org/bluez/hci0",
         DBUS_IFACE_PROPS,
@@ -712,7 +716,7 @@ fn dbus_pre_bootstrap_pairing_intent_and_simultaneous_expiry_behave_cleanly() {
         ],
     );
     let exp_evs = client.poll().unwrap();
-    assert!(!client.desired_discoverable);
+    assert!(!client.mode.pairing_active_intent());
     assert!(exp_evs.contains(&BluezDbusEvent::AdapterStateChanged {
         discoverable: false,
         pairable: false,
@@ -827,6 +831,536 @@ fn dbus_adapter_removed_and_owner_offline_do_not_emit_bogus_empty_devices_and_re
         BluezDbusEvent::PairedDevicesChanged(devs)
             if devs.len() == 1 && devs[0].address == "02:00:00:00:00:99"
     )));
+}
+
+#[test]
+fn dbus_slow_discoverable_set_waits_past_5s_without_duplicates_or_blocking_agent_and_signals() {
+    let existing = dev_info("02:00:00:00:00:55", "Driver iPhone", true, true);
+    let mut mock = MockDbusTransport::new(vec![existing.clone()]);
+    mock.faults.hold_adapter_set = HoldAdapterSet::DiscoverableOn;
+    let mut client = BluezDbusClient::from_transport(mock, 0).unwrap();
+    assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client.poll().unwrap();
+    client.transport_mut().adapter_set_log.clear();
+
+    // BlueZ blocks Discoverable=true behind a 5.12 s BR/EDR HCI page in kernel hci_sync.
+    client.set_discoverable(true, 120).unwrap();
+    assert!(client.has_active_mode_op());
+    assert_eq!(client.transport.held_adapter_sets.len(), 1);
+    assert_eq!(client.transport.held_adapter_sets[0].1, "Discoverable");
+
+    // Advance past the old 1.5 s SYNC_CALL_TIMEOUT and 3.0 s confirm window (total 5.0 s):
+    // must NOT time out, must NOT emit DiscoverableFailed, and must NOT send duplicate Set calls!
+    for step_ms in [1_600u64, 900, 1_500, 1_000] {
+        client.advance_mode_clock_for_test(Duration::from_millis(step_ms));
+        let evs = client.poll().unwrap();
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(_))),
+            "slow 5s BlueZ reply must not fault prematurely: {evs:?}"
+        );
+        assert!(
+            !evs.contains(&BluezDbusEvent::AdapterStateChanged {
+                discoverable: true,
+                pairable: true,
+            }),
+            "must not confirm discoverable before BlueZ replies: {evs:?}"
+        );
+    }
+
+    // While Discoverable=true is still blocked in flight (even past 1.5 s grace!), Agent1 calls
+    // and Device1 signals must be processed immediately AND stale Discoverable=false must be
+    // suppressed without cancelling the pending enable!
+    let auth_serial = client.transport_mut().invoke_agent(
+        "RequestConfirmation",
+        vec![
+            DbusValue::ObjectPath(existing.path.clone()),
+            DbusValue::Uint32(424_242),
+        ],
+    );
+    client.transport_mut().emit_signal(
+        &existing.path,
+        DBUS_IFACE_PROPS,
+        "PropertiesChanged",
+        vec![
+            DbusValue::String(BLUEZ_IFACE_DEVICE.into()),
+            dict_sv(vec![pv("Connected", DbusValue::Bool(true))]),
+            DbusValue::Array("s".into(), vec![]),
+        ],
+    );
+    client.transport_mut().emit_signal(
+        "/org/bluez/hci0",
+        DBUS_IFACE_PROPS,
+        "PropertiesChanged",
+        vec![
+            DbusValue::String(BLUEZ_IFACE_ADAPTER.into()),
+            dict_sv(vec![pv("Discoverable", DbusValue::Bool(false))]),
+            DbusValue::Array("s".into(), vec![]),
+        ],
+    );
+    let mid_evs = client.poll().unwrap();
+    assert!(client.transport.agent_replies.contains(&auth_serial));
+    assert!(mid_evs.contains(&BluezDbusEvent::AgentAuthorized {
+        device_path: existing.path,
+        uuid: None,
+    }));
+    assert!(mid_evs.contains(&BluezDbusEvent::DeviceConnectedChanged {
+        address: "02:00:00:00:00:55".into(),
+        connected: true,
+    }));
+
+    // Verify strictly ONE Discoverable=true Set call was sent over the entire 5.0 s wait.
+    let disc_on_count = client
+        .transport
+        .adapter_set_log
+        .iter()
+        .filter(|(p, v)| p == "Discoverable" && v.as_bool() == Some(true))
+        .count();
+    assert_eq!(
+        disc_on_count, 1,
+        "must never stack duplicate Discoverable=true calls"
+    );
+
+    // BlueZ finishes the 5.12 s HCI page and replies Ok(()) -> pairing confirms cleanly!
+    client.transport_mut().release_next_held_adapter_set(None);
+    let done_evs = client.poll().unwrap();
+    assert!(done_evs.contains(&BluezDbusEvent::AdapterStateChanged {
+        discoverable: true,
+        pairable: true,
+    }));
+    assert!(client.transport.adapter.discoverable && client.transport.adapter.pairable);
+    assert!(!client.has_active_mode_op());
+}
+
+#[test]
+fn dbus_cancel_pairing_mid_inflight_queues_disable_without_busy_collision() {
+    for late_err in [None, Some(("org.bluez.Error.Busy", ""))] {
+        let mut mock = MockDbusTransport::new(vec![]);
+        mock.faults.hold_adapter_set = HoldAdapterSet::DiscoverableOn;
+        let mut client = BluezDbusClient::from_transport(mock, 0).unwrap();
+        assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+        let _ = client.poll().unwrap();
+        client.transport_mut().adapter_set_log.clear();
+
+        client.set_discoverable(true, 120).unwrap();
+        assert_eq!(client.transport.held_adapter_sets.len(), 1);
+
+        // User cancels pairing (even twice!) while Discoverable=true is still blocked in bluetoothd.
+        client.advance_mode_clock_for_test(Duration::from_millis(2_000));
+        client.set_discoverable(false, 0).unwrap();
+        client.set_discoverable(false, 0).unwrap();
+        let wait_evs = client.poll().unwrap();
+        assert!(wait_evs.is_empty());
+        assert_eq!(
+            client.transport.held_adapter_sets.len(),
+            1,
+            "CancelPairing must NOT stack Pairable=false or Discoverable=false while Set is in flight"
+        );
+        assert!(
+            !client
+                .transport
+                .adapter_set_log
+                .iter()
+                .any(
+                    |(p, v)| (p == "Pairable" || p == "Discoverable") && v.as_bool() == Some(false)
+                ),
+            "disable Set calls must wait until in-flight reply arrives: {:?}",
+            client.transport.adapter_set_log
+        );
+
+        // In-flight Discoverable=true reply finally arrives -> immediately disables cleanly.
+        client.transport_mut().faults.hold_adapter_set = HoldAdapterSet::None;
+        client
+            .transport_mut()
+            .release_next_held_adapter_set(late_err);
+        let close_evs = client.poll().unwrap();
+        assert!(
+            !close_evs.contains(&BluezDbusEvent::AdapterStateChanged {
+                discoverable: true,
+                pairable: true,
+            }),
+            "superseded EnablePairing must never emit (true, true): {close_evs:?}"
+        );
+        assert!(
+            !close_evs
+                .iter()
+                .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(_))),
+            "superseded EnablePairing error must never emit DiscoverableFailed: {close_evs:?}"
+        );
+        assert!(close_evs.contains(&BluezDbusEvent::PairingCleared));
+        assert!(!client.transport.adapter.discoverable && !client.transport.adapter.pairable);
+        let disable_seq: Vec<_> = client
+            .transport
+            .adapter_set_log
+            .iter()
+            .filter(|(p, v)| (p == "Pairable" || p == "Discoverable") && v.as_bool() == Some(false))
+            .map(|(p, _)| p.as_str())
+            .collect();
+        assert_eq!(disable_seq, vec!["Pairable", "Discoverable"]);
+    }
+}
+
+#[test]
+fn dbus_repeated_busy_in_progress_and_kernel_busy_spanning_5_5s_succeeds() {
+    let mut mock = MockDbusTransport::new(vec![]);
+    // 6 Busy + 4 InProgress + 4 Failed("Busy") = 14 consecutive errors spanning 14 * 400 ms = 5.6 s
+    // (past Linux's 5.12 s BR/EDR page timeout and well inside mzdd-core's 8.0 s confirm timeout).
+    mock.faults.fail_discoverable_busy_times = 6;
+    mock.faults.fail_discoverable_in_progress_times = 4;
+    mock.faults.fail_discoverable_kernel_busy_times = 4;
+    let mut client = BluezDbusClient::from_transport(mock, 0).unwrap();
+    assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client.poll().unwrap();
+
+    client.set_discoverable(true, 120).unwrap();
+    let mut confirmed = false;
+    for step in 1u64..=15 {
+        client.advance_mode_clock_for_test(Duration::from_millis(DISCOVERABLE_RETRY_BACKOFF_MS));
+        let evs = client.poll().unwrap();
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(_))),
+            "transient Busy storm at retry {step} ({} ms) must not abort before 6.8 s window: {evs:?}",
+            step * DISCOVERABLE_RETRY_BACKOFF_MS
+        );
+        if evs.contains(&BluezDbusEvent::AdapterStateChanged {
+            discoverable: true,
+            pairable: true,
+        }) {
+            confirmed = true;
+            break;
+        }
+    }
+    assert!(
+        confirmed && client.transport.adapter.discoverable && client.transport.adapter.pairable,
+        "Discoverable=true must succeed cleanly once the 5.6 s Busy storm clears"
+    );
+}
+
+#[test]
+fn dbus_hung_inflight_discoverable_times_out_at_7s_and_cleans_up_pairable() {
+    let mut mock = MockDbusTransport::new(vec![]);
+    mock.faults.hold_adapter_set = HoldAdapterSet::DiscoverableOn;
+    let mut client = BluezDbusClient::from_transport(mock, 0).unwrap();
+    assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client.poll().unwrap();
+    client.transport_mut().adapter_set_log.clear();
+
+    client.set_discoverable(true, 120).unwrap();
+    client.advance_mode_clock_for_test(Duration::from_millis(ADAPTER_MODE_CALL_TIMEOUT_MS - 100));
+    assert!(client.poll().unwrap().is_empty());
+    assert!(client.has_active_mode_op());
+
+    // Crossing the 7.0 s per-call deadline times out cleanly, emits DiscoverableFailed, and
+    // clears both Pairable=false and Discoverable=false without emitting PairingCleared.
+    client.advance_mode_clock_for_test(Duration::from_millis(200));
+    let evs = client.poll().unwrap();
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(r) if r.contains("timeout"))),
+        "hung in-flight Set must emit DiscoverableFailed(timeout): {evs:?}"
+    );
+    assert!(!evs.contains(&BluezDbusEvent::PairingCleared));
+    assert!(!client.transport.adapter.pairable && !client.transport.adapter.discoverable);
+    let cleanup_seq: Vec<_> = client
+        .transport
+        .adapter_set_log
+        .iter()
+        .filter(|(p, v)| (p == "Pairable" || p == "Discoverable") && v.as_bool() == Some(false))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    assert_eq!(cleanup_seq, vec!["Pairable", "Discoverable"]);
+}
+
+#[test]
+fn dbus_unrelated_adapter_signals_do_not_arm_clear_pairable_or_break_disable_and_set_pairable() {
+    // Part A: Cold boot with async DisablePairing in flight receives Alias/Class/UUIDs signals
+    // (as triggered by MGMT_OP_ADD_UUID). Must NOT arm pending_clear_pairable, suppress
+    // AdapterStateChanged(false, false), or issue a duplicate Pairable=false.
+    let mut mock = MockDbusTransport::new(vec![]);
+    mock.faults.hold_adapter_set = HoldAdapterSet::PairableOff;
+    let mut client = BluezDbusClient::from_transport(mock, 0).unwrap();
+    assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+    assert_eq!(client.transport.held_adapter_sets.len(), 1);
+    assert_eq!(client.transport.held_adapter_sets[0].1, "Pairable");
+    client.transport_mut().emit_signal(
+        "/org/bluez/hci0",
+        DBUS_IFACE_PROPS,
+        "PropertiesChanged",
+        vec![
+            DbusValue::String(BLUEZ_IFACE_ADAPTER.into()),
+            dict_sv(vec![
+                pv("Alias", DbusValue::String("Mazda Greenlight".into())),
+                pv("Class", DbusValue::Uint32(0x0020_0408)),
+                pv("UUIDs", DbusValue::Array("s".into(), vec![])),
+            ]),
+            DbusValue::Array("s".into(), vec![]),
+        ],
+    );
+    let _ = client.poll().unwrap();
+    assert!(!client.mode.pending_clear_pairable_for_test());
+    client.transport_mut().faults.hold_adapter_set = HoldAdapterSet::None;
+    client.transport_mut().release_next_held_adapter_set(None);
+    let boot_done = client.poll().unwrap();
+    assert!(
+        boot_done.contains(&BluezDbusEvent::AdapterStateChanged {
+            discoverable: false,
+            pairable: false,
+        }),
+        "boot DisablePairing must emit AdapterStateChanged(false, false): {boot_done:?}"
+    );
+    assert!(!client.mode.pending_clear_pairable_for_test());
+    let pair_off_cnt = client
+        .transport
+        .adapter_set_log
+        .iter()
+        .filter(|(p, v)| p == "Pairable" && v.as_bool() == Some(false))
+        .count();
+    assert_eq!(pair_off_cnt, 1, "must not send duplicate Pairable=false");
+
+    // Part B: CancelPairing racing with BlueZ 120 s DiscoverableTimeout expiry emits cleanly once.
+    client.set_discoverable(true, 120).unwrap();
+    let _ = client.poll().unwrap();
+    client.transport_mut().adapter_set_log.clear();
+    client.transport_mut().faults.hold_adapter_set = HoldAdapterSet::PairableOff;
+    client.set_discoverable(false, 0).unwrap();
+    client.transport_mut().emit_signal(
+        "/org/bluez/hci0",
+        DBUS_IFACE_PROPS,
+        "PropertiesChanged",
+        vec![
+            DbusValue::String(BLUEZ_IFACE_ADAPTER.into()),
+            dict_sv(vec![pv("Discoverable", DbusValue::Bool(false))]),
+            DbusValue::Array("s".into(), vec![]),
+        ],
+    );
+    let _ = client.poll().unwrap();
+    assert!(!client.mode.pending_clear_pairable_for_test());
+    client.transport_mut().faults.hold_adapter_set = HoldAdapterSet::None;
+    client.transport_mut().release_next_held_adapter_set(None);
+    let cancel_done = client.poll().unwrap();
+    assert!(cancel_done.contains(&BluezDbusEvent::AdapterStateChanged {
+        discoverable: false,
+        pairable: false,
+    }));
+    assert!(cancel_done.contains(&BluezDbusEvent::PairingCleared));
+    let cancel_pair_off = client
+        .transport
+        .adapter_set_log
+        .iter()
+        .filter(|(p, v)| p == "Pairable" && v.as_bool() == Some(false))
+        .count();
+    assert_eq!(cancel_pair_off, 1);
+
+    // Part C: Explicit set_pairable(true) followed by PropertiesChanged(Pairable=true) stays on.
+    client.set_pairable(true).unwrap();
+    let _ = client.poll().unwrap();
+    assert!(client.transport.adapter.pairable && !client.transport.adapter.discoverable);
+    client.transport_mut().emit_signal(
+        "/org/bluez/hci0",
+        DBUS_IFACE_PROPS,
+        "PropertiesChanged",
+        vec![
+            DbusValue::String(BLUEZ_IFACE_ADAPTER.into()),
+            dict_sv(vec![pv("Pairable", DbusValue::Bool(true))]),
+            DbusValue::Array("s".into(), vec![]),
+        ],
+    );
+    let _ = client.poll().unwrap();
+    assert!(
+        client.transport.adapter.pairable && !client.mode.pending_clear_pairable_for_test(),
+        "PropertiesChanged(Pairable=true) must not undo explicit set_pairable(true)"
+    );
+
+    // Part D: Genuine external Discoverable=false expiry while Idle with Pairable=true STILL
+    // arms pending_clear_pairable and clears Pairable=false cleanly.
+    client.set_discoverable(true, 120).unwrap();
+    let _ = client.poll().unwrap();
+    client.mode.expire_grace_for_test();
+    client.transport_mut().adapter.discoverable = false;
+    client.transport_mut().emit_signal(
+        "/org/bluez/hci0",
+        DBUS_IFACE_PROPS,
+        "PropertiesChanged",
+        vec![
+            DbusValue::String(BLUEZ_IFACE_ADAPTER.into()),
+            dict_sv(vec![pv("Discoverable", DbusValue::Bool(false))]),
+            DbusValue::Array("s".into(), vec![]),
+        ],
+    );
+    let _ = client.poll().unwrap();
+    assert!(
+        !client.transport.adapter.pairable && !client.transport.adapter.discoverable,
+        "genuine external Discoverable=false expiry while Idle must clear Pairable=false"
+    );
+}
+
+#[test]
+fn dbus_hung_pairable_on_timeout_cleans_up_pairable_without_clearing_fault() {
+    let mut client = BluezDbusClient::from_transport(MockDbusTransport::new(vec![]), 0).unwrap();
+    assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client.poll().unwrap();
+    client.transport_mut().adapter_set_log.clear();
+    client.transport_mut().faults.hold_adapter_set = HoldAdapterSet::PairableOn;
+
+    client.set_discoverable(true, 120).unwrap();
+    assert_eq!(client.transport.held_adapter_sets.len(), 1);
+    assert_eq!(client.transport.held_adapter_sets[0].1, "Pairable");
+    client.advance_mode_clock_for_test(Duration::from_millis(ADAPTER_MODE_CALL_TIMEOUT_MS + 100));
+    let hung_pair_evs = client.poll().unwrap();
+    assert!(hung_pair_evs
+        .iter()
+        .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(r) if r.contains("timeout"))));
+    assert!(!hung_pair_evs.contains(&BluezDbusEvent::PairingCleared));
+    assert!(
+        client
+            .transport
+            .adapter_set_log
+            .iter()
+            .any(|(p, v)| p == "Pairable" && v.as_bool() == Some(false)),
+        "hung Pairable=true timeout must clean up Pairable=false"
+    );
+}
+
+#[test]
+fn dbus_disable_pairing_queued_behind_slow_superseded_enable_keeps_full_retry_budget() {
+    let mut mock = MockDbusTransport::new(vec![]);
+    mock.faults.hold_adapter_set = HoldAdapterSet::DiscoverableOn;
+    let mut client = BluezDbusClient::from_transport(mock, 0).unwrap();
+    assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client.poll().unwrap();
+
+    // StartPairing blocks Discoverable=true in flight; CancelPairing queues at t=0.5 s.
+    client.set_discoverable(true, 120).unwrap();
+    client.advance_mode_clock_for_test(Duration::from_millis(500));
+    client.set_discoverable(false, 0).unwrap();
+
+    // Superseded Discoverable=true stays stuck for 6.0 s (> DISABLE_RETRY_WINDOW_MS = 5.5 s!)
+    // before finally replying; DisablePairing then hits 3 transient Busy replies on Pairable=false.
+    client.advance_mode_clock_for_test(Duration::from_millis(6_000));
+    client.transport_mut().faults.hold_adapter_set = HoldAdapterSet::None;
+    client.transport_mut().faults.fail_pairable_off_busy_times = 3;
+    client.transport_mut().release_next_held_adapter_set(None);
+    let _ = client.poll().unwrap();
+
+    let mut cleared = false;
+    for _ in 0..4 {
+        client.advance_mode_clock_for_test(Duration::from_millis(DISCOVERABLE_RETRY_BACKOFF_MS));
+        let evs = client.poll().unwrap();
+        if evs.contains(&BluezDbusEvent::PairingCleared) {
+            cleared = true;
+            break;
+        }
+    }
+    assert!(
+        cleared && !client.transport.adapter.pairable && !client.transport.adapter.discoverable,
+        "DisablePairing must retain its full 5.5 s retry budget after waiting on a superseded call"
+    );
+}
+
+#[test]
+fn dbus_powered_off_disable_pairing_does_not_emit_pairing_cleared() {
+    let mut client = BluezDbusClient::from_transport(MockDbusTransport::new(vec![]), 0).unwrap();
+    assert!(client.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client.poll().unwrap();
+
+    client.set_discoverable(true, 120).unwrap();
+    let _ = client.poll().unwrap();
+    client.mode.expire_grace_for_test();
+
+    // External Powered=false emits DiscoverableFailed("Bluetooth adapter powered off").
+    client.transport_mut().adapter.powered = false;
+    client.transport_mut().emit_signal(
+        "/org/bluez/hci0",
+        DBUS_IFACE_PROPS,
+        "PropertiesChanged",
+        vec![
+            DbusValue::String(BLUEZ_IFACE_ADAPTER.into()),
+            dict_sv(vec![pv("Powered", DbusValue::Bool(false))]),
+            DbusValue::Array("s".into(), vec![]),
+        ],
+    );
+    let off_evs = client.poll().unwrap();
+    assert!(off_evs
+        .iter()
+        .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(r) if r.contains("powered off"))));
+
+    // CancelPairing while Powered == false succeeds as a BlueZ no-op, so it MUST NOT emit
+    // PairingCleared and mask the powered-off adapter fault.
+    client.set_discoverable(false, 0).unwrap();
+    let cancel_evs = client.poll().unwrap();
+    assert!(
+        !cancel_evs.contains(&BluezDbusEvent::PairingCleared),
+        "DisablePairing on Powered=false adapter must not emit PairingCleared: {cancel_evs:?}"
+    );
+}
+
+#[test]
+fn dbus_aba_start_cancel_start_uses_generation_and_never_aborts_or_short_circuits_fresh_enable() {
+    // Subcase A: Stale StartPairing #1 times out 500 ms into StartPairing #2 -> must be ignored
+    // as superseded and #2 must run cleanly to confirmation without DiscoverableFailed.
+    let mut mock_a = MockDbusTransport::new(vec![]);
+    mock_a.faults.hold_adapter_set = HoldAdapterSet::DiscoverableOn;
+    let mut client_a = BluezDbusClient::from_transport(mock_a, 0).unwrap();
+    assert!(client_a.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client_a.poll().unwrap();
+
+    client_a.set_discoverable(true, 120).unwrap();
+    client_a.advance_mode_clock_for_test(Duration::from_millis(ADAPTER_MODE_CALL_TIMEOUT_MS - 500));
+    client_a.set_discoverable(false, 0).unwrap();
+    client_a.set_discoverable(true, 120).unwrap();
+    client_a.transport_mut().faults.hold_adapter_set = HoldAdapterSet::None;
+
+    client_a.advance_mode_clock_for_test(Duration::from_millis(600));
+    let evs_a = client_a.poll().unwrap();
+    assert!(
+        !evs_a
+            .iter()
+            .any(|e| matches!(e, BluezDbusEvent::DiscoverableFailed(_))),
+        "stale ABA timeout must never abort fresh StartPairing: {evs_a:?}"
+    );
+    assert!(evs_a.contains(&BluezDbusEvent::AdapterStateChanged {
+        discoverable: true,
+        pairable: true,
+    }));
+
+    // Subcase B: Stale StartPairing #1 replies Ok(()) after Cancel + StartPairing #2 -> must be
+    // ignored as superseded and #2 must still execute its full Powered -> Pairable -> Discoverable.
+    let mut mock_b = MockDbusTransport::new(vec![]);
+    mock_b.faults.hold_adapter_set = HoldAdapterSet::DiscoverableOn;
+    let mut client_b = BluezDbusClient::from_transport(mock_b, 0).unwrap();
+    assert!(client_b.bootstrap_bluez("Mazda Greenlight").unwrap());
+    let _ = client_b.poll().unwrap();
+
+    client_b.set_discoverable(true, 120).unwrap();
+    client_b.set_discoverable(false, 0).unwrap();
+    client_b.set_discoverable(true, 120).unwrap();
+    client_b.transport_mut().adapter_set_log.clear();
+    client_b.transport_mut().faults.hold_adapter_set = HoldAdapterSet::None;
+    client_b.transport_mut().release_next_held_adapter_set(None);
+
+    let evs_b = client_b.poll().unwrap();
+    assert!(evs_b.contains(&BluezDbusEvent::AdapterStateChanged {
+        discoverable: true,
+        pairable: true,
+    }));
+    let fresh_props: Vec<_> = client_b
+        .transport
+        .adapter_set_log
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .collect();
+    assert_eq!(
+        fresh_props,
+        vec![
+            "Powered",
+            "PairableTimeout",
+            "Pairable",
+            "DiscoverableTimeout",
+            "Discoverable"
+        ],
+        "ABA StartPairing #2 must run full fresh sequence rather than short-circuiting on #1 reply"
+    );
 }
 
 #[cfg(target_os = "linux")]

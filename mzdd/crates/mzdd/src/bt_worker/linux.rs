@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Background `"mzd-bt"` Linux thread driving BlueZ 5 directly over D-Bus 1.0.
 
+#[path = "intent.rs"]
+mod intent;
 #[cfg(test)]
 #[path = "linux_tests.rs"]
 mod tests;
@@ -9,6 +11,7 @@ use crate::bluez_dbus::{
     is_valid_bt_mac, mac_from_device_path, BluezDbusClient, BluezDbusEvent, DbusError,
     DbusTransport, UnixDbusTransport, DBUS_SYSTEM_SOCKET_PATHS,
 };
+use intent::PairingIntent;
 use mzdd_core::engine::{BtBackendUpdate, BtHwCommand};
 use std::io;
 use std::path::Path;
@@ -69,50 +72,6 @@ fn dbus_daemon_installed() -> bool {
     ["/usr/bin/dbus-daemon", "/bin/dbus-daemon"]
         .iter()
         .any(|p| Path::new(p).exists())
-}
-
-struct PairingIntent {
-    discoverable: bool,
-    pairable: bool,
-    timeout_s: u16,
-    requested_at: Option<Instant>,
-}
-
-impl PairingIntent {
-    fn new() -> Self {
-        Self {
-            discoverable: false,
-            pairable: false,
-            timeout_s: 120,
-            requested_at: None,
-        }
-    }
-
-    fn request(&mut self, timeout_s: u16, now: Instant) {
-        self.discoverable = true;
-        self.pairable = true;
-        self.timeout_s = timeout_s;
-        self.requested_at = Some(now);
-    }
-
-    fn clear(&mut self) {
-        self.requested_at = None;
-        self.discoverable = false;
-        self.pairable = false;
-    }
-
-    fn on_adapter_state(&mut self, discoverable: bool, pairable: bool) {
-        if discoverable && pairable {
-            self.requested_at = None;
-            self.discoverable = true;
-            self.pairable = true;
-        } else if self.requested_at.is_none() {
-            // Preserve pending StartPairing intent if a stale pre-bootstrap `(false, false)`
-            // signal arrives before bootstrap completes.
-            self.discoverable = discoverable;
-            self.pairable = pairable;
-        }
-    }
 }
 
 struct DbusWorker<F: Fn(BtBackendUpdate), T: DbusTransport = UnixDbusTransport> {
@@ -271,6 +230,7 @@ impl<F: Fn(BtBackendUpdate), T: DbusTransport> DbusWorker<F, T> {
                         pairable: false,
                     });
                 }
+                BluezDbusEvent::PairingCleared => self.emit(BtBackendUpdate::Fault(None)),
                 BluezDbusEvent::AgentAuthorized { device_path, .. } => {
                     // Only flush & emit DeviceAuthorized for ALREADY-paired/bonded devices
                     // (same-phone JustWorksRepairing). Brand-new pairings call
@@ -535,7 +495,6 @@ impl<F: Fn(BtBackendUpdate), T: DbusTransport> DbusWorker<F, T> {
                 self.pending_connect_addr = None;
                 if self.bootstrapped {
                     self.call_client("clear_all_discoverable", |c| c.set_discoverable(false, 0));
-                    self.call_client("clear_all_pairable", |c| c.set_pairable(false));
                     self.call_client("clear_all_remove", |c| c.remove_all_devices());
                     self.sync_bluez_persist_now("clear_all_devices");
                 }
@@ -576,12 +535,18 @@ impl<F: Fn(BtBackendUpdate)> DbusWorker<F, UnixDbusTransport> {
             self.connect_and_bootstrap(now);
             self.poll_bus();
             self.check_pending_pairing_timeout(Instant::now());
-            let wait = if self.client.is_some() || self.pairing.requested_at.is_some() {
-                Duration::from_millis(25)
+            let wait_ms = if self
+                .client
+                .as_ref()
+                .is_some_and(BluezDbusClient::has_active_mode_op)
+            {
+                5
+            } else if self.client.is_some() || self.pairing.requested_at.is_some() {
+                25
             } else {
-                Duration::from_millis(200)
+                200
             };
-            match self.cmd_rx.recv_timeout(wait) {
+            match self.cmd_rx.recv_timeout(Duration::from_millis(wait_ms)) {
                 Ok(cmd) => {
                     self.handle_cmd(cmd);
                     // Drain any immediately queued commands before returning to poll().

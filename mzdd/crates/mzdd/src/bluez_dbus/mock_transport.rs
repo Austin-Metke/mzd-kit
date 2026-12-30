@@ -72,12 +72,26 @@ impl Default for MockAdapterProps {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum HoldAdapterSet {
+    #[default]
+    None,
+    DiscoverableOn,
+    PairableOn,
+    PairableOff,
+}
+
 #[derive(Default)]
 pub(super) struct MockFaultConfig {
     pub(super) no_adapter: bool,
     pub(super) fail_powered_busy_times: u32,
     pub(super) fail_pairable_times: u32,
+    pub(super) fail_pairable_off_busy_times: u32,
+    pub(super) hold_adapter_set: HoldAdapterSet,
     pub(super) fail_discoverable_times: u32,
+    pub(super) fail_discoverable_busy_times: u32,
+    pub(super) fail_discoverable_in_progress_times: u32,
+    pub(super) fail_discoverable_kernel_busy_times: u32,
     pub(super) fail_connect: bool,
     pub(super) connect_already_connected: bool,
 }
@@ -103,6 +117,8 @@ pub(crate) struct MockDbusTransport {
     pub(super) get_managed_objects_calls: u32,
     pub(super) agent_replies: Vec<u32>,
     pub(super) trust_set_calls: u32,
+    pub(crate) adapter_set_log: Vec<(String, DbusValue)>,
+    pub(crate) held_adapter_sets: VecDeque<(u32, String, DbusValue)>,
 }
 
 impl MockDbusTransport {
@@ -121,7 +137,46 @@ impl MockDbusTransport {
             get_managed_objects_calls: 0,
             agent_replies: Vec::new(),
             trust_set_calls: 0,
+            adapter_set_log: Vec::new(),
+            held_adapter_sets: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn set_hold_discoverable_on_reply(&mut self, hold: bool) {
+        self.faults.hold_adapter_set = if hold {
+            HoldAdapterSet::DiscoverableOn
+        } else {
+            HoldAdapterSet::None
+        };
+    }
+
+    pub(crate) fn set_fail_discoverable_times(&mut self, count: u32) {
+        self.faults.fail_discoverable_times = count;
+    }
+
+    pub(crate) fn release_next_held_adapter_set(
+        &mut self,
+        err: Option<(&str, &str)>,
+    ) -> Option<(u32, String, DbusValue)> {
+        let (serial, prop, val) = self.held_adapter_sets.pop_front()?;
+        if let Some((err_name, err_msg)) = err {
+            self.reply(
+                serial,
+                Some(err_name),
+                vec![DbusValue::String(err_msg.into())],
+            );
+        } else {
+            match prop.as_str() {
+                "Powered" => self.adapter.powered = val.as_bool().unwrap(),
+                "Pairable" => self.adapter.pairable = val.as_bool().unwrap(),
+                "Discoverable" => self.adapter.discoverable = val.as_bool().unwrap(),
+                "PairableTimeout" => self.adapter.pairable_timeout = val.as_u32().unwrap(),
+                "DiscoverableTimeout" => self.adapter.discoverable_timeout = val.as_u32().unwrap(),
+                _ => {}
+            }
+            self.reply(serial, None, vec![]);
+        }
+        Some((serial, prop, val))
     }
 
     fn alloc(&mut self) -> u32 {
@@ -330,6 +385,7 @@ impl MockDbusTransport {
     }
 
     fn apply_mock_adapter_set(&mut self, serial: u32, prop: &str, val: &DbusValue) -> bool {
+        self.adapter_set_log.push((prop.into(), val.clone()));
         match prop {
             "Powered" => {
                 let want = val.as_bool().unwrap();
@@ -347,6 +403,13 @@ impl MockDbusTransport {
             "Alias" => self.adapter.alias = val.as_str().unwrap().into(),
             "Pairable" => {
                 let want = val.as_bool().unwrap();
+                if (want && self.faults.hold_adapter_set == HoldAdapterSet::PairableOn)
+                    || (!want && self.faults.hold_adapter_set == HoldAdapterSet::PairableOff)
+                {
+                    self.held_adapter_sets
+                        .push_back((serial, prop.into(), val.clone()));
+                    return false;
+                }
                 if want && self.faults.fail_pairable_times > 0 {
                     self.faults.fail_pairable_times -= 1;
                     self.reply(
@@ -356,12 +419,53 @@ impl MockDbusTransport {
                     );
                     return false;
                 }
+                if !want && self.faults.fail_pairable_off_busy_times > 0 {
+                    self.faults.fail_pairable_off_busy_times -= 1;
+                    self.reply(
+                        serial,
+                        Some("org.bluez.Error.Busy"),
+                        vec![DbusValue::String(String::new())],
+                    );
+                    return false;
+                }
                 self.adapter.pairable = want;
             }
             "PairableTimeout" => self.adapter.pairable_timeout = val.as_u32().unwrap(),
             "DiscoverableTimeout" => self.adapter.discoverable_timeout = val.as_u32().unwrap(),
             "Discoverable" => {
                 let want = val.as_bool().unwrap();
+                if want && self.faults.hold_adapter_set == HoldAdapterSet::DiscoverableOn {
+                    self.held_adapter_sets
+                        .push_back((serial, prop.into(), val.clone()));
+                    return false;
+                }
+                if want && self.faults.fail_discoverable_busy_times > 0 {
+                    self.faults.fail_discoverable_busy_times -= 1;
+                    self.reply(
+                        serial,
+                        Some("org.bluez.Error.Busy"),
+                        vec![DbusValue::String(String::new())],
+                    );
+                    return false;
+                }
+                if want && self.faults.fail_discoverable_in_progress_times > 0 {
+                    self.faults.fail_discoverable_in_progress_times -= 1;
+                    self.reply(
+                        serial,
+                        Some("org.bluez.Error.InProgress"),
+                        vec![DbusValue::String("Operation already in progress".into())],
+                    );
+                    return false;
+                }
+                if want && self.faults.fail_discoverable_kernel_busy_times > 0 {
+                    self.faults.fail_discoverable_kernel_busy_times -= 1;
+                    self.reply(
+                        serial,
+                        Some("org.bluez.Error.Failed"),
+                        vec![DbusValue::String("Busy".into())],
+                    );
+                    return false;
+                }
                 if want && self.faults.fail_discoverable_times > 0 {
                     self.faults.fail_discoverable_times -= 1;
                     self.reply(

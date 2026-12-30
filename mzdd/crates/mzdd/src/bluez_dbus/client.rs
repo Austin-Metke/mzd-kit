@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! High-level BlueZ 5 D-Bus client: RPC transport, message framing, and device commands.
 
+use super::mode::AdapterModeState;
 use super::transport::{sasl_auth_external, DbusTransport, UnixDbusTransport};
 use super::wire::{decode_message, encode_message, peek_message_len, DbusMessage, DbusValue};
 use super::{
@@ -67,6 +68,9 @@ pub enum BluezDbusEvent {
         reason: String,
     },
     DiscoverableFailed(String),
+    /// Explicit pairing disable (`set_discoverable(false, 0)`) succeeded cleanly on BlueZ,
+    /// confirming the adapter is responsive and clearing any stale transient pairing fault.
+    PairingCleared,
     AgentAuthorized {
         device_path: String,
         uuid: Option<String>,
@@ -100,14 +104,9 @@ pub struct BluezDbusClient<T: DbusTransport> {
     pub(super) pending_events: VecDeque<BluezDbusEvent>,
     pub(super) pending_trust_paths: VecDeque<String>,
     pub(super) pending_async_calls: BTreeMap<u32, PendingAsyncCall>,
-    pub(super) discoverable_retry_at: Option<Instant>,
-    pub(super) discoverable_retries_used: u8,
-    pub(super) desired_discoverable: bool,
-    pub(super) desired_discoverable_timeout_s: u16,
+    pub(super) mode: AdapterModeState,
     #[cfg(test)]
     pub(super) pairing_cmd_gen: u64,
-    pub(super) discoverable_grace_until: Option<Instant>,
-    pub(super) pending_clear_pairable: bool,
 }
 
 impl BluezDbusClient<UnixDbusTransport> {
@@ -137,14 +136,9 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             pending_events: VecDeque::new(),
             pending_trust_paths: VecDeque::new(),
             pending_async_calls: BTreeMap::new(),
-            discoverable_retry_at: None,
-            discoverable_retries_used: 0,
-            desired_discoverable: false,
-            desired_discoverable_timeout_s: 120,
+            mode: AdapterModeState::new(),
             #[cfg(test)]
             pairing_cmd_gen: 0,
-            discoverable_grace_until: None,
-            pending_clear_pairable: false,
         };
         let hello = client.call_sync(DBUS_SERVICE, DBUS_PATH, DBUS_SERVICE, "Hello", vec![])?;
         client.unique_name = hello
@@ -213,6 +207,11 @@ impl<T: DbusTransport> BluezDbusClient<T> {
         &mut self.transport
     }
 
+    #[cfg(test)]
+    pub(crate) fn advance_mode_clock_for_test(&mut self, delta: Duration) {
+        self.mode.advance_clock_for_test(delta);
+    }
+
     pub fn paired_devices(&self) -> Vec<BluetoothDevice> {
         let mut out: Vec<BluetoothDevice> = self
             .devices
@@ -227,17 +226,6 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             .collect();
         out.sort_by(|a, b| a.address.cmp(&b.address));
         out
-    }
-
-    pub(super) fn warn_or_fatal(ctx: &str, res: Result<(), DbusError>) -> Result<(), DbusError> {
-        match res {
-            Ok(()) => Ok(()),
-            Err(e) if e.is_transport_fatal() => Err(e),
-            Err(e) => {
-                eprintln!("mzdd: bluez {ctx} warn: {e}");
-                Ok(())
-            }
-        }
     }
 
     fn device_async_call(&mut self, mac: &str, member: &'static str) -> Result<u32, DbusError> {
@@ -368,6 +356,26 @@ impl<T: DbusTransport> BluezDbusClient<T> {
         }
         let adapter_path = self.adapter_path_or_err()?;
         device_object_path(&adapter_path, mac).ok_or_else(|| DbusError::InvalidArg(mac.into()))
+    }
+
+    pub(super) fn send_property_set_async(
+        &mut self,
+        path: &str,
+        iface: &str,
+        prop: &str,
+        value: DbusValue,
+    ) -> Result<u32, DbusError> {
+        self.send_call(
+            BLUEZ_SERVICE,
+            path,
+            DBUS_IFACE_PROPS,
+            "Set",
+            vec![
+                DbusValue::String(iface.into()),
+                DbusValue::String(prop.into()),
+                DbusValue::Variant(Box::new(value)),
+            ],
+        )
     }
 
     pub(super) fn set_property(

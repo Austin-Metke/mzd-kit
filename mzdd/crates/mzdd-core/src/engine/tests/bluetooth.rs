@@ -260,8 +260,8 @@ fn bt_start_pairing_never_fakes_120s_timer_and_fails_loud_on_timeout_or_fault() 
     );
     assert!(eng.snapshot(1_000).is_bt_pairing_active());
     assert!(
-        eng.next_poll_timeout_ms(3_990) <= 20,
-        "reactor must wake promptly for 3 s pairing confirm deadline"
+        eng.next_poll_timeout_ms(1_000 + BT_PAIRING_CONFIRM_TIMEOUT_MS - 10) <= 20,
+        "reactor must wake promptly for 8 s pairing confirm deadline"
     );
 
     // Stale pre-command AdapterState(false, false) while pending must NOT cancel wait.
@@ -275,8 +275,8 @@ fn bt_start_pairing_never_fakes_120s_timer_and_fails_loud_on_timeout_or_fault() 
     assert!(stale.hal_events.is_empty());
     assert!(eng.snapshot(1_200).is_bt_pairing_active());
 
-    // Still no fake 120 s countdown ticks before 3 s deadline.
-    let mid = eng.tick(3_999);
+    // Still no fake 120 s countdown ticks before 8 s deadline (including past 5.12 s BR/EDR page).
+    let mid = eng.tick(1_000 + BT_PAIRING_CONFIRM_TIMEOUT_MS - 1);
     assert!(mid.hal_events.is_empty());
     assert!(mid.bt_commands.is_empty());
 
@@ -289,13 +289,14 @@ fn bt_start_pairing_never_fakes_120s_timer_and_fails_loud_on_timeout_or_fault() 
     );
     assert!(!eng.effective_wifi_priority());
 
-    // At 3.0 s with no BlueZ confirmation -> fail loud with Fault, clear BT_PAIRING_ACTIVE,
+    // At 8.0 s with no BlueZ confirmation -> fail loud with Fault, clear BT_PAIRING_ACTIVE,
     // emit CancelPairing, and restore deferred Wi-Fi coex priority!
-    let timeout_out = eng.tick(1_000 + BT_PAIRING_CONFIRM_TIMEOUT_MS);
+    let timeout_at = 1_000 + BT_PAIRING_CONFIRM_TIMEOUT_MS;
+    let timeout_out = eng.tick(timeout_at);
     assert_eq!(timeout_out.bt_commands, vec![BtHwCommand::CancelPairing]);
     assert_eq!(timeout_out.radio_coex_wifi_priority, Some(true));
     assert!(eng.effective_wifi_priority());
-    assert!(!eng.snapshot(4_000).is_bt_pairing_active());
+    assert!(!eng.snapshot(timeout_at).is_bt_pairing_active());
     assert!(timeout_out.hal_events.iter().any(|e| matches!(
         e,
         HalEvent::Bluetooth {
@@ -875,7 +876,7 @@ fn bt_pairing_ended_distinguishes_cancelled_timed_out_fault_and_sim_ssp_bond() {
         }
     )));
 
-    // Fault on 3 s BlueZ confirm timeout.
+    // Fault on 8 s BlueZ confirm timeout.
     let _ = eng.handle_command(HalCommand::BtStartPairing, 130_000);
     let fault_out = eng.tick(130_000 + BT_PAIRING_CONFIRM_TIMEOUT_MS);
     assert!(fault_out.hal_events.iter().any(|e| matches!(
@@ -923,6 +924,136 @@ fn bt_pairing_ended_distinguishes_cancelled_timed_out_fault_and_sim_ssp_bond() {
         e,
         HalEvent::BtPairingEnded {
             reason: BtPairingEndReason::Bonded
+        }
+    )));
+}
+
+#[test]
+fn bt_confirm_survives_5_5s_hci_page_and_transient_fault_clears_on_cancel_or_healthy_activity() {
+    assert_eq!(BT_PAIRING_CONFIRM_TIMEOUT_MS, 8_000);
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let phone = BluetoothDevice {
+        address: "02:00:00:00:00:77".to_string(),
+        name: "Driver iPhone".to_string(),
+        connected: false,
+        connecting: false,
+    };
+
+    // Pre-bootstrap fault while Bootstrapping must NOT be cleared prematurely by CancelPairing.
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::Fault(Some("Bluetooth adapter (hci0) unavailable".into())),
+        100,
+    );
+    let _ = eng.handle_command(HalCommand::BtCancelPairing, 150);
+    assert!(!eng.bt_ready());
+    assert!(matches!(
+        eng.bluetooth_event(),
+        HalEvent::Bluetooth {
+            fault: Some(_),
+            bt_ready: false,
+            ..
+        }
+    ));
+
+    // Bootstrap completes cleanly.
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Devices(vec![phone]), 200);
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Fault(None), 210);
+    let _ = eng.on_bt_backend_update(BtBackendUpdate::Ready(true), 220);
+    assert!(eng.bt_ready());
+
+    // 1. Slow BlueZ confirmation arriving at +5.5 s (after 5.12 s BR/EDR HCI page) succeeds!
+    let _ = eng.handle_command(HalCommand::BtStartPairing, 1_000);
+    assert!(eng.tick(6_400).hal_events.is_empty());
+    let slow_ok = eng.on_bt_backend_update(
+        BtBackendUpdate::AdapterState {
+            discoverable: true,
+            pairable: true,
+        },
+        6_500,
+    );
+    assert!(slow_ok.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Bluetooth {
+            discoverable: true,
+            pairable: true,
+            remaining_s: 120,
+            bt_ready: true,
+            fault: None,
+            ..
+        }
+    )));
+
+    // 2. In hardware mode, CmdBtCancelPairing does NOT optimistically wipe an active fault
+    //    before BlueZ confirms PairingCleared -> Fault(None) on a powered adapter.
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::Fault(Some("dbus error org.bluez.Error.Busy: ".into())),
+        7_000,
+    );
+    assert!(!eng.bt_ready());
+    let (_, cancel_pending) = eng.handle_command(HalCommand::BtCancelPairing, 7_100);
+    assert!(!eng.bt_ready());
+    assert!(cancel_pending.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Bluetooth {
+            bt_ready: false,
+            fault: Some(_),
+            ..
+        }
+    )));
+    let cancel_confirmed = eng.on_bt_backend_update(BtBackendUpdate::Fault(None), 7_150);
+    assert!(eng.bt_ready());
+    assert!(cancel_confirmed.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Bluetooth {
+            bt_ready: true,
+            fault: None,
+            ..
+        }
+    )));
+
+    // 3. Transient pairing fault clears cleanly on healthy DeviceConnected(true) when Ready.
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::Fault(Some("dbus error org.bluez.Error.Busy: ".into())),
+        8_000,
+    );
+    assert!(!eng.bt_ready());
+    let conn_clr = eng.on_bt_backend_update(
+        BtBackendUpdate::DeviceConnected {
+            address: "02:00:00:00:00:77".to_string(),
+            connected: true,
+        },
+        8_100,
+    );
+    assert!(eng.bt_ready());
+    assert!(conn_clr.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Bluetooth {
+            bt_ready: true,
+            fault: None,
+            ..
+        }
+    )));
+
+    // 4. Transient pairing fault clears cleanly on healthy DeviceAuthorized when Ready.
+    let _ = eng.on_bt_backend_update(
+        BtBackendUpdate::Fault(Some("Bluetooth adapter unavailable".into())),
+        9_000,
+    );
+    assert!(!eng.bt_ready());
+    let auth_clr = eng.on_bt_backend_update(
+        BtBackendUpdate::DeviceAuthorized {
+            address: "02:00:00:00:00:77".to_string(),
+            name: "Driver iPhone".to_string(),
+        },
+        9_100,
+    );
+    assert!(eng.bt_ready());
+    assert!(auth_clr.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::Bluetooth {
+            bt_ready: true,
+            fault: None,
+            ..
         }
     )));
 }

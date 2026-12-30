@@ -65,10 +65,11 @@ pub const VEHICLE_CLOCK_IG_JUMP_MS: u64 = 3_000;
 /// First valid observation and first-time newly-valid sensor bits bypass this throttle and emit
 /// immediately; subsequent changes within the `50 ms` window are coalesced and flushed by `tick()`.
 pub const VEHICLE_DYNAMICS_MIN_CADENCE_MS: u64 = 50;
-/// Maximum wait (`3.0 s`) for BlueZ to confirm `Powered && Pairable && Discoverable` after
+/// Maximum wait (`8.0 s`) for BlueZ to confirm `Powered && Pairable && Discoverable` after
 /// `CmdBtStartPairing` before failing loud with an explicit Bluetooth fault instead of faking a
-/// 120 s countdown.
-pub const BT_PAIRING_CONFIRM_TIMEOUT_MS: u64 = 3_000;
+/// 120 s countdown. Safely exceeds Linux's 5.12 s BR/EDR `HCI_OP_CREATE_CONN` page timeout plus
+/// BlueZ D-Bus round-trip latency.
+pub const BT_PAIRING_CONFIRM_TIMEOUT_MS: u64 = 8_000;
 /// Default live-CAN warning assertion debounce (`1.0 s`) matching factory warning management
 /// (absorbs single-frame bus glitches and post-crank transition spikes).
 pub const WARNING_SET_DEBOUNCE_DEFAULT_MS: u64 = 1_000;

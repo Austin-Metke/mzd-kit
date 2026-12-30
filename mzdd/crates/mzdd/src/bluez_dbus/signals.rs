@@ -2,6 +2,7 @@
 //! Incoming BlueZ D-Bus signal ingestion, headless `Agent1` method handling, and event diffing.
 
 use super::client::{BluezAdapterInfo, BluezDbusClient, BluezDbusEvent, BluezDeviceInfo};
+use super::mode::ModeGoal;
 use super::transport::DbusTransport;
 use super::wire::{encode_message, DbusMessage, DbusValue};
 use super::{
@@ -13,6 +14,12 @@ use super::{
 use mzdd_core::engine::DEFAULT_BT_ADAPTER_NAME;
 use std::time::Instant;
 
+#[derive(Default)]
+struct AdapterPropsDelta {
+    disc_became_true: bool,
+    disc_became_false: bool,
+}
+
 impl<T: DbusTransport> BluezDbusClient<T> {
     pub(super) fn handle_incoming(&mut self, msg: DbusMessage) -> Result<(), DbusError> {
         match msg.msg_type {
@@ -20,7 +27,23 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             MSG_SIGNAL => self.handle_signal(msg),
             MSG_METHOD_RETURN | MSG_ERROR => {
                 if let Some(rs) = msg.reply_serial {
-                    if let Some(call) = self.pending_async_calls.remove(&rs) {
+                    if self.mode.matches_in_flight(rs) {
+                        let res = match msg.msg_type {
+                            MSG_METHOD_RETURN => Ok(()),
+                            _ => Err(DbusError::Remote {
+                                name: msg
+                                    .error_name
+                                    .unwrap_or_else(|| "org.freedesktop.DBus.Error.Failed".into()),
+                                message: msg
+                                    .body
+                                    .first()
+                                    .and_then(DbusValue::as_str)
+                                    .unwrap_or_default()
+                                    .into(),
+                            }),
+                        };
+                        self.on_mode_call_reply(rs, res)?;
+                    } else if let Some(call) = self.pending_async_calls.remove(&rs) {
                         if msg.msg_type == MSG_ERROR {
                             let err_name = msg.error_name.as_deref().unwrap_or("Error");
                             let err_msg = msg
@@ -188,6 +211,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                             }
                         }
                         if adapter_removed {
+                            self.mode.reset_transport_state();
                             self.pending_events
                                 .push_back(BluezDbusEvent::AdapterRemoved);
                         } else {
@@ -208,29 +232,28 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                     return;
                 }
                 if ci == BLUEZ_IFACE_ADAPTER {
-                    let protect_pairing = self.desired_discoverable
-                        && (self.discoverable_retry_at.is_some()
-                            || self
-                                .discoverable_grace_until
-                                .is_some_and(|until| Instant::now() < until));
-                    self.apply_adapter_props(p, props, protect_pairing);
+                    let now = Instant::now();
+                    let protect_pairing = self.mode.protect_pairing(now);
+                    let delta = self.apply_adapter_props(p, props, protect_pairing);
                     if let Some(ref a) = self.adapter {
-                        if !a.powered && self.desired_discoverable && !protect_pairing {
-                            self.desired_discoverable = false;
-                            self.discoverable_retry_at = None;
-                            self.discoverable_grace_until = None;
-                            self.pending_clear_pairable = false;
+                        if delta.disc_became_true
+                            && self
+                                .mode
+                                .on_external_discoverable_on(a.powered && a.pairable, now)
+                        {
+                            self.last_emitted_adapter_state = None;
+                        } else if !a.powered
+                            && self.mode.pairing_active_intent()
+                            && !protect_pairing
+                        {
+                            self.mode.on_external_powered_off();
                             self.last_emitted_adapter_state = Some((false, false));
                             self.pending_events
                                 .push_back(BluezDbusEvent::DiscoverableFailed(
                                     "Bluetooth adapter powered off".into(),
                                 ));
-                        } else if !a.discoverable && !protect_pairing {
-                            self.desired_discoverable = false;
-                            self.discoverable_grace_until = None;
-                            if a.pairable {
-                                self.pending_clear_pairable = true;
-                            }
+                        } else if delta.disc_became_false && self.mode.goal() == ModeGoal::Idle {
+                            self.mode.on_external_discoverable_off(a.pairable);
                         }
                     }
                     self.emit_snapshot_diffs();
@@ -254,7 +277,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                     self.agent_registered = false;
                 }
                 self.pending_async_calls.clear();
-                self.discoverable_grace_until = None;
+                self.mode.reset_transport_state();
                 if !online {
                     self.adapter = None;
                     self.devices.clear();
@@ -294,7 +317,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
         path: &str,
         props: &[(DbusValue, DbusValue)],
         protect_pairing: bool,
-    ) {
+    ) -> AdapterPropsDelta {
         let a = self.adapter.get_or_insert_with(|| BluezAdapterInfo {
             path: path.into(),
             address: String::new(),
@@ -304,8 +327,9 @@ impl<T: DbusTransport> BluezDbusClient<T> {
             pairable: false,
         });
         if a.path != path {
-            return;
+            return AdapterPropsDelta::default();
         }
+        let mut delta = AdapterPropsDelta::default();
         for (k, v) in props {
             match k.as_str() {
                 Some("Address") => {
@@ -329,10 +353,10 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                     if let Some(b) = v.as_bool() {
                         if b {
                             a.discoverable = true;
-                            self.discoverable_retry_at = None;
-                            self.discoverable_retries_used = 0;
+                            delta.disc_became_true = true;
                         } else if !protect_pairing {
                             a.discoverable = false;
+                            delta.disc_became_false = true;
                         }
                     }
                 }
@@ -346,6 +370,7 @@ impl<T: DbusTransport> BluezDbusClient<T> {
                 _ => {}
             }
         }
+        delta
     }
 
     fn apply_device_props(&mut self, path: &str, props: &[(DbusValue, DbusValue)], live: bool) {
@@ -454,14 +479,13 @@ impl<T: DbusTransport> BluezDbusClient<T> {
 
     pub(super) fn emit_adapter_state_if_changed(&mut self) {
         if let Some(ref a) = self.adapter {
-            // Suppress transient discoverable=false while bounded WL1285Q retries / start grace
-            // are active or while poll() is about to clear Pairable=false after expiry.
-            let protect_pairing = self.desired_discoverable
-                && (self.discoverable_retry_at.is_some()
-                    || self
-                        .discoverable_grace_until
-                        .is_some_and(|until| Instant::now() < until));
-            if self.pending_clear_pairable || (protect_pairing && (!a.discoverable || !a.pairable))
+            let now = Instant::now();
+            // Suppress intermediate states while EnablePairing is still converging (the final
+            // step emits the authoritative `(true, true)`), while start grace protects against
+            // stale `Discoverable=false`, or while DisablePairing / Pairable cleanup is pending.
+            if matches!(self.mode.goal(), ModeGoal::EnablePairing { .. })
+                || self.mode.is_disabling_or_clearing()
+                || (self.mode.protect_pairing(now) && (!a.discoverable || !a.pairable))
             {
                 return;
             }

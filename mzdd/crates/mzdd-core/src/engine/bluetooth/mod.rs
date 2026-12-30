@@ -222,7 +222,7 @@ impl BluetoothController {
 
         // Ignore stale pre-command `(false, false)` adapter snapshots while `BtStartPairing`
         // is awaiting BlueZ confirmation; real failures deliver `BtBackendUpdate::Fault` or
-        // hit the 3 s confirmation deadline cleanly.
+        // hit the 8 s confirmation deadline cleanly.
         if !(was_pending && !discoverable && !pairable) {
             if self.discoverable != discoverable {
                 self.discoverable = discoverable;
@@ -331,6 +331,9 @@ impl BluetoothController {
         }
         existing.connected = true;
         existing.connecting = false;
+        if self.availability == BtAvailability::Ready {
+            self.fault = None;
+        }
         let resolved_name = existing.name.clone();
         flight.record(
             now_ms,
@@ -415,6 +418,12 @@ impl BluetoothController {
             BtBackendUpdate::Devices(devices) => self.handle_devices(devices, now_ms, flight, out),
             BtBackendUpdate::DeviceConnected { address, connected } => {
                 let mut changed = false;
+                if connected
+                    && self.availability == BtAvailability::Ready
+                    && self.fault.take().is_some()
+                {
+                    changed = true;
+                }
                 for d in &mut self.devices {
                     if d.address.eq_ignore_ascii_case(&address)
                         && (d.connected != connected || d.connecting)
@@ -503,7 +512,7 @@ impl BluetoothController {
                     flight.record(
                         now_ms,
                         "bt",
-                        "pairing confirm timed out (3s) — adapter not discoverable",
+                        "pairing confirm timed out (8s): adapter not discoverable",
                     );
                 }
             }
