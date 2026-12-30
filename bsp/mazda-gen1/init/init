@@ -3,8 +3,8 @@
 # mzd-kit — Fast-Boot RAM-Resident Offline /init (Layer-1 Mazda Connect Gen-1 BSP)
 #
 # Production guarantees:
-# - 100% RAM-resident offline boot in TWO clean modes: (1) 1-partition FAT32 Live USB and (2) mzd-boot
-#   (Phase 2B Split-TOOB + eMMC boot1 persistence) — ZERO HTTP or eth0 dependency.
+# - 100% RAM-resident offline boot in TWO clean modes: (1) 1-partition FAT32 Live USB and (2) Two-Stage
+#   mzd-boot (eMMC p3/p4 + boot1 persistence): ZERO HTTP or eth0 dependency.
 # - When default optional `mzdd` is enabled, Layer-1 daemons bind `/run/mzd` endpoints by convention
 #   (no Guest sandbox — full Linux root freedom above the unbrickable boot/USB boundary). Power users
 #   may disable `mzdd` via `[runtime] mzdd = false` (`/etc/mzd/mzdd-disabled`) or `mzd.mzdd=0` and

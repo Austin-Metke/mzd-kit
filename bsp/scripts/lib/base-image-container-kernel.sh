@@ -95,7 +95,7 @@ fi
 
 # Preserve any existing .config so a failed Kconfig gate never leaves a polluted .config behind.
 # Reset to clean imx_v6_v7_defconfig whenever switching between sd-only and fastboot profiles so
-# dead-Kconfig trims or Split-TOOB options NEVER leak across profiles!
+# dead-Kconfig trims or fast-boot options NEVER leak across profiles!
 _kfrags=(/gl/bsp/mazda-gen1/kernel.fragment)
 [ -f /gl/bsp/mazda-gen1/kernel-fastboot.fragment ] && _kfrags+=(/gl/bsp/mazda-gen1/kernel-fastboot.fragment)
 KFRAG_HASH=$(sha256sum "${_kfrags[@]}" | sha256sum | cut -d" " -f1)
@@ -238,7 +238,7 @@ if [ "${INCLUDE_ETNAVIV:-1}" = "1" ] && [ "$(scripts/config --state CONFIG_DRM_E
   exit 1
 fi
 
-# Appended-DTB & Split-TOOB ATAG Boot Contract Gate (docs/boot-spec.md & Issue #52)
+# Appended-DTB & Two-Stage Fast-Boot ATAG Boot Contract Gate (docs/boot-spec.md & Issue #52)
 if [ "$(scripts/config --state CONFIG_ARM_APPENDED_DTB)" != "y" ]; then
   echo "BOOT_CONTRACT_VIOLATION: CONFIG_ARM_APPENDED_DTB must be y!" >&2
   restore_kconfig_on_err
@@ -247,7 +247,7 @@ fi
 if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
   for fb_req in CONFIG_ARM_ATAG_DTB_COMPAT CONFIG_ARM_ATAG_DTB_COMPAT_CMDLINE_EXTEND CONFIG_RD_ZSTD CONFIG_DECOMPRESS_ZSTD; do
     if [ "$(scripts/config --state "$fb_req")" != "y" ]; then
-      echo "FASTBOOT_CONTRACT_VIOLATION: $fb_req must be y for Split-TOOB Fast-Boot!" >&2
+      echo "FASTBOOT_CONTRACT_VIOLATION: $fb_req must be y for Fast-Boot!" >&2
       restore_kconfig_on_err
       exit 1
     fi
@@ -260,7 +260,7 @@ if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
   fi
   ir_src_val=$(scripts/config --state CONFIG_INITRAMFS_SOURCE)
   if [ "$ir_src_val" != "" ] && [ "$ir_src_val" != "\"\"" ] && [ "$ir_src_val" != "undef" ]; then
-    echo "FASTBOOT_CONTRACT_VIOLATION: CONFIG_INITRAMFS_SOURCE=$ir_src_val (must be empty for Split-TOOB kernel-only type=0!)" >&2
+    echo "FASTBOOT_CONTRACT_VIOLATION: CONFIG_INITRAMFS_SOURCE=$ir_src_val (must be empty for Fast-Boot external initramfs!)" >&2
     restore_kconfig_on_err
     exit 1
   fi

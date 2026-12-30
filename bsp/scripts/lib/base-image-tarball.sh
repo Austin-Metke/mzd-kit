@@ -324,25 +324,29 @@ if [ "$GREENLIGHT_FASTBOOT_PROFILE" = "1" ]; then
   RAW_FB_CPIO="$GREENLIGHT_OUT_DIR/initramfs-${IMAGE_TAG}-fastboot.cpio"
   ZST_FB_CPIO="$GREENLIGHT_OUT_DIR/initramfs-${IMAGE_TAG}-fastboot.cpio.zst"
   if [ -f "$RAW_FB_CPIO" ]; then
-    echo "=== Compressing Split-TOOB type=1 initrd with host zstd -19 (wlog=21) ==="
+    echo "=== Compressing fast-boot initramfs with host zstd -19 (wlog=21) ==="
     zstd -19 -T1 --zstd=wlog=21 -f -q "$RAW_FB_CPIO" -o "$ZST_FB_CPIO"
     rm -f "$RAW_FB_CPIO"
   fi
   ZIMG_FB="$GREENLIGHT_OUT_DIR/zImage-7.3.7-greenlight-${IMAGE_TAG}-fastboot-${GREENLIGHT_KERNEL_COMP}-dtb"
-  python3 - "$ZIMG_FB" "$ZST_FB_CPIO" "$GREENLIGHT_KERNEL_COMP" << 'FB_SUM_PYEOF'
+  python3 - "$ZIMG_FB" "$ZST_FB_CPIO" "$GREENLIGHT_KERNEL_COMP" "${MZD_STAGE1_BIN:-}" "${MZD_STAGE2_OVERLAY:-}" << 'FB_SUM_PYEOF'
 import os, sys
-zimg, initrd, comp = sys.argv[1:4]
+zimg, initrd, comp, stage1_bin, stage2_ov = sys.argv[1:6]
 zsz = os.path.getsize(zimg)
 isz = os.path.getsize(initrd)
-safe_cap = 36472 * 512  # 18,673,664 B (17.808 MiB safe IBC /dev/ffx00 cap)
-stock_cpio = 3987456    # ~3.803 MiB (7,788 Stock sectors packed inside type=1 CPIO)
-tot = zsz + isz
-tot_with_stock = tot + stock_cpio
-print(f"=== Phase 2B Split-TOOB Footprint ({comp.upper()} kernel + ZSTD-19 initrd) ===")
-print(f"  type=0 kernel+DTB ({os.path.basename(zimg)}): {zsz:>10,d} B ({zsz/1048576:6.3f} MiB)")
-print(f"  type=1 initrd     ({os.path.basename(initrd)}): {isz:>10,d} B ({isz/1048576:6.3f} MiB)")
-print(f"  Combined (no stock CPIO):           {tot:>10,d} B ({tot/1048576:6.3f} MiB)  headroom={(safe_cap - tot)/1024:+8.1f} KiB vs 17.808 MiB cap")
-print(f"  Projected (+3.803 MiB Stock CPIO):  {tot_with_stock:>10,d} B ({tot_with_stock/1048576:6.3f} MiB)  headroom={(safe_cap - tot_with_stock)/1024:+8.1f} KiB vs 17.808 MiB cap")
+max_kernel = 16 * 1024 * 1024   # 16 MiB Two-Stage / Live-USB zImage+DTB cap (on p4 / USB)
+max_initrd = 64 * 1024 * 1024   # 64 MiB Two-Stage / Live-USB initramfs cap (on p4 / USB)
+max_stage1 = 256 * 1024         # 256 KiB MZD1_MAX_BYTES (tiny Stage 1 SPL in /dev/ffx00 tail)
+max_stage2 = 12 * 1024 * 1024   # 12 MiB stage2-overlay cap (on 16 MiB kernel-RO p3)
+print(f"=== Two-Stage Fast-Boot Footprint ({comp.upper()} kernel + ZSTD-19 initramfs) ===")
+print(f"  OS zImage+DTB   ({os.path.basename(zimg)}): {zsz:>10,d} B ({zsz/1048576:6.3f} MiB / 16.000 MiB cap, headroom={(max_kernel - zsz)/1048576:+.3f} MiB)")
+print(f"  OS initramfs    ({os.path.basename(initrd)}): {isz:>10,d} B ({isz/1048576:6.3f} MiB / 64.000 MiB cap, headroom={(max_initrd - isz)/1048576:+.3f} MiB)")
+if stage1_bin and os.path.isfile(stage1_bin):
+    s1sz = os.path.getsize(stage1_bin)
+    print(f"  Stage 1 MZD1    ({os.path.basename(stage1_bin)}): {s1sz:>10,d} B ({s1sz/1024:6.1f} KiB / 256.0 KiB cap, headroom={(max_stage1 - s1sz)/1024:+.1f} KiB)")
+if stage2_ov and os.path.isfile(stage2_ov):
+    s2sz = os.path.getsize(stage2_ov)
+    print(f"  Stage 2 overlay ({os.path.basename(stage2_ov)}): {s2sz:>10,d} B ({s2sz/1048576:6.3f} MiB / 12.000 MiB cap on 16 MiB p3, headroom={(max_stage2 - s2sz)/1048576:+.3f} MiB)")
 FB_SUM_PYEOF
 fi
 

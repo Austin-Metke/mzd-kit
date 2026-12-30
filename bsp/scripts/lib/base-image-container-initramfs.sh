@@ -107,7 +107,7 @@ if [ -f /preview/mzd-boot ] && [ ! -L /preview/mzd-boot ]; then
 fi
 
 # Stage lean T=0 RAM-resident radio, Bluetooth, VPU, Camera, Persist, Audio & optional CarPlay receiver into initramfs
-# Works identically across BOTH 1-partition FAT32 Live USB AND mzd-boot Phase 2B Split-TOOB!
+# Works identically across BOTH 1-partition FAT32 Live USB AND Two-Stage mzd-boot!
 for ram_bin in \
   usr/sbin/hostapd \
   usr/bin/dbus-daemon \

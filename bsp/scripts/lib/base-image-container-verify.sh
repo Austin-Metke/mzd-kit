@@ -124,9 +124,9 @@ if [ "$ZIMAGE_DTB_SZ" -gt 67108864 ]; then
   echo "STAGING_CEILING_EXCEEDED: zImage+dtb is ${ZIMAGE_DTB_SZ} bytes (> 64 MiB DDR3 staging limit at 0x38000000)!" >&2
   exit 1
 fi
-if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ] && [ "$ZIMAGE_DTB_SZ" -gt 8355840 ]; then
+if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ] && [ "$ZIMAGE_DTB_SZ" -gt 16777216 ]; then
   rm -f "/preview/${ZIMG_PREFIX}-dtb"
-  echo "SPLIT_TOOB_KERNEL_OVERLAP: fastboot type=0 zImage+dtb is ${ZIMAGE_DTB_SZ} bytes (> 0x10800000 - 0x10008000 IBC type=1 boundary)!" >&2
+  echo "FASTBOOT_KERNEL_CAP_EXCEEDED: fast-boot zImage+dtb is ${ZIMAGE_DTB_SZ} bytes (> 16 MiB Two-Stage/Live-USB kernel cap)!" >&2
   exit 1
 fi
 
@@ -241,7 +241,13 @@ top_files.sort(reverse=True)
 print("  Top 10 largest initramfs files:")
 for sz, rel in top_files[:10]:
     print(f"    * {sz/1024:7.1f} KiB  {rel}")
-print(f"  FINAL zImage-dtb (compressed):    {zimg_sz/1048576:6.2f} MiB  (delta vs 17.30 MiB target: {(zimg_sz - 17.30*1048576)/1048576:+.2f} MiB; vs 17.808 MiB safe IBC /dev/ffx00 cap: {(zimg_sz - 17.808*1048576)/1048576:+.2f} MiB)")
+if os.environ.get("GREENLIGHT_FASTBOOT_PROFILE") == "1":
+    cap_mib = 16.0
+    cap_label = "Two-Stage/Live-USB kernel+DTB cap"
+else:
+    cap_mib = 64.0
+    cap_label = "SD-only DDR3 staging cap"
+print(f"  FINAL zImage-dtb (compressed):    {zimg_sz/1048576:6.2f} MiB  (vs {cap_mib:.2f} MiB {cap_label}: headroom {(cap_mib*1048576 - zimg_sz)/1048576:+.2f} MiB)")
 TREEMAP_PYEOF
 
 ls -lh "${BUILT_ARTIFACTS[@]}"

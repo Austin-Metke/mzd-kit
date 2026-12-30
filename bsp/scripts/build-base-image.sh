@@ -20,7 +20,7 @@
 # Usage:
 #   ./bsp/scripts/build-base-image.sh --check-deps            # Verify Docker images, volumes, and host blobs
 #   ./bsp/scripts/build-base-image.sh                         # Production 100% offline Live-USB build (ZERO telnetd/HTTP!)
-#   ./bsp/scripts/build-base-image.sh --fastboot-emmc-boot1   # Opt-in mzd-boot Phase 2B Split-TOOB build
+#   ./bsp/scripts/build-base-image.sh --fastboot-emmc-boot1   # Opt-in Two-Stage mzd-boot Fast-Boot build
 #   ./bsp/scripts/build-base-image.sh --bench                 # Opt-in bench/lab build (appends bench/telnet cmdline)
 #
 # See docs/BUILD_AN_OS.md for environment variables, 1-partition FAT32 Live USB packing, and mzd-boot.
@@ -359,9 +359,9 @@ Options:
   --check-deps                 Verify all required Docker images, volumes, and host blobs without building.
   --bench                      Opt-in lab/bench build: appends 'greenlight.bench=1 greenlight.telnet=1' to
                                built DTB /chosen/bootargs and stages /usr/bin/mzd-check (NEVER set in default production builds!).
-  --fastboot-emmc-boot1        Opt-in Phase 2B Split-TOOB Fast-Boot build (Issue #52): builds kernel-only
-                               type=0 zImage + imx6q-mazda-cmu-fastboot.dtb (usdhc3 guarded by kernel-hard-RO
-                               mazda,boot1-only-rw) + external type=1 Zstd initrd (.cpio.zst). Default SD-only
+  --fastboot-emmc-boot1        Opt-in Two-Stage Fast-Boot build (Issue #52): builds kernel-only
+                               zImage + imx6q-mazda-cmu-fastboot.dtb (usdhc3 guarded by kernel-hard-RO
+                               mazda,boot1-only-rw) + external Zstd initramfs (.cpio.zst). Default SD-only
                                builds NEVER enable usdhc3 or CONFIG_ARM_ATAG_DTB_COMPAT.
   --option-a2-bin <PATH>       Optional prebuilt static ARMv7 musl option-a2-ffx00 binary packed strictly into
                                stage2-overlay.cpio.gz (/mzd-boot) for --fastboot-emmc-boot1 (never staged into runtime rootfs; else auto-built from boot/crates/mzd-option-a2-ffx00).
@@ -384,7 +384,7 @@ Options:
   --stage1-bin <PATH>          Optional verified MZD1 Stage 1 binary (paired with --stage2-overlay).
   --stage2-overlay <PATH>      Optional verified Pure-Stock-3.0.35 Stage 2 overlay (.cpio.gz or .cpio).
   --slot-initramfs <PATH>      Optional minimal Stage 1 slot initramfs (.cpio.zst/.gz/.cpio).
-  --kernel-comp <COMP>         Kernel piggy compressor: 'lz4' (default) or 'gzip' (Split-TOOB comparison).
+  --kernel-comp <COMP>         Kernel piggy compressor: 'lz4' (default) or 'gzip'.
   --sysroot-profile <PROFILE>  Userspace sysroot & Mesa profile: 'bookworm' (default, v1.0 baseline:
                                Debian 12 + Mesa 22.3.6) or 'trixie' (opt-in Post-1.0 evergreen:
                                Debian 13 armhf + lean Mesa 26.x/25.x direct-Gallium; Issue #34).

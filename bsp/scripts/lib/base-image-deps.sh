@@ -56,7 +56,7 @@ check_deps() {
     if command -v zstd >/dev/null 2>&1; then
       report_ok "host zstd CLI: $(command -v zstd)"
     else
-      report_miss "host zstd CLI (required for --fastboot-emmc-boot1 Split-TOOB .cpio.zst compression)"
+      report_miss "host zstd CLI (required for --fastboot-emmc-boot1 .cpio.zst compression)"
     fi
   fi
   if [ -n "$GREENLIGHT_CMDLINE_EXTRA" ]; then

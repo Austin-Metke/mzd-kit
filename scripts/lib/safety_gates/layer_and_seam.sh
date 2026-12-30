@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Safety Gates [12/20], [13/20], [15/20], [16/20], [20/20]: Layer decoupling,
 # FMVSS 111 / VPU-Cam ABI locks, MZD_*/CPRX_* seam contract parity, zImage/initrd
-# compression & Split-TOOB validation, and ARMv7 Layer-1 zero-serde guard.
+# compression & external initrd validation, and ARMv7 Layer-1 zero-serde guard.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo "Error: $(basename "${BASH_SOURCE[0]}") must be sourced by scripts/check-safety-invariants.sh" >&2
@@ -336,16 +336,16 @@ gate_16_boot_artifacts() {
       fail "Missing or empty --initrd binary: ${INITRD_PATH}"
       dbl_comp_issues=$((dbl_comp_issues + 1))
     elif ! command -v python3 >/dev/null 2>&1; then
-      fail "python3 is required for --initrd Split-TOOB inspection"
+      fail "python3 is required for --initrd external initrd inspection"
       dbl_comp_issues=$((dbl_comp_issues + 1))
     else
       local ird_out="" ird_rc=0
       ird_out="$(run_safety_python zimage_initrd initrd "${INITRD_PATH}" "${ZIMAGE_PATH}")" || ird_rc=$?
       if [[ ${ird_rc} -ne 0 || "${ird_out}" != OK:* ]]; then
-        fail "Invalid Split-TOOB --initrd (${INITRD_PATH}): ${ird_out}"
+        fail "Invalid external --initrd (${INITRD_PATH}): ${ird_out}"
         dbl_comp_issues=$((dbl_comp_issues + 1))
       else
-        pass "Split-TOOB initrd verified (${ird_out#OK:})"
+        pass "External initrd verified (${ird_out#OK:})"
       fi
     fi
   fi

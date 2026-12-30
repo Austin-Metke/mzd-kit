@@ -188,7 +188,7 @@ class ZimageInitrdTests(unittest.TestCase):
             self.assertEqual(rc2, 2, msg2)
             self.assertTrue(msg2.startswith("DOUBLE_COMPRESSED:piggy=gzip@16,nested_initramfs=gzip@"), msg2)
 
-    def test_initrd_validation_and_split_toob_cap(self) -> None:
+    def test_initrd_validation_and_two_stage_caps(self) -> None:
         cpio = make_cpio_trailer()
         with tempfile.TemporaryDirectory() as td:
             good_ird = os.path.join(td, "good.cpio.gz")
@@ -198,6 +198,19 @@ class ZimageInitrdTests(unittest.TestCase):
             self.assertEqual(rc, 0, msg)
             self.assertTrue(msg.startswith("OK:initrd=gzip,"), msg)
 
+            # Combined > 18 MiB is valid under Two-Stage (kernel <= 16 MiB, initrd <= 64 MiB).
+            ok_z = os.path.join(td, "ok-10mib.zimg")
+            with open(ok_z, "wb") as fh:
+                fh.truncate(10 * 1024 * 1024)
+            ok_big_ird = os.path.join(td, "ok-10mib.cpio")
+            with open(ok_big_ird, "wb") as fh:
+                fh.write(cpio)
+                fh.truncate(10 * 1024 * 1024)
+            rc_ok, msg_ok = zimage_initrd.audit_initrd(ok_big_ird, ok_z)
+            self.assertEqual(rc_ok, 0, msg_ok)
+            self.assertIn(f"zimage={10 * 1024 * 1024}/{zimage_initrd.MAX_KERNEL_BYTES}", msg_ok)
+            self.assertIn(f"initrd={10 * 1024 * 1024}/{zimage_initrd.MAX_INITRD_BYTES}", msg_ok)
+
             bad_ird = os.path.join(td, "bad.cpio.gz")
             with open(bad_ird, "wb") as fh:
                 fh.write(gzip.compress(b"NOT_CPIO" * 32))
@@ -205,10 +218,18 @@ class ZimageInitrdTests(unittest.TestCase):
 
             oversized_z = os.path.join(td, "oversized.zimg")
             with open(oversized_z, "wb") as fh:
-                fh.truncate(zimage_initrd.SPLIT_TOOB_SAFE_IBC_CAP + 1)
+                fh.truncate(zimage_initrd.MAX_KERNEL_BYTES + 1)
             rc_cap, msg_cap = zimage_initrd.audit_initrd(good_ird, oversized_z)
             self.assertEqual(rc_cap, 3, msg_cap)
-            self.assertTrue(msg_cap.startswith("ERR:split_toob_exceeds_safe_ibc_cap("), msg_cap)
+            self.assertTrue(msg_cap.startswith("ERR:zimage_exceeds_cap("), msg_cap)
+
+            oversized_ird = os.path.join(td, "oversized.cpio")
+            with open(oversized_ird, "wb") as fh:
+                fh.write(cpio)
+                fh.truncate(zimage_initrd.MAX_INITRD_BYTES + 1)
+            rc_icap, msg_icap = zimage_initrd.audit_initrd(oversized_ird)
+            self.assertEqual(rc_icap, 3, msg_icap)
+            self.assertTrue(msg_icap.startswith("ERR:initrd_exceeds_cap("), msg_icap)
 
     @unittest.skipUnless(shutil.which("zstd"), "zstd CLI not installed")
     def test_zstd_initrd_valid_and_misaligned_trailer(self) -> None:

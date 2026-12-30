@@ -326,7 +326,7 @@ pack_repro_cpio() {
   fi
 }
 if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
-  # Phase 2B Split-TOOB: kernel-only type=0 zImage (CONFIG_INITRAMFS_SOURCE="") + external type=1 Zstd initrd!
+  # Two-Stage Fast-Boot: kernel-only zImage (CONFIG_INITRAMFS_SOURCE="") + external Zstd initramfs!
   INITRAMFS_KERNEL_SRC=""
   INITRAMFS_RAW_OUT="/preview/initramfs-${IMAGE_TAG}-fastboot.cpio"
   INITRAMFS_OUT="$INITRAMFS_RAW_OUT"

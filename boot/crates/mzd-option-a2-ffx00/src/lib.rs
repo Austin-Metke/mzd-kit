@@ -7,17 +7,19 @@
 //! devices are unconditionally rejected.
 //!
 //! Hardware invariants empirically verified from IBC 1.68.21 (`mtd0`/`mtd2`) and `/dev/ffx00`:
-//! - Total device geometry: `44,744` sectors x `512` bytes = `22,908,928` bytes (`21.848 MiB`).
-//! - Stock 3.0.35 protected range: sectors `1..=7,788` (`7,788` sectors = `3,987,456` bytes) —
+//! - Total device geometry (dynamically probed via `BLKGETSIZE64`): `44,744` sectors x `512` bytes
+//!   = `22,908,928` bytes (`21.848 MiB`) on reference Mazda `74.00.324A`.
+//! - Stock 3.0.35 protected range: sectors `1..=7,788` (`7,788` sectors = `3,987,456` bytes):
 //!   **strictly read-only, never written, SHA-256 verified before and after every write!**
-//! - Mandatory 2-entry Option A2 `TOOB` in sector 0:
-//!   - `type = 0` (kernel `zImage-dtb`): `start_sector = 8,208` (16-sector / 8 KiB aligned),
-//!     `end_sector_excl <= 44,680` (`<= 36,472` sectors = `18,673,664` bytes = `17.808 MiB`,
-//!     leaving `>= 64` sectors tail headroom to defeat IBC `0x00912af8` `mov r5, #1` +1-page OOB bug!).
+//! - Mandatory 2-entry Two-Stage `TOOB` in sector 0:
+//!   - `type = 0` (tiny bare-metal Stage 1 SPL `mzd-stage1.bin`, `<= 256 KiB` `MZD1_MAX_BYTES`,
+//!     `~77..82 KiB` actual): `start_sector = 8,208` on `74.00.324A` (16-sector / 8 KiB aligned),
+//!     `end_sector_excl <= total_sectors - 64` (leaving `>= 64` tail sectors to defeat the IBC
+//!     `0x00912af8` `mov r5, #1` +1-page OOB bug!). OS kernels (`<= 16 MiB`) and initramfs
+//!     (`<= 64 MiB`) live on `~700+ MiB` eMMC `p4` or FAT32 Live-USB, never in `/dev/ffx00`.
 //!   - `type = 2` (cmdline): `start_sector = 8,192`, `num_sectors = 1`, NUL-terminated ASCII
 //!     (defeats IBC `0x00915890 -> 0x00918928` `strlen(NULL)` bug!).
-//!   - `type = 1` (initrd) & `type = 3` (FDT) are strictly omitted (`type = 1` @ `0x10800000`
-//!     overlaps `> 7.97 MiB` payloads; Linux 7 uses embedded initramfs + appended DTB).
+//!   - `type = 1` (initrd) & `type = 3` (FDT) are strictly omitted in `/dev/ffx00` Sector 0.
 
 #[cfg(target_os = "linux")]
 pub mod blkpg;

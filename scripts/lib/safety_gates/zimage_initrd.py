@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Gate [16/20] helper: zImage single-stage compression & Split-TOOB initrd validator."""
+"""Gate [16/20] helper: zImage single-stage compression & external initrd validator."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ XZ_MAGIC = b"\xfd7zXZ\x00"
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 MAX_LZ4_LEGACY_BLOCK = 9 * 1024 * 1024
 HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
-SPLIT_TOOB_SAFE_IBC_CAP = 36472 * 512
+MAX_KERNEL_BYTES = 16 * 1024 * 1024
+MAX_INITRD_BYTES = 64 * 1024 * 1024
 
 
 def lz4_decompress_block(src: bytes, max_out: int | None = None) -> bytes:
@@ -263,12 +264,13 @@ def audit_initrd(initrd_path: str, zimg_path: str = "") -> tuple[int, str]:
     if not is_cpio(raw, 0):
         return 2, "ERR:initrd_payload_not_newc_cpio"
     extra = f",trailer_cpio_bytes={trailer}" if trailer else ""
+    if len(data) > MAX_INITRD_BYTES:
+        return 3, f"ERR:initrd_exceeds_cap({len(data)}>{MAX_INITRD_BYTES})"
     if zimg_path and os.path.isfile(zimg_path):
-        tot = os.path.getsize(zimg_path) + len(data)
-        cap = SPLIT_TOOB_SAFE_IBC_CAP
-        extra += f",split_total={tot}/{cap}"
-        if tot > cap:
-            return 3, f"ERR:split_toob_exceeds_safe_ibc_cap({tot}>{cap})"
+        zsz = os.path.getsize(zimg_path)
+        extra += f",zimage={zsz}/{MAX_KERNEL_BYTES},initrd={len(data)}/{MAX_INITRD_BYTES}"
+        if zsz > MAX_KERNEL_BYTES:
+            return 3, f"ERR:zimage_exceeds_cap({zsz}>{MAX_KERNEL_BYTES})"
     return 0, f"OK:initrd={kind},comp_bytes={len(data)},raw_cpio_bytes={len(raw)}{extra}"
 
 

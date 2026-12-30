@@ -305,9 +305,9 @@ gate_08_dts_and_kernel_patches() {
         && grep -Eq '^\+.*0x10800000' "${p_reloc}" \
         && grep -Eq '^\+.*0x1C000000' "${p_reloc}" \
         && grep -Eq '^\+.*0x54420005' "${p_reloc}"; then
-        pass "Split-TOOB head.S initrd relocation patch 0009 verified (0x10800000 -> 0x1C000000)"
+        pass "Fast-Boot head.S initrd relocation patch 0009 verified (0x10800000 -> 0x1C000000)"
       else
-        fail "Split-TOOB head.S patch 0009 missing required ATAG_INITRD2 0x10800000 -> 0x1C000000 markers"
+        fail "Fast-Boot head.S patch 0009 missing required ATAG_INITRD2 0x10800000 -> 0x1C000000 markers"
       fi
     fi
   fi
@@ -371,7 +371,7 @@ gate_09_kconfig_locks() {
         '^CONFIG_RD_ZSTD=y$' \
         '^CONFIG_INITRAMFS_SOURCE=""$'; do
         if ! grep -Eq "${req_line}" "${KFRAG_FB}"; then
-          fail "kernel-fastboot.fragment missing required Split-TOOB setting matching '${req_line}'"
+          fail "kernel-fastboot.fragment missing required Fast-Boot setting matching '${req_line}'"
           fb_contract_ok=0
         fi
       done
@@ -380,7 +380,7 @@ gate_09_kconfig_locks() {
         fb_contract_ok=0
       fi
       if [[ ${fb_contract_ok} -eq 1 ]]; then
-        pass "Opt-in kernel-fastboot.fragment Split-TOOB contract verified"
+        pass "Opt-in kernel-fastboot.fragment Fast-Boot contract verified"
       fi
     fi
   fi

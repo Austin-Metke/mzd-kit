@@ -396,7 +396,7 @@ CONFIG_RTC_INTF_DEV=y
 # CONFIG_RTC_INTF_PROC is not set
 # CONFIG_RTC_INTF_DEV_UIE_EMUL is not set
 CONFIG_RTC_DRV_SNVS=y
-# Disable unused imx_v6_v7_defconfig I2C/PMIC/MXC RTC drivers to preserve Split-TOOB zImage headroom
+# Disable unused imx_v6_v7_defconfig I2C/PMIC/MXC RTC drivers to keep zImage lean
 # CONFIG_RTC_DRV_DS1307 is not set
 # CONFIG_RTC_DRV_ISL1208 is not set
 # CONFIG_RTC_DRV_PCF8523 is not set
