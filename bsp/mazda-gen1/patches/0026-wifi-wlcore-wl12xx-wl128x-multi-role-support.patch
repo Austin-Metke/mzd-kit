@@ -1,9 +1,9 @@
 From: mzd-kit <dev@mzd-kit.org>
 Subject: [PATCH] wifi: wlcore/wl12xx: enable stable TI WL128x multi-role firmware support
 
-TI WL128x multi-role firmware (wl128x-fw-5-mr.bin, Rev 7.5.7.0.50) has four
-upstream driver incompatibilities on Linux 7.3.7 that prevented concurrent AP
-plus scan or AP plus STA operation:
+TI WL128x multi-role firmware (wl128x-fw-5-mr.bin, Rev 7.5.7.0.50) has six
+upstream driver incompatibilities on Linux 7.3.7 that prevented reliable
+concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
 
 1. Cortex-M3 48 KiB DRAM overflow in ACX_MEM_CFG (-110 ETIMEDOUT):
    wl128x-fw-5-mr.bin uses 796 B more static DRAM than single-role firmware
@@ -44,10 +44,110 @@ plus scan or AP plus STA operation:
    to 1 active channel per CMD_SCAN when wl->ap_count > 0 (wl1271_scan_stm()
    already steps remaining channels via wl->scan.scanned_ch) and skip
    passive/DFS channels whose 100 ms dwell exceeds BI=40.
+
+5. Cold-boot Bluetooth RF lockout on single-antenna WL1285Q multi-role:
+   wl128x-fw-5-mr.bin is built without SoftGemini 3.0 (ACX[21] ACX_SG_ENABLE
+   and ACX[22] ACX_SG_CFG are NULL no-ops returning CMD_STATUS_SUCCESS),
+   whereas single-role firmware initializes the shared TOP-OCP WLAN-to-BT
+   mailbox registers. On cold power-on, SRAM mailbox registers 0x0f50..0x0f58,
+   0x0f7a, and 0x0f80 contain random uninitialized values and 0x0cf0 resets
+   to 0x0000, wedging the BT core coexistence arbiter until initialized.
+   Initialize those 9 TOP-OCP registers in wl12xx_pre_boot() strictly for
+   CHIP_ID_128X_PG20 && WL12XX_FW_TYPE_MULTI while Cortex-M3 is halted
+   (0x0f80=0x0000, 0x0cf0=0x0002, 0x0f50..0x0f58=0xffff, 0x0f7a=0x6002,
+   then doorbell 0x0c28=0x0040), covering initial boot and HW recovery.
+
+6. Secondary VIF PS config clobbering active AP TX power to 0 dBm:
+   wlcore implements real channel contexts (emulate_chanctx=false), so
+   mac80211 leaves hw->conf.power_level at 0 and delivers per-VIF TX power
+   through BSS_CHANGED_TXPOWER. Bringing up a secondary STA/scan VIF triggers
+   ieee80211_hw_config(IEEE80211_CONF_CHANGE_PS) without CHANGE_POWER;
+   wl12xx_config_vif() failed to check (changed & IEEE80211_CONF_CHANGE_POWER)
+   and sent DOT11_CUR_TX_PWR=0 (0 dBm) to the live AP VIF. Gate the power
+   update in wl12xx_config_vif() on (changed & IEEE80211_CONF_CHANGE_POWER).
 ---
 --- a/drivers/net/wireless/ti/wl12xx/main.c
 +++ b/drivers/net/wireless/ti/wl12xx/main.c
-@@ -1372,6 +1372,37 @@
+@@ -1075,6 +1075,67 @@
+ 	return ret;
+ }
+ 
++/*
++ * WL128x TOP-OCP shared WLAN-to-BT coexistence mailbox registers.
++ * Single-role firmware (wl128x-fw-5-sr.bin) initializes these registers
++ * via SoftGemini 3.0 (ACX_SG_CFG / ACX_SG_ENABLE); multi-role firmware
++ * (wl128x-fw-5-mr.bin, Rev 7.5.7.0.50) omits SoftGemini 3.0 (ACX[21] and
++ * ACX[22] are NULL no-ops), leaving power-on SRAM garbage in 0x0f50..0x0f80
++ * and 0x0cf0=0x0000, which locks out Bluetooth RF on single-antenna WL1285Q
++ * until initialized.
++ */
++#define WL128X_OCP_BT_COEX_DOORBELL	0x0c28
++#define WL128X_OCP_BT_COEX_ROUTE	0x0cf0
++#define WL128X_OCP_BT_AFH_MAP_BASE	0x0f50
++#define WL128X_OCP_BT_AFH_MAP_WORDS	5
++#define WL128X_OCP_BT_COEX_MODE		0x0f7a
++#define WL128X_OCP_BT_COEX_HANDSHAKE	0x0f80
++
++#define WL128X_BT_COEX_DOORBELL_TRIG	0x0040
++#define WL128X_BT_COEX_ROUTE_SINGLE_ANT	0x0002
++#define WL128X_BT_COEX_MODE_SINGLE_ANT	0x6002
++
++static int wl128x_init_mr_bt_coex_ocp(struct wl1271 *wl)
++{
++	int i, ret;
++
++	if (wl->chip.id != CHIP_ID_128X_PG20 ||
++	    wl->fw_type != WL12XX_FW_TYPE_MULTI)
++		return 0;
++
++	/*
++	 * Run while Cortex-M3 is halted in wl12xx_pre_boot() so host access
++	 * to the shared WL12XX_OCP_POR_CTR bridge cannot race with firmware.
++	 * Clear the BT handshake flag and AFH channel map, enable the shared
++	 * TOP PTA route and single-antenna 2.4 GHz coex mode word, then ring
++	 * the WLAN-to-BT doorbell last so the BT core latches consistent state.
++	 */
++	ret = wl12xx_top_reg_write(wl, WL128X_OCP_BT_COEX_HANDSHAKE, 0x0000);
++	if (ret < 0)
++		return ret;
++
++	ret = wl12xx_top_reg_write(wl, WL128X_OCP_BT_COEX_ROUTE,
++				   WL128X_BT_COEX_ROUTE_SINGLE_ANT);
++	if (ret < 0)
++		return ret;
++
++	for (i = 0; i < WL128X_OCP_BT_AFH_MAP_WORDS; i++) {
++		ret = wl12xx_top_reg_write(wl,
++					   WL128X_OCP_BT_AFH_MAP_BASE + i * 2,
++					   0xffff);
++		if (ret < 0)
++			return ret;
++	}
++
++	ret = wl12xx_top_reg_write(wl, WL128X_OCP_BT_COEX_MODE,
++				   WL128X_BT_COEX_MODE_SINGLE_ANT);
++	if (ret < 0)
++		return ret;
++
++	return wl12xx_top_reg_write(wl, WL128X_OCP_BT_COEX_DOORBELL,
++				    WL128X_BT_COEX_DOORBELL_TRIG);
++}
++
+ static int wl12xx_pre_boot(struct wl1271 *wl)
+ {
+ 	struct wl12xx_priv *priv = wl->priv;
+@@ -1135,6 +1196,10 @@
+ 	if (ret < 0)
+ 		goto out;
+ 
++	ret = wl128x_init_mr_bt_coex_ocp(wl);
++	if (ret < 0)
++		goto out;
++
+ out:
+ 	return ret;
+ }
+@@ -1372,6 +1437,37 @@
  {
  	int ret;
  
@@ -92,7 +192,7 @@ plus scan or AP plus STA operation:
  	int i, j;
  	u32 flags;
 +	int max_ch = wl->ap_count ? 1 : WL1271_SCAN_MAX_CHANNELS;
- 
++
 +	/*
 +	 * While an AP VIF is active (for example BI=40 = 40.96 ms SoftAP),
 +	 * normal-scan executes all cmd->params.n_ch channels in a single
@@ -104,7 +204,7 @@ plus scan or AP plus STA operation:
 +	 */
 +	if (passive && wl->ap_count)
 +		return 0;
-+
+ 
  	for (i = 0, j = 0;
 -	     i < req->n_channels && j < WL1271_SCAN_MAX_CHANNELS;
 +	     i < req->n_channels && j < max_ch;
@@ -277,7 +377,17 @@ plus scan or AP plus STA operation:
  		/*
  		 * we still need this in order to configure the fw
  		 * while uploading the nvs
-@@ -5810,6 +5870,10 @@
+@@ -3161,7 +3221,8 @@
+ 	if (wlcore_is_p2p_mgmt(wlvif))
+ 		return 0;
+ 
+-	if (conf->power_level != wlvif->power_level) {
++	if ((changed & IEEE80211_CONF_CHANGE_POWER) &&
++	    conf->power_level != wlvif->power_level) {
+ 		ret = wl1271_acx_tx_power(wl, wlvif, conf->power_level);
+ 		if (ret < 0)
+ 			return ret;
+@@ -5810,6 +5871,10 @@
  	if (unlikely(wl->state != WLCORE_STATE_ON))
  		goto out;
  
@@ -288,7 +398,7 @@ plus scan or AP plus STA operation:
  	ret = pm_runtime_resume_and_get(wl->dev);
  	if (ret < 0)
  		goto out_sleep;
-@@ -6845,9 +6909,12 @@
+@@ -6845,9 +6910,12 @@
  MODULE_PARM_DESC(fwlog,
  		 "FW logger options: continuous, dbgpins or disable");
  
