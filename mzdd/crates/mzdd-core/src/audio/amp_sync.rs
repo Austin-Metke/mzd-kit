@@ -201,10 +201,16 @@ impl AudioController {
         let prev_vol = self.stream_volume(stream);
         let prev_mute = self.volumes.music_muted;
 
-        // Apply `sw_mute` BEFORE `volume` so `Media vol=0, sw_mute=true` preserves remembered vol.
-        if let Some(m) = st.sw_mute {
-            self.volumes.music_muted = m;
-            if stream == AudioStream::Media {
+        // Apply `sw_mute` ONLY on Media frames while the bus is on Media (and BEFORE `volume` so
+        // `Media vol=0, sw_mute=true` preserves remembered vol). Non-Media (`Nav`/`Voice`/`Call`)
+        // `0x019b` frames report active-prompt channel mute (`false`), not entertainment mute
+        // (which arrives authoritatively on `0x01aa` `EntertainmentMuteStatus`), and stale
+        // in-flight `Media` frames after a prompt bus switch must not clobber a deferred SwcMute.
+        if stream == AudioStream::Media
+            && (!self.tau_gate.is_routed() || self.tau_router.matches_stream(AudioStream::Media))
+        {
+            if let Some(m) = st.sw_mute {
+                self.volumes.music_muted = m;
                 self.amp.bose_soft_mute_pending = false;
             }
         }
@@ -254,8 +260,13 @@ impl AudioController {
         stream_switched: bool,
         now_ms: u64,
     ) -> (AudioStream, bool, VolumeEventOrigin) {
+        let in_focus_switch_grace = self
+            .focus
+            .last_focus_switch_ms
+            .is_some_and(|t0| now_ms.saturating_sub(t0) <= FOCUS_SWITCH_AMP_GRACE_MS);
+
         if delta == AmpDelta::MuteOnly {
-            let ui_pop = !in_boot_burst && !stream_switched;
+            let ui_pop = !in_boot_burst && !stream_switched && !in_focus_switch_grace;
             if ui_pop {
                 self.touch_sticky_latch(now_ms);
                 return (AudioStream::Media, true, VolumeEventOrigin::UserMute);
@@ -269,10 +280,6 @@ impl AudioController {
             return (disp, false, VolumeEventOrigin::HardwareSync);
         }
 
-        let in_focus_switch_grace = self
-            .focus
-            .last_focus_switch_ms
-            .is_some_and(|t0| now_ms.saturating_sub(t0) <= FOCUS_SWITCH_AMP_GRACE_MS);
         let vol_changed = delta == AmpDelta::VolumeChanged;
         let ui_pop = !in_boot_burst && !stream_switched && !in_focus_switch_grace && vol_changed;
         if ui_pop && stream == AudioStream::Media {

@@ -291,13 +291,15 @@ impl AudioController {
             } else {
                 false
             };
-        self.amp.last_external_amp_stream = Some(target);
-        self.focus.last_focus_switch_ms = None;
         let target_on_bus = if self.tau_gate.is_routed() {
             self.tau_router.matches_stream(target)
         } else {
             target == self.active_stream()
         };
+        if target_on_bus {
+            self.amp.last_external_amp_stream = Some(target);
+            self.focus.last_focus_switch_ms = None;
+        }
         let mut tx = Vec::new();
         if self.bose_amp && !self.volumes.stealth_muted {
             if target_on_bus {
@@ -376,7 +378,10 @@ impl AudioController {
         let prev = self.active_stream();
         self.focus.set_active(stream, active);
         let next = self.active_stream();
-        if next != prev {
+        // On routed Bose hardware, `sync_tau_router_and_flush_mute` stamps `last_focus_switch_ms`
+        // only when `tau_router` actually emits a bus switch (avoiding a false 600 ms grace window
+        // when `volume_hud_hold` keeps Bose pinned on Voice/Nav after focus ends).
+        if next != prev && !(self.bose_amp && self.tau_gate.is_routed()) {
             self.focus.last_focus_switch_ms = Some(now_ms);
         }
         if prev != AudioStream::Media && next == AudioStream::Media {

@@ -72,9 +72,10 @@ pub const PROMPT_MIN_VOLUME: u8 = PROTO_PROMPT_MIN_VOL;
 /// Initial TAU `0x019b` boot-burst deglitching window (`500 ms`): swallows double-`0x019b`
 /// boot reports so the volume overlay NEVER pops up unsolicited at boot.
 pub const AMP_BOOT_SETTLE_MS: u64 = 500;
-/// Post-focus-switch grace window (`600 ms`) during which Bose TAU `0x019b` stream-sync frames
-/// triggered by `set_focus(Voice/Nav/Call)` stay `user_initiated = false` (`HardwareSync`) so
-/// tapping Siri or starting a Nav prompt never pops up the Volume HUD.
+/// Post-focus-switch grace window (`600 ms`) during which Bose TAU `0x019b` volume and mute
+/// stream-sync echoes triggered by `set_focus(Voice/Nav/Call)` (including Bose's two-frame
+/// muted `Voice -> Media` return) stay `user_initiated = false` (`HardwareSync`) so tapping Siri
+/// or starting/ending a prompt never pops up a spurious Volume or Mute HUD.
 pub const FOCUS_SWITCH_AMP_GRACE_MS: u64 = 600;
 /// Pending EQ TX settle window (`450 ms`): protects freshly transmitted `0x0189` EQ updates
 /// against stale in-flight TAU `0x019c` status echoes snapping UI sliders back to prior values.

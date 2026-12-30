@@ -1730,3 +1730,126 @@ fn reverse_paused_quiesce_acc_on_unmutes_stealth_and_logs_wake_probe_and_final_t
     assert!(alt.audio.hw_target().muted);
     assert!(!ign_out.lvds_wake_requested);
 }
+
+#[test]
+fn engine_swc_mute_within_focus_grace_pops_once_and_never_mutes_active_voice() {
+    let mut eng = MzdCoreEngine::new(
+        EngineConfig {
+            bose_amp: true,
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = eng.on_bus_events(&[HwBusEvent::VbsReady], 500);
+    let _ = eng.on_bus_events(
+        &[HwBusEvent::LastMode {
+            ent_muted: false,
+            active_src: 0x23,
+            prev_src: 0x03,
+            broadcast_src: 0x03,
+            current_src: 0x00,
+        }],
+        502,
+    );
+    let _ = eng.tick(503);
+    let _ = eng.tick(563);
+    let _ = eng.tick(623);
+    let _ = eng.on_bus_events(&[amp_vol_frame(8)], 650);
+
+    // 1. Voice prompt active: SwcMute MUST NOT emit TauMute onto 0x18 (Voice), MUST keep
+    //    TLV320 unmuted, and MUST emit UserMute HUD with latched_stream=Voice.
+    let (_, voice_on) = eng.handle_command(
+        HalCommand::SetAudioFocus {
+            stream: AudioStream::Voice,
+            active: true,
+        },
+        5_000,
+    );
+    assert!(voice_on.bus_tx.contains(&HwBusCommand::TauSourceSelect {
+        new_src: crate::audio::AUDIO_SRC_RINGTONE_PROMPT,
+        old_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+    }));
+
+    let mut mute_during_voice = EngineStepOutput::default();
+    eng.process_input(
+        MzdInputEvent::button(5_200, CarKey::SwcMute, true, 1),
+        5_200,
+        &mut mute_during_voice,
+    );
+    assert!(
+        mute_during_voice
+            .bus_tx
+            .iter()
+            .all(|c| !matches!(c, HwBusCommand::TauMute { .. })),
+        "SwcMute during Voice must defer SoftMute and never mute 0x18: {:?}",
+        mute_during_voice.bus_tx
+    );
+    assert!(!eng.audio.hw_target().muted);
+    let voice_mute_ui = find_volume_ui(&mute_during_voice);
+    assert!(voice_mute_ui.user_initiated);
+    assert_eq!(voice_mute_ui.event_origin, VolumeEventOrigin::UserMute);
+    assert_eq!(voice_mute_ui.display_stream, AudioStream::Media);
+    assert_eq!(voice_mute_ui.latched_stream, AudioStream::Voice);
+
+    // 2. Voice ends at 10,000 ms -> switches back to Media and flushes deferred SoftMute.
+    let (_, voice_off) = eng.handle_command(
+        HalCommand::SetAudioFocus {
+            stream: AudioStream::Voice,
+            active: false,
+        },
+        10_000,
+    );
+    assert_eq!(
+        voice_off.bus_tx,
+        vec![
+            HwBusCommand::MicPower(false),
+            HwBusCommand::TauSourceSelect {
+                new_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+                old_src: crate::audio::AUDIO_SRC_RINGTONE_PROMPT,
+            },
+            HwBusCommand::TauMute {
+                muted: true,
+                mute_type: crate::audio::MUTE_TYPE_SOFT,
+            },
+        ]
+    );
+
+    // 3. Bose returns two-frame muted Media sync inside 600 ms grace: zero HUD pop.
+    let f1 = eng.on_bus_events(&[amp_vol_frame(8)], 10_113);
+    assert!(!find_volume_ui(&f1).user_initiated);
+    let f2 = eng.on_bus_events(
+        &[HwBusEvent::AmpStatus2(crate::bus::AmpStatus2Snapshot {
+            event_mute: Some(false),
+            sw_mute: Some(true),
+            system_mute: Some(false),
+            bthf_vol_active: Some(false),
+            ringtone_vol_active: Some(false),
+            navi_vol_active: Some(false),
+            volume: Some(8),
+            ..crate::bus::AmpStatus2Snapshot::default()
+        })],
+        10_144,
+    );
+    assert!(!find_volume_ui(&f2).user_initiated);
+    assert!(eng.audio.is_music_muted());
+
+    // 4. Intentional SwcMute unmute INSIDE the 600 ms grace window (10,300 ms) STILL pops
+    //    UserMute immediately, and trailing 0x019b echo at 10,340 ms does not double-pop!
+    let mut unmute_in_grace = EngineStepOutput::default();
+    eng.process_input(
+        MzdInputEvent::button(10_300, CarKey::SwcMute, true, 2),
+        10_300,
+        &mut unmute_in_grace,
+    );
+    let unmute_ui = find_volume_ui(&unmute_in_grace);
+    assert!(unmute_ui.user_initiated);
+    assert_eq!(unmute_ui.event_origin, VolumeEventOrigin::UserMute);
+    assert!(!unmute_ui.music_muted);
+    assert!(unmute_in_grace.bus_tx.contains(&HwBusCommand::TauMute {
+        muted: false,
+        mute_type: crate::audio::MUTE_TYPE_SOFT,
+    }));
+
+    let trailing = eng.on_bus_events(&[amp_vol_frame(8)], 10_340);
+    assert!(!find_volume_ui(&trailing).user_initiated);
+}

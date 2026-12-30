@@ -959,8 +959,14 @@ fn wave19a_boot002_full_wire_replay_019b_and_0187_no_duck() {
         assert!(log.contains(needle), "missing `{needle}` in:\n{log}");
     }
 
+    // Entertainment mute during active Voice arrives on 0x01aa (MSG_ENTERTAINMENT_MUTE_STATUS),
+    // while Voice 0x019b frames continue reporting sw_mute=0 for the active prompt channel and
+    // must preserve `music_muted == true` without popping a spurious HUD.
     let s_mute = eng.on_bus_events(
-        &link.handle_rx(bose_019b_msg(0, 0, 1, 1, 14), 70_200),
+        &link.handle_rx(
+            VipMessage::new(MSG_ENTERTAINMENT_MUTE_STATUS, &[0x02]),
+            70_200,
+        ),
         70_200,
     );
     let s_mute_ui = find_volume_ui(&s_mute.hal_events).unwrap();
@@ -968,6 +974,14 @@ fn wave19a_boot002_full_wire_replay_019b_and_0187_no_duck() {
     assert_eq!(s_mute_ui.event_origin, VolumeEventOrigin::UserMute);
     assert_eq!(s_mute_ui.display_stream, AudioStream::Media);
     assert_eq!(s_mute_ui.latched_stream, AudioStream::Voice);
+
+    let voice_echo = eng.on_bus_events(
+        &link.handle_rx(bose_019b_msg(0, 0, 1, 0, 14), 70_240),
+        70_240,
+    );
+    let voice_echo_ui = find_volume_ui(&voice_echo.hal_events).unwrap();
+    assert!(!voice_echo_ui.user_initiated && voice_echo_ui.music_muted);
+    assert!(eng.audio.is_music_muted());
 }
 
 fn assert_amp_status1_decode_cases() -> [u8; 10] {
