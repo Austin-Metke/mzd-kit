@@ -184,7 +184,7 @@ pub fn encode_hw_command(cmd: HwBusCommand) -> VipMessage {
         }
         HwBusCommand::RadioSeek { up } => VipMessage::new(
             MSG_RADIO_TUNE_SEEK,
-            &[VBS_CMD_PREFIX, 0x03, if up { 0x01 } else { 0x02 }],
+            &[VBS_CMD_PREFIX, 0x03, if up { 0x02 } else { 0x03 }],
         ),
         HwBusCommand::HudNaviSignal { state } => {
             VipMessage::new(MSG_NAVI_COMPASS_SIGNAL, &[0xdd, 0x58, state])

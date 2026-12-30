@@ -569,6 +569,15 @@ fn assert_navi_eq_and_radio_wire_parity() {
     assert_eq!(am_hi.payload_slice(), &[0xa0, 0x09, 119, 0, 0, 0, 0, 0x00]);
 }
 
+#[test]
+fn radio_seek_encodes_tau_direction() {
+    for (up, direction) in [(true, 0x02), (false, 0x03)] {
+        let msg = encode_hw_command(HwBusCommand::RadioSeek { up });
+        assert_eq!(msg.msg_id, MSG_RADIO_TUNE_SEEK);
+        assert_eq!(msg.payload_slice(), &[VBS_CMD_PREFIX, 0x03, direction]);
+    }
+}
+
 fn assert_can_status_and_ignition_decoders(link: &mut VipLinkState, eng: &mut MzdCoreEngine) {
     for &id in &[MSG_SYS_POWER_STATE, MSG_POWER_MODE] {
         for &b0 in &[0x00u8, 0x01, 0x02, 0xff] {
