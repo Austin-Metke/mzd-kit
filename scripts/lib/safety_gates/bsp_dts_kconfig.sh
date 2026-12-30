@@ -318,6 +318,8 @@ gate_08_dts_and_kernel_patches() {
       && grep -Eq '^\+.*wlvif->bss_type != BSS_TYPE_STA_BSS' "${p_mr}" \
       && grep -Eq '^\+.*module_param\(prefer_mr, bool, 0644\);' "${p_mr}" \
       && grep -Eq '^\+.*WL1271_FLAG_MR_FW_FALLBACK' "${p_mr}" \
+      && grep -Eq '^\+.*int max_ch = wl->ap_count \? 1 : WL1271_SCAN_MAX_CHANNELS;' "${p_mr}" \
+      && grep -Eq '^\+.*if \(passive && wl->ap_count\)' "${p_mr}" \
       && grep -Eq '^\+.*use_split_scan = wl->conf\.scan\.split_scan_timeout && !wl->ap_count;' "${p_mr}" \
       && grep -Fq '13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9' "${ROOT_DIR}/bsp/scripts/lib/base-image-container-pack.sh" \
       && grep -Fq 'wl128x-fw5/wl128x-fw-5-mr.bin' "${ROOT_DIR}/bsp/scripts/lib/base-image-deps.sh"; then
