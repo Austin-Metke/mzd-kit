@@ -307,6 +307,100 @@ _wap_open_safe_log() {
     fi
 }
 
+_wap_effective_uid() {
+    for _eu_st in "${_wap_proc_dir}/self/status" "/proc/self/status"; do
+        if [ -r "$_eu_st" ] && [ ! -L "$_eu_st" ]; then
+            _eu_line=$(grep -E '^Uid:[[:space:]]' "$_eu_st" 2>/dev/null || true)
+            if [ -n "$_eu_line" ]; then
+                # Uid: <real> <effective> <saved> <fs>
+                # shellcheck disable=SC2086
+                set -- $_eu_line
+                case "${3:-}" in
+                    ''|*[!0-9]*) ;;
+                    *) printf '%s\n' "$3"; return 0 ;;
+                esac
+            fi
+        fi
+    done
+    if command -v id >/dev/null 2>&1; then
+        id -u 2>/dev/null || echo ""
+    fi
+}
+
+_wap_stat_uid_mode() {
+    stat -c '%u %a' -- "$1" 2>/dev/null || stat -f '%u %Lp' -- "$1" 2>/dev/null || echo ""
+}
+
+_wap_uid_allowed() {
+    _ua_uid="$1"
+    _ua_euid="$2"
+    case "$_ua_uid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$_ua_uid" -eq 0 ] && return 0
+    case "$_ua_euid" in
+        ''|0|*[!0-9]*) return 1 ;;
+    esac
+    [ "$_ua_uid" -eq "$_ua_euid" ]
+}
+
+# Validate an executable path while permitting single-hop BusyBox/multi-call applet symlinks
+# (for example `/bin/udhcpd -> busybox` or `/usr/sbin/udhcpd -> /bin/busybox`). Callers still
+# execute the original path (not the resolved target) so multi-call applets keep `argv[0]`.
+_wap_is_safe_exec_bin() {
+    _eb_path="$1"
+    [ -n "$_eb_path" ] && [ -f "$_eb_path" ] && [ -x "$_eb_path" ] || return 1
+
+    _eb_euid=$(_wap_effective_uid)
+    _eb_real="$_eb_path"
+    if [ -L "$_eb_path" ]; then
+        command -v readlink >/dev/null 2>&1 || return 1
+        _eb_link=$(readlink -- "$_eb_path" 2>/dev/null || true)
+        case "$_eb_link" in
+            ""|"."|"..") return 1 ;;
+            /*)
+                case "${_eb_link}/" in
+                    */../*|*/./*) return 1 ;;
+                esac
+                case "$_eb_link" in
+                    /bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/libexec/*) ;;
+                    *) return 1 ;;
+                esac
+                _eb_real="$_eb_link"
+                ;;
+            */*)
+                return 1
+                ;;
+            *)
+                case "$_eb_path" in
+                    */*) _eb_dir="${_eb_path%/*}"; [ -n "$_eb_dir" ] || _eb_dir="/" ;;
+                    *) _eb_dir="." ;;
+                esac
+                if [ "$_eb_dir" = "/" ]; then
+                    _eb_real="/${_eb_link}"
+                else
+                    _eb_real="${_eb_dir}/${_eb_link}"
+                fi
+                ;;
+        esac
+        [ -f "$_eb_real" ] && [ ! -L "$_eb_real" ] && [ -x "$_eb_real" ] || return 1
+        _eb_lstat=$(_wap_stat_uid_mode "$_eb_path")
+        # shellcheck disable=SC2086
+        set -- $_eb_lstat
+        _wap_uid_allowed "${1:-}" "$_eb_euid" || return 1
+    fi
+
+    _eb_rstat=$(_wap_stat_uid_mode "$_eb_real")
+    # shellcheck disable=SC2086
+    set -- $_eb_rstat
+    _wap_uid_allowed "${1:-}" "$_eb_euid" || return 1
+    case "${2:-}" in
+        ''|*[!0-7]*) return 1 ;;
+        *[2367]) return 1 ;;
+    esac
+    return 0
+}
+
 _wap_do_status() {
     _st_paused=0
     if [ -f "$_wap_pause_marker" ] && [ ! -L "$_wap_pause_marker" ]; then
@@ -349,13 +443,24 @@ _wap_do_pause() {
 }
 
 _wap_do_resume() {
-    if [ ! -f "$_wap_hostapd_bin" ] || [ -L "$_wap_hostapd_bin" ] || [ ! -x "$_wap_hostapd_bin" ]; then
-        echo "MZD_WIFI_AP_ERR: missing executable hostapd: $_wap_hostapd_bin" >&2
+    if ! _wap_is_safe_exec_bin "$_wap_hostapd_bin"; then
+        echo "MZD_WIFI_AP_ERR: missing or unsafe executable hostapd: $_wap_hostapd_bin" >&2
         _wap_clear_pause_marker || true
         return 1
     fi
     if [ ! -f "$_wap_hostapd_conf" ] || [ -L "$_wap_hostapd_conf" ]; then
         echo "MZD_WIFI_AP_ERR: missing non-symlink hostapd.conf: $_wap_hostapd_conf" >&2
+        _wap_clear_pause_marker || true
+        return 1
+    fi
+    _u_conf=""
+    if [ -f "$_wap_udhcpd_conf_tmp" ] && [ ! -L "$_wap_udhcpd_conf_tmp" ]; then
+        _u_conf="$_wap_udhcpd_conf_tmp"
+    elif [ -f "$_wap_udhcpd_conf_etc" ] && [ ! -L "$_wap_udhcpd_conf_etc" ]; then
+        _u_conf="$_wap_udhcpd_conf_etc"
+    fi
+    if [ -n "$_u_conf" ] && ! _wap_is_safe_exec_bin "$_wap_udhcpd_bin"; then
+        echo "MZD_WIFI_AP_ERR: missing or unsafe executable udhcpd: $_wap_udhcpd_bin" >&2
         _wap_clear_pause_marker || true
         return 1
     fi
@@ -366,7 +471,7 @@ _wap_do_resume() {
 
     "$_wap_ip_bin" link set "$_wap_iface" down 2>/dev/null || true
     _wap_flush_ipv4_state
-    if [ -x "$_wap_iw_bin" ]; then
+    if _wap_is_safe_exec_bin "$_wap_iw_bin"; then
         "$_wap_iw_bin" dev "$_wap_iface" set type __ap 2>/dev/null || true
     fi
     _wap_set_ipv4_only || true
@@ -384,23 +489,23 @@ _wap_do_resume() {
 
     "$_wap_ip_bin" addr replace 192.168.100.1/24 dev "$_wap_iface" 2>/dev/null \
         || "$_wap_ip_bin" addr add 192.168.100.1/24 dev "$_wap_iface" 2>/dev/null || true
-    if [ -x "$_wap_iw_bin" ]; then
+    if _wap_is_safe_exec_bin "$_wap_iw_bin"; then
         "$_wap_iw_bin" dev "$_wap_iface" set power_save off 2>/dev/null || true
     fi
     _wap_set_sleep_auth_zero
 
-    _u_conf=""
-    if [ -f "$_wap_udhcpd_conf_tmp" ] && [ ! -L "$_wap_udhcpd_conf_tmp" ]; then
-        _u_conf="$_wap_udhcpd_conf_tmp"
-    elif [ -f "$_wap_udhcpd_conf_etc" ] && [ ! -L "$_wap_udhcpd_conf_etc" ]; then
-        _u_conf="$_wap_udhcpd_conf_etc"
-    fi
-    if [ -n "$_u_conf" ] && [ -x "$_wap_udhcpd_bin" ] && [ ! -L "$_wap_udhcpd_bin" ]; then
+    if [ -n "$_u_conf" ]; then
         _u_log=$(_wap_open_safe_log "$_wap_udhcpd_log")
+        _u_rc=0
         if "$_wap_udhcpd_bin" --help 2>&1 | grep -Fq -- '-a '; then
-            "$_wap_udhcpd_bin" -a 0 "$_u_conf" >> "$_u_log" 2>&1 || true
+            "$_wap_udhcpd_bin" -a 0 "$_u_conf" >> "$_u_log" 2>&1 || _u_rc=$?
         else
-            "$_wap_udhcpd_bin" "$_u_conf" >> "$_u_log" 2>&1 || true
+            "$_wap_udhcpd_bin" "$_u_conf" >> "$_u_log" 2>&1 || _u_rc=$?
+        fi
+        if [ "$_u_rc" -ne 0 ]; then
+            _wap_clear_pause_marker || true
+            echo "MZD_WIFI_AP_ERR: udhcpd failed to start (exit=${_u_rc})" >&2
+            return 1
         fi
     fi
 

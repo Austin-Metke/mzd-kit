@@ -216,8 +216,14 @@ sleep 30 >/dev/null 2>&1 &
 printf '%s\n' "\$!" > "${AP_DIR}/run/hostapd.pid"
 exit 0
 EOF
-cat > "${AP_DIR}/bin/udhcpd" << EOF
+# Real target rootfs stages /bin/udhcpd -> busybox as a BusyBox multi-call symlink; model that
+# faithfully (verifying argv[0] applet dispatch) so resume can never silently skip udhcpd again.
+cat > "${AP_DIR}/bin/fake-busybox" << EOF
 #!/bin/sh
+case "\${0##*/}" in
+    udhcpd) ;;
+    *) printf 'fake-busybox: unexpected applet %s\n' "\$0" >&2; exit 127 ;;
+esac
 if [ "\${1:-}" = "--help" ]; then
     printf 'Usage: udhcpd [-a N] CONFFILE\n'
     exit 0
@@ -227,7 +233,8 @@ sleep 30 >/dev/null 2>&1 &
 printf '%s\n' "\$!" > "${AP_DIR}/run/udhcpd.pid"
 exit 0
 EOF
-chmod 755 "${AP_DIR}/bin/ip" "${AP_DIR}/bin/iw" "${AP_DIR}/bin/hostapd" "${AP_DIR}/bin/udhcpd"
+chmod 755 "${AP_DIR}/bin/ip" "${AP_DIR}/bin/iw" "${AP_DIR}/bin/hostapd" "${AP_DIR}/bin/fake-busybox"
+ln -s fake-busybox "${AP_DIR}/bin/udhcpd"
 
 run_ap_helper() {
     MZD_WIFI_AP_RUN_DIR="${AP_DIR}/run" \
@@ -235,10 +242,10 @@ run_ap_helper() {
     MZD_WIFI_AP_PROC_DIR="${AP_DIR}/proc" \
     MZD_WIFI_AP_SYS_NET="${AP_DIR}/sys" \
     MZD_WIFI_AP_DEBUGFS="${AP_DIR}/debugfs" \
-    MZD_WIFI_AP_HOSTAPD_BIN="${AP_DIR}/bin/hostapd" \
+    MZD_WIFI_AP_HOSTAPD_BIN="${MZD_WIFI_AP_HOSTAPD_BIN:-${AP_DIR}/bin/hostapd}" \
     MZD_WIFI_AP_HOSTAPD_CONF="${AP_DIR}/tmp/hostapd.conf" \
     MZD_WIFI_AP_HOSTAPD_LOG="${AP_DIR}/tmp/hostapd.log" \
-    MZD_WIFI_AP_UDHCPD_BIN="${AP_DIR}/bin/udhcpd" \
+    MZD_WIFI_AP_UDHCPD_BIN="${MZD_WIFI_AP_UDHCPD_BIN:-${AP_DIR}/bin/udhcpd}" \
     MZD_WIFI_AP_UDHCPD_CONF_TMP="${AP_DIR}/tmp/udhcpd.conf" \
     MZD_WIFI_AP_UDHCPD_CONF_ETC="${AP_DIR}/etc/udhcpd.conf" \
     MZD_WIFI_AP_UDHCPD_LOG="${AP_DIR}/tmp/udhcpd.log" \
@@ -332,7 +339,7 @@ if [ "$resume_out" = "MZD_WIFI_AP_RESUMED: iface=wlan0" ] \
     && grep -Fq 'iw dev wlan0 set power_save off' "$AP_LOG" \
     && grep -Fq "udhcpd -a 0 ${AP_DIR}/tmp/udhcpd.conf" "$AP_LOG" \
     && [ "$st_resumed" = "MZD_WIFI_AP_STATUS: iface=wlan0 paused=0 hostapd=up udhcpd=up carrier=1" ]; then
-    pass "mzd-wifi-ap resume: flushes stale STA routes/IPv4 before 192.168.100.1/24, restores __ap, IPv4-only, sleep_auth=0, hostapd, power_save off, udhcpd & clears marker"
+    pass "mzd-wifi-ap resume: restarts BusyBox-symlinked udhcpd -> fake-busybox with argv[0] intact, flushes stale STA routes/IPv4, restores __ap, IPv4-only, sleep_auth=0, hostapd, power_save off & clears marker"
 else
     fail "mzd-wifi-ap resume failed (out='$resume_out' status='$st_resumed' rdel=$route_del_line flush=$flush_line rep=$replace_line log=$(cat "$AP_LOG" 2>/dev/null))"
 fi
@@ -355,6 +362,28 @@ else
     fail "mzd-wifi-ap: unexpectedly accepted symlinked wifi-ap-sta-paused marker"
 fi
 rm -f "${AP_DIR}/run/wifi-ap-sta-paused"
+
+# Unsafe udhcpd symlink checks: path escape, untrusted absolute target, multi-hop chain, dangling link, and world-writable target MUST fail closed
+printf '#!/bin/sh\necho EVIL > "%s/evil-ran"\nexit 0\n' "${AP_DIR}" > "${AP_DIR}/tmp/evil-udhcpd"
+chmod 755 "${AP_DIR}/tmp/evil-udhcpd"
+ln -s ../tmp/evil-udhcpd "${AP_DIR}/bin/udhcpd-escape"
+ln -s "${AP_DIR}/tmp/evil-udhcpd" "${AP_DIR}/bin/udhcpd-abs-evil"
+ln -s fake-busybox "${AP_DIR}/bin/udhcpd-hop1"
+ln -s udhcpd-hop1 "${AP_DIR}/bin/udhcpd-hop2"
+ln -s missing-busybox "${AP_DIR}/bin/udhcpd-dangling"
+cp "${AP_DIR}/bin/fake-busybox" "${AP_DIR}/bin/fake-busybox-ww"
+chmod 777 "${AP_DIR}/bin/fake-busybox-ww"
+ln -s fake-busybox-ww "${AP_DIR}/bin/udhcpd-ww"
+if ! MZD_WIFI_AP_UDHCPD_BIN="${AP_DIR}/bin/udhcpd-escape" run_ap_helper resume --iface wlan0 >/dev/null 2>&1 \
+    && ! MZD_WIFI_AP_UDHCPD_BIN="${AP_DIR}/bin/udhcpd-abs-evil" run_ap_helper resume --iface wlan0 >/dev/null 2>&1 \
+    && ! MZD_WIFI_AP_UDHCPD_BIN="${AP_DIR}/bin/udhcpd-hop2" run_ap_helper resume --iface wlan0 >/dev/null 2>&1 \
+    && ! MZD_WIFI_AP_UDHCPD_BIN="${AP_DIR}/bin/udhcpd-dangling" run_ap_helper resume --iface wlan0 >/dev/null 2>&1 \
+    && ! MZD_WIFI_AP_UDHCPD_BIN="${AP_DIR}/bin/udhcpd-ww" run_ap_helper resume --iface wlan0 >/dev/null 2>&1 \
+    && [ ! -e "${AP_DIR}/evil-ran" ]; then
+    pass "mzd-wifi-ap resume: rejects escaping, untrusted absolute, multi-hop, dangling, and world-writable udhcpd symlinks fail-closed"
+else
+    fail "mzd-wifi-ap resume: unexpectedly accepted an unsafe udhcpd symlink"
+fi
 
 # 19e. Behavioral drive-diag.sh --auto-scan RAM-only dev-diag-ram mode (zero USB/eMMC writes, symlink fail-closed)
 RAM_DIR="${TMP_ROOT}/dev-diag-ram-test"
