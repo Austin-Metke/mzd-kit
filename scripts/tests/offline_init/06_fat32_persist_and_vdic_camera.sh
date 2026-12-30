@@ -22,9 +22,15 @@ mkdir -p "$D8_USB" "$D8_RUN" "$D8_BZ" "$D8_CP" "$D8_MNT"
 touch "${D8_USB}/cmu-boot.toml" "${D8_USB}/mzd-carrier"
 
 # 20a: run_with_usb_fat32_lock mutual exclusion (holder blocks contender -> returns 75!)
-sh -c ". '${INIT_DIR}/lib-runtime.sh'; run_with_usb_fat32_lock '${D8_LOCK}' 2 sleep 1" &
+D8_LOCK_HELD="${D8_ROOT}/usb-fat32.held"
+rm -f "$D8_LOCK_HELD"
+sh -c ". '${INIT_DIR}/lib-runtime.sh'; run_with_usb_fat32_lock '${D8_LOCK}' 2 sh -c ': > \"\$1\"; sleep 1' _ '${D8_LOCK_HELD}'" &
 D8_HOLD_PID=$!
-sleep 0.15
+for _ in $(seq 1 40); do
+    [ -f "$D8_LOCK_HELD" ] && break
+    kill -0 "$D8_HOLD_PID" 2>/dev/null || break
+    sleep 0.05
+done
 D8_CONTEND_RC=0
 sh -c ". '${INIT_DIR}/lib-runtime.sh'; run_with_usb_fat32_lock '${D8_LOCK}' 0 true" >/dev/null 2>&1 || D8_CONTEND_RC=$?
 wait "$D8_HOLD_PID" || true

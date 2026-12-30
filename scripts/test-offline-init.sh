@@ -207,6 +207,19 @@ SUP_EOF
 /dev/sdb1 /mnt/other ext4 rw,errors=remount-ro,noatime 0 0
 W21_PM_EOF
 
+    # Isolate default writable drive-diag.sh paths per worker shard so parallel shards
+    # never collide on /tmp/drive-diag-* or /tmp/telemetry.jsonl when a test omits overrides.
+    export MZD_DIAG_MNT_DIR="${r}/default-diag-mnt"
+    export MZD_DIAG_STAGE_DIR="${r}/default-diag-stage"
+    export MZD_DIAG_ADV_LOG="${r}/default-diag-adv7180.log"
+    export MZD_DIAG_HEAVY_CAM="${r}/default-diag-heavy-cam.txt"
+    export MZD_DIAG_HEAVY_HW="${r}/default-diag-heavy-hw.txt"
+    export MZD_DIAG_TELEM_LOG="${r}/default-diag-telem.jsonl"
+    export MZD_DIAG_WIFI_1HZ_LOG="${r}/default-diag-wifi-1hz.jsonl"
+    export MZD_DIAG_WLCORE_POST90="${r}/default-diag-wlcore-post90.txt"
+    export MZD_DIAG_RUN_DIR="${r}/default-diag-run"
+    mkdir -p "$MZD_DIAG_RUN_DIR"
+
     # shellcheck disable=SC1091
     . "${INIT_DIR}/lib-runtime.sh"
 }

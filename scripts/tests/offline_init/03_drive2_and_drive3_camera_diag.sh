@@ -96,8 +96,9 @@ assert_eq "$PSK_PERM" "600" "Drive #2 P0-C: ensure_atomic_wifi_psk writes wifi-p
 RW_LOCK="${TMP_ROOT}/cmuboot-rw.lock"
 sh -c ". '${INIT_DIR}/lib-runtime.sh'; acquire_cmuboot_rw_lock '${RW_LOCK}' 10 && sleep 1 && release_cmuboot_rw_lock '${RW_LOCK}'" &
 HOLDER_PID=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in $(seq 1 40); do
     [ -f "${RW_LOCK}/pid" ] && break
+    kill -0 "$HOLDER_PID" 2>/dev/null || break
     sleep 0.05
 done
 if sh -c ". '${INIT_DIR}/lib-runtime.sh'; acquire_cmuboot_rw_lock '${RW_LOCK}' 1" >/dev/null 2>&1; then
@@ -224,11 +225,20 @@ chmod +x "${TMP_ROOT}/mock-i2cdump.sh"
 
 DIAG_STAGE="${TMP_ROOT}/diag-stage"
 DIAG_ADV="${TMP_ROOT}/diag-adv.log"
+DIAG_HEAVY_CAM="${TMP_ROOT}/diag-heavy-cam.txt"
+DIAG_HEAVY_HW="${TMP_ROOT}/diag-heavy-hw.txt"
+DIAG_TELEM="${TMP_ROOT}/diag-telem.jsonl"
+DIAG_RUN="${TMP_ROOT}/diag-run"
 DIAG_G43="${TMP_ROOT}/mock-gpio43"
+mkdir -p "$DIAG_RUN"
 printf '0\n' > "$DIAG_G43"
 MZD_CMUBOOT_LOCK_DIR="$DIAG_LOCK" \
 MZD_DIAG_STAGE_DIR="$DIAG_STAGE" \
 MZD_DIAG_ADV_LOG="$DIAG_ADV" \
+MZD_DIAG_HEAVY_CAM="$DIAG_HEAVY_CAM" \
+MZD_DIAG_HEAVY_HW="$DIAG_HEAVY_HW" \
+MZD_DIAG_TELEM_LOG="$DIAG_TELEM" \
+MZD_DIAG_RUN_DIR="$DIAG_RUN" \
 MZD_DIAG_REVERSE_FILE="${TMP_ROOT}/no-rev-file" \
 MZD_DIAG_GPIO43_FILE="$DIAG_G43" \
 MZD_DIAG_SHM_CAM="$DIAG_SHM" \
@@ -236,30 +246,49 @@ MZD_DIAG_LOG_SRC_DIR="$DIAG_LOGS" \
 MZD_DIAG_I2CDUMP_CMD="${TMP_ROOT}/mock-i2cdump.sh" \
 MZD_DIAG_STARTUP_HEAVY_MIN_UPTIME_S=0 \
 MZD_DIAG_POLL_US=50000 \
+MZD_DIAG_TELEM_TICKS=1 \
 MZD_DIAG_REV_EXIT_DELAY_TICKS=2 \
 MZD_DIAG_FLUSH_TICKS=200 \
     sh "${INIT_DIR}/drive-diag.sh" --dir "$DIAG_USB_OK" >/dev/null 2>&1 &
 DIAG_PID=$!
 
+# Bounded poll waiting until drive-diag.sh completes enough telemetry ticks (MZD_DIAG_TELEM_TICKS=1)
+# to guarantee at least one full loop iteration observed a GPIO43 edge under CPU contention.
+_d2_wait_diag_ticks() {
+    local _tf="$1" _target="$2" _max_polls="${3:-120}" _p _cur
+    for _p in $(seq 1 "$_max_polls"); do
+        _cur="$(wc -l < "$_tf" 2>/dev/null | tr -d ' \t\r\n' || echo 0)"
+        [ "${_cur:-0}" -ge "$_target" ] && return 0
+        kill -0 "$DIAG_PID" 2>/dev/null || return 1
+        sleep 0.05
+    done
+    return 1
+}
+
 # Wait for initial startup flush
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+for _ in $(seq 1 60); do
     [ -f "${DIAG_USB_OK}/mzd-drive-logs/latest/adv7180-regs.txt" ] && break
+    kill -0 "$DIAG_PID" 2>/dev/null || break
     sleep 0.1
 done
 # Reverse Cycle #1 via zero-fork GPIO43 (0 -> 1 -> 0): MUST NOT hammer I2C2 on Reverse edges,
 # and MUST fire deferred 1-shot heavy_probe reason=reverse_exit after calm delay!
 printf '1\n' > "$DIAG_G43"
-sleep 0.2
+DIAG_T0="$(wc -l < "$DIAG_TELEM" 2>/dev/null | tr -d ' \t\r\n' || echo 0)"
+_d2_wait_diag_ticks "$DIAG_TELEM" "$((DIAG_T0 + 2))" 120 || true
 printf '0\n' > "$DIAG_G43"
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+for _ in $(seq 1 80); do
     grep -Fq 'heavy_probe reason=reverse_exit' "${DIAG_USB_OK}/mzd-drive-logs/latest/camera-pipe.txt" 2>/dev/null && break
+    kill -0 "$DIAG_PID" 2>/dev/null || break
     sleep 0.1
 done
 # Reverse Cycle #2 (0 -> 1 -> 0): MUST NOT re-fire heavy_probe or adv7180 i2cdump!
 printf '1\n' > "$DIAG_G43"
-sleep 0.15
+DIAG_T1="$(wc -l < "$DIAG_TELEM" 2>/dev/null | tr -d ' \t\r\n' || echo 0)"
+_d2_wait_diag_ticks "$DIAG_TELEM" "$((DIAG_T1 + 2))" 120 || true
 printf '0\n' > "$DIAG_G43"
-sleep 0.25
+DIAG_T2="$(wc -l < "$DIAG_TELEM" 2>/dev/null | tr -d ' \t\r\n' || echo 0)"
+_d2_wait_diag_ticks "$DIAG_TELEM" "$((DIAG_T2 + 5))" 120 || true
 kill -TERM "$DIAG_PID" 2>/dev/null || true
 wait "$DIAG_PID" || true
 
@@ -357,8 +386,12 @@ D3_LOGS="${TMP_ROOT}/d3-diag-logs"
 D3_BLUEZ="${TMP_ROOT}/d3-diag-bluez"
 D3_STAGE="${TMP_ROOT}/d3-diag-stage"
 D3_ADV="${TMP_ROOT}/d3-diag-adv.log"
+D3_HEAVY_CAM="${TMP_ROOT}/d3-diag-heavy-cam.txt"
+D3_HEAVY_HW="${TMP_ROOT}/d3-diag-heavy-hw.txt"
+D3_TELEM="${TMP_ROOT}/d3-diag-telem.jsonl"
+D3_RUN="${TMP_ROOT}/d3-diag-run"
 D3_LOCK="${TMP_ROOT}/d3-diag.lock"
-mkdir -p "$D3_USB" "$D3_LOGS" "${D3_BLUEZ}/02:00:5E:00:53:37/02:00:5E:00:53:15"
+mkdir -p "$D3_USB" "$D3_LOGS" "$D3_RUN" "${D3_BLUEZ}/02:00:5E:00:53:37/02:00:5E:00:53:15"
 : > "${D3_USB}/MZD_DRIVE_DIAG"
 cat > "${D3_BLUEZ}/02:00:5E:00:53:37/02:00:5E:00:53:15/info" << 'EOF'
 [General]
@@ -393,6 +426,10 @@ chmod +x "${TMP_ROOT}/mock-bt-info-d3.sh"
 MZD_CMUBOOT_LOCK_DIR="$D3_LOCK" \
 MZD_DIAG_STAGE_DIR="$D3_STAGE" \
 MZD_DIAG_ADV_LOG="$D3_ADV" \
+MZD_DIAG_HEAVY_CAM="$D3_HEAVY_CAM" \
+MZD_DIAG_HEAVY_HW="$D3_HEAVY_HW" \
+MZD_DIAG_TELEM_LOG="$D3_TELEM" \
+MZD_DIAG_RUN_DIR="$D3_RUN" \
 MZD_DIAG_REVERSE_FILE="${TMP_ROOT}/no-rev-d3" \
 MZD_DIAG_GPIO43_FILE="${TMP_ROOT}/no-g43-d3" \
 MZD_DIAG_SHM_CAM="${TMP_ROOT}/no-shm-d3" \

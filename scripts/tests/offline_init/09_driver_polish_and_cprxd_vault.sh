@@ -185,6 +185,13 @@ MZD_DIAG_FLUSH_TICKS=200 \
     sh "${INIT_DIR}/drive-diag.sh" --dir "$HP_USB" --auto-scan >"$HP_OUT_LOG" 2>&1 &
 HP_PID=$!
 
+# Wait until drive-diag.sh finishes startup banner + writes drive-diag.pid before the dormant window
+for _w in $(seq 1 60); do
+    [ -s "${HP_RUN}/drive-diag.pid" ] && break
+    kill -0 "$HP_PID" 2>/dev/null || break
+    sleep 0.05
+done
+
 # (a) Wait ~250 ms (~5 dormant cycles) with NO MZD_DRIVE_DIAG -> verify 0 probes, 0 telem, 0 writes!
 sleep 0.25
 HP_PROBES_PRE=$(wc -l < "$HP_PROBE_LOG" 2>/dev/null | tr -d ' \t\r\n' || echo 0)

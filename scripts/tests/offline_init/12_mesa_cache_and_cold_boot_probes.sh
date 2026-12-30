@@ -315,7 +315,12 @@ MZD_DIAG_CODEC_I2CDUMP_CMD="${W10_DIR}/diag-bin/spy" \
 MZD_DIAG_DORMANT_POLL_US=50000 \
     sh "${INIT_DIR}/drive-diag.sh" --auto-scan >"${W10_DIR}/diag-auto.log" 2>&1 &
 W10_DIAG_PID=$!
-sleep 0.12
+# Wait until drive-diag.sh finishes try_arm_autoscan_targets "startup" and publishes drive-diag.pid
+for _ in $(seq 1 60); do
+    [ -s "${W10_DIR}/diag-run/drive-diag.pid" ] && break
+    kill -0 "$W10_DIAG_PID" 2>/dev/null || break
+    sleep 0.05
+done
 W10_DIAG_DD_T1=$(wc -l < "$W10_DIAG_DD_LOG" | tr -d ' \t\r\n')
 sleep 0.25
 W10_DIAG_DD_T2=$(wc -l < "$W10_DIAG_DD_LOG" | tr -d ' \t\r\n')
