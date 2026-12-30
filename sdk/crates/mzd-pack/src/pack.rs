@@ -420,10 +420,9 @@ pub fn pack_guest(opts: &PackOptions) -> Result<PackReport, PackError> {
     } else {
         append_overlay_to_initramfs(&layers_cpio, &overlay_cpio)
     };
+    let two_stage_raw = resolve_two_stage_raw(opts, &base)?;
     let final_initramfs =
         append_compressed_overlay_to_initramfs(&base.initramfs, &combined_overlay)?;
-
-    let two_stage_raw = resolve_two_stage_raw(opts, &base)?;
 
     let usb_dir = opts.out_dir.clone();
     fs::create_dir_all(&usb_dir)

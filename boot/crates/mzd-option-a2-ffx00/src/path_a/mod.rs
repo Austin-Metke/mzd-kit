@@ -179,7 +179,7 @@ pub struct OsInstallSpec {
     pub os_id: Option<String>,
     pub os_name: String,
     pub os_version: Option<String>,
-    /// Directory tree OR FAT32-safe POSIX USTAR `.tar` archive staged into `mzd-boot/os/rootfs`.
+    /// Directory tree, POSIX USTAR `.tar`, or unified `.cpio.zst` / `.cpio` initramfs staged into `mzd-boot/os/rootfs`.
     pub rootfs_source: RootfsSource,
     pub cmdline: Option<String>,
 }

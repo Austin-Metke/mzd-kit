@@ -821,3 +821,124 @@ fn upfront_preflight_refuses_dirty_boot1_and_bad_p1_with_zero_orphan_journal() {
     assert_eq!(read_prefix_512(&ffx00).unwrap(), factory_s0);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn upfront_preflight_refuses_corrupt_or_tampered_rootfs_source_with_zero_writes() {
+    let root = std::env::temp_dir().join(format!(
+        "mzd-path-a-upfront-rootfs-guard-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let scratch_dir = root.join("usb_scratch");
+    let p1_dir = root.join("p1");
+    let p3_dir = root.join("p3");
+    let p4_dir = root.join("p4");
+    fs::create_dir_all(&scratch_dir).unwrap();
+    fs::create_dir_all(&p1_dir).unwrap();
+    fs::create_dir_all(&p3_dir).unwrap();
+    fs::create_dir_all(&p4_dir).unwrap();
+    fs::write(p1_dir.join("app.dat"), vec![0x11u8; 8192]).unwrap();
+
+    let factory_layout = FactoryMbrLayout::hardware_factory();
+    let factory_mbr = make_synthetic_factory_mbr(&factory_layout);
+    let mbr_file = root.join("mmcblk0.mbr");
+    fs::write(&mbr_file, factory_mbr).unwrap();
+    let ffx00 = root.join("ffx00.img");
+    let (factory_s0, stock_sha) = make_synthetic_ffx00(&ffx00);
+    let boot1 = root.join("mmcblk0boot1.img");
+    fs::write(&boot1, vec![0u8; 1024 * 1024]).unwrap();
+
+    let ts = make_synthetic_two_stage_payload(&root, "rootfs-guard", 0, 0x43, stock_sha);
+    let mut ops = MockPathAOps {
+        disk: factory_layout.disk,
+        scratch_dir: scratch_dir.clone(),
+        mbr_file: mbr_file.clone(),
+        p1_dir,
+        p3_dir,
+        p4_dir: Some(p4_dir),
+        ffx00: ffx00.clone(),
+        boot1: boot1.clone(),
+        p1_format_calls: 0,
+        p1_fsck_calls: 0,
+        p3_format_calls: 0,
+        p4_format_calls: 0,
+        progress_events: Vec::new(),
+        events: std::cell::RefCell::new(Vec::new()),
+        fail_sync_on_stage: None,
+    };
+
+    let make_opts = |rootfs_source: RootfsSource| PathAInstallOptions {
+        scratch_dir: scratch_dir.clone(),
+        scratch_kind: ScratchMediaKind::UsbDrive,
+        min_scratch_free_bytes: 1024 * 1024,
+        policy: ShrinkPolicy::default(),
+        os_spec: OsInstallSpec {
+            os_id: Some("greenlight".to_string()),
+            os_name: "Greenlight".to_string(),
+            os_version: Some("2.0.0".to_string()),
+            rootfs_source,
+            cmdline: None,
+        },
+        two_stage: ts.clone(),
+        stop_after_stage_for_test: None,
+    };
+
+    // 1. Corrupt/gzip InitramfsCpioZst fails BEFORE creating MZD_RECOVERY/journal.toml or mutating eMMC!
+    let bad_gz = root.join("live-only.cpio.gz");
+    fs::write(&bad_gz, b"\x1f\x8b\x08\x00NOT_ZSTD_CPIO").unwrap();
+    let err_gz = execute_path_a_install_or_resume(
+        &mut ops,
+        &make_opts(RootfsSource::InitramfsCpioZst {
+            path: bad_gz,
+            expected_sha256: None,
+        }),
+    )
+    .expect_err("gzip InitramfsCpioZst must fail in upfront preflight");
+    assert!(matches!(
+        err_gz,
+        OptionA2Error::InvalidInput(_) | OptionA2Error::IntegrityMismatch(_)
+    ));
+    assert!(!scratch_dir.join(RECOVERY_DIR_NAME).exists());
+    assert_eq!(ops.p1_format_calls, 0);
+    assert_eq!(read_prefix_512(&mbr_file).unwrap(), factory_mbr);
+    assert_eq!(read_prefix_512(&ffx00).unwrap(), factory_s0);
+
+    // 2. Valid unified CPIO with tampered SHA-256 fails BEFORE creating MZD_RECOVERY/journal.toml!
+    let valid_cpio = root.join("valid.cpio");
+    let raw_cpio = crate::cpio::build_newc_archive(&[crate::cpio::CpioEntry {
+        name: "bin/init",
+        mode: crate::cpio::CPIO_MODE_REG_EXEC,
+        data: b"#!/bin/sh\n",
+    }])
+    .unwrap();
+    fs::write(&valid_cpio, &raw_cpio).unwrap();
+    let err_sha = execute_path_a_install_or_resume(
+        &mut ops,
+        &make_opts(RootfsSource::InitramfsCpioZst {
+            path: valid_cpio,
+            expected_sha256: Some(Digest([0xAA; 32])),
+        }),
+    )
+    .expect_err("tampered InitramfsCpioZst SHA-256 must fail in upfront preflight");
+    assert!(matches!(err_sha, OptionA2Error::IntegrityMismatch(_)));
+    assert!(!scratch_dir.join(RECOVERY_DIR_NAME).exists());
+    assert_eq!(ops.p1_format_calls, 0);
+
+    // 3. Invalid TarFile header fails BEFORE creating MZD_RECOVERY/journal.toml!
+    let bad_tar = root.join("corrupt.tar");
+    fs::write(&bad_tar, vec![0x55u8; 1024]).unwrap();
+    let err_tar = execute_path_a_install_or_resume(
+        &mut ops,
+        &make_opts(RootfsSource::TarFile {
+            path: bad_tar,
+            expected_sha256: None,
+        }),
+    )
+    .expect_err("corrupt TarFile header must fail in upfront preflight");
+    assert!(matches!(err_tar, OptionA2Error::InvalidInput(_)));
+    assert!(!scratch_dir.join(RECOVERY_DIR_NAME).exists());
+    assert_eq!(ops.p1_format_calls, 0);
+    assert_eq!(read_prefix_512(&mbr_file).unwrap(), factory_mbr);
+    assert_eq!(read_prefix_512(&ffx00).unwrap(), factory_s0);
+    let _ = fs::remove_dir_all(&root);
+}

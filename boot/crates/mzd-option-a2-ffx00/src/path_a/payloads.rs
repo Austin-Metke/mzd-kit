@@ -318,9 +318,37 @@ pub(super) struct UpfrontInstallPreflight {
     pub(super) target_p3_sectors: u64,
 }
 
+fn validate_rootfs_source_upfront(source: &super::RootfsSource) -> Result<(), OptionA2Error> {
+    match source {
+        super::RootfsSource::Directory(dir) => {
+            let meta = fs::symlink_metadata(dir)
+                .map_err(|e| OptionA2Error::Io(format!("lstat rootfs {}: {e}", dir.display())))?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(OptionA2Error::InvalidInput(format!(
+                    "rootfs source {} must be a regular non-symlink directory",
+                    dir.display()
+                )));
+            }
+            Ok(())
+        }
+        super::RootfsSource::TarFile { path, .. } => {
+            crate::tar_stream::validate_tar_file_header(path)?;
+            Ok(())
+        }
+        super::RootfsSource::InitramfsCpioZst {
+            path,
+            expected_sha256,
+        } => {
+            crate::tar_stream::verify_cpio_zst_file(path, *expected_sha256)?;
+            Ok(())
+        }
+    }
+}
+
 /// Strictly read-only upfront preflight executed BEFORE creating `MZD_RECOVERY/journal.toml`
 /// (fresh install) and before mutating eMMC/NAND (resumed pre-MBR install):
-/// - Validates Two-Stage payloads (`MZD1`, `stage2-overlay`, slot kernel/dtb/initramfs)
+/// - Validates Two-Stage payloads (`MZD1`, `stage2-overlay`, slot kernel/dtb/initramfs) and the
+///   OS rootfs source (`InitramfsCpioZst` full stream verify, `TarFile` header check, or dir check)
 /// - Guard #1: verifies `/dev/mmcblk0boot1` is blank or known `MZB1`/`MZF1`/`GLC1` (refuses
 ///   unknown non-zero `boot1` bytes fail-closed before any write!)
 /// - Guard #4: reads factory MBR, walks RO `p1` (`measure_dir_tree`), and proves the shrink plan
@@ -331,6 +359,7 @@ pub(super) fn run_upfront_install_preflight<O: PathAOps>(
     opts: &PathAInstallOptions,
 ) -> Result<UpfrontInstallPreflight, OptionA2Error> {
     validate_two_stage_payload_upfront(&opts.two_stage)?;
+    validate_rootfs_source_upfront(&opts.os_spec.rootfs_source)?;
     if ops.p4_dir().is_none() {
         return Err(OptionA2Error::InvalidInput(
             "two-stage 4-partition install requires ops.p4_dir()".to_string(),

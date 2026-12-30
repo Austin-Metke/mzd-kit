@@ -1262,3 +1262,44 @@ fn resolve_bundle_rootfs_source_priority_unified_fallback_and_single_stick_rebas
         "symlinked unified initramfs must fail closed"
     );
 }
+
+#[test]
+fn resolve_bundle_rootfs_source_rejects_live_only_gzip_and_lz4_initramfs() {
+    let tmp = TempDir::new("resolve-rootfs-live-only");
+    let root = tmp.path().join("usb");
+    fs::create_dir_all(&root).unwrap();
+
+    for (name, bytes) in [
+        (
+            "guest-initramfs.cpio.gz",
+            b"\x1f\x8b\x08\x00FAKE_GZ" as &[u8],
+        ),
+        ("guest-initramfs.cpio.lz4", b"\x02\x21\x4c\x18FAKE_LZ4"),
+    ] {
+        let ir = root.join(name);
+        fs::write(&ir, bytes).unwrap();
+        let mut bundle = sample_usb_bundle("LiveOnly", "1.0.0");
+        bundle.bundle_dir = root.clone();
+        bundle.initramfs_path = Some(ir);
+        bundle.rootfs_tar_sha256 = None;
+        let err = resolve_bundle_rootfs_source(&root, &bundle, None)
+            .expect_err("non-extractable live-only initramfs must fail closed");
+        assert!(
+            err.contains("extractable zstd or SVR4 newc CPIO"),
+            "unexpected error for {name}: {err}"
+        );
+    }
+
+    let newc_ir = root.join("guest-initramfs.cpio");
+    fs::write(&newc_ir, b"07070100000000").unwrap();
+    let mut bundle_newc = sample_usb_bundle("UnifiedNewc", "1.0.0");
+    bundle_newc.bundle_dir = root.clone();
+    bundle_newc.initramfs_path = Some(newc_ir.clone());
+    bundle_newc.rootfs_tar_sha256 = None;
+    match resolve_bundle_rootfs_source(&root, &bundle_newc, None)
+        .expect("SVR4 newc initramfs must be accepted")
+    {
+        crate::path_a::RootfsSource::InitramfsCpioZst { path, .. } => assert_eq!(path, newc_ir),
+        other => panic!("expected InitramfsCpioZst, got {other:?}"),
+    }
+}

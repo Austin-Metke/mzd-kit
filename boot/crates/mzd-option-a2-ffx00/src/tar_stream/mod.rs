@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pure-safe, zero-dependency streaming POSIX USTAR `.tar` archiver, extractor, and canonical
-//! directory-tree SHA-256 verifier for FAT32-safe `mmcblk0p1` (`/tmp/mnt/resources`) backup
-//! and 100% file-identical restore (`MZD_RECOVERY/p1-backup.tar`).
+//! Pure-safe streaming POSIX USTAR `.tar` archiver/extractor, multi-frame `.cpio.zst` /
+//! SVR4 `newc` CPIO extractor, and canonical directory-tree SHA-256 verifier for FAT32-safe
+//! `mmcblk0p1` (`/tmp/mnt/resources`) backup/restore and unified OS rootfs installation.
 //!
 //! Safety & embedded guarantees:
-//! - `#![forbid(unsafe_code)]`, zero external crate dependencies.
+//! - `#![forbid(unsafe_code)]` pure-Rust implementation (tar/tree paths use `std` only; unified
+//!   `.cpio.zst` decoding uses pure-Rust `ruzstd`).
 //! - Uses a fixed 64 KiB heap buffer (never allocates large buffers on Stock 3.0.35 128 KiB stacks).
 //! - Streams deterministic sorted directory trees into a single `.tar` file so FAT32 USB/SD
 //!   scratch drives never mangle Unix permissions, symlinks, long filenames, or case sensitivity.
@@ -17,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+mod cpio_reader;
 mod cpio_sink;
 mod cpio_zst;
 mod extract;
@@ -36,7 +38,7 @@ pub use archive::{archive_dir_to_tar, archive_dir_to_tar_with_policy, verify_tar
 pub use cpio_zst::{
     CpioZstExtractReport, MAX_CPIO_ZST_COMPRESSED_BYTES, MAX_CPIO_ZST_UNCOMPRESSED_BYTES,
     MAX_INITRAMFS_FRAMES, MAX_ZSTD_WINDOW_BYTES, extract_cpio_zst_to_dir_with_writeback,
-    verify_cpio_zst_file,
+    has_cpio_zst_or_newc_magic, verify_cpio_zst_file,
 };
 pub use extract::{
     extract_tar_to_dir, extract_tar_to_dir_with_policy, extract_tar_to_dir_with_writeback,

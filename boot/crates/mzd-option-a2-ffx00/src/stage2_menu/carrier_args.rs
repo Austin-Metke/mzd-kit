@@ -198,6 +198,15 @@ pub fn resolve_bundle_rootfs_source(
             && !m.file_type().is_symlink()
             && m.file_type().is_file()
         {
+            let is_extractable = crate::tar_stream::has_cpio_zst_or_newc_magic(&ir_cand)
+                .map_err(|e| format!("failed to inspect initramfs {}: {e}", ir_cand.display()))?;
+            if !is_extractable {
+                return Err(format!(
+                    "USB bundle {} has no rootfs.tar or rootfs/ directory, and initramfs {} is not an extractable zstd or SVR4 newc CPIO archive (live-only gzip/lz4/xz sticks cannot be installed to eMMC)",
+                    bundle_root.display(),
+                    ir_cand.display()
+                ));
+            }
             let sha = bundle
                 .initramfs_sha256
                 .as_deref()

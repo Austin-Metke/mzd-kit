@@ -4,15 +4,16 @@
 
 #![forbid(unsafe_code)]
 
+use super::cpio_reader::{BoundedCpioReader, PeekSource, ProgressTracker};
 use super::cpio_sink::{CpioSink, DiskExtractor, VerifySink};
-use super::pipeline::PipelinedSha256;
 use super::writeback::{OsWritebackBackend, WritebackBackend, WritebackPacer};
-use super::{BUF_IO_CAPACITY, MAX_LONG_NAME_BYTES, SHA256_POOL_SLOTS, TarWritebackMode};
+use super::{MAX_LONG_NAME_BYTES, TarWritebackMode};
 use crate::OptionA2Error;
 use crate::sha256::Digest;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
+use std::cell::Cell;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::Read;
 use std::path::Path;
 
 /// Hard uncompressed decompression-bomb ceiling for unified OS initramfs extraction (`128 MiB`).
@@ -148,258 +149,24 @@ fn validate_archive_regular_file(archive_path: &Path) -> Result<u64, OptionA2Err
     Ok(len)
 }
 
-struct HashingRawReader<R: Read> {
-    inner: R,
-    hasher: PipelinedSha256,
-    hashed_bytes: u64,
-}
-
-impl<R: Read> HashingRawReader<R> {
-    fn new(inner: R) -> Self {
-        Self {
-            inner,
-            hasher: PipelinedSha256::new(SHA256_POOL_SLOTS),
-            hashed_bytes: 0,
+/// Quick fail-closed header check returning `true` iff `path` begins with RFC 8878 Zstandard
+/// magic (`28 b5 2f fd`) or SVR4 `newc`/`crc` CPIO magic (`070701` / `070702`).
+pub fn has_cpio_zst_or_newc_magic(path: &Path) -> Result<bool, OptionA2Error> {
+    let mut f =
+        File::open(path).map_err(|e| OptionA2Error::Io(format!("open {}: {e}", path.display())))?;
+    let mut head = [0u8; 6];
+    let mut filled = 0usize;
+    while filled < head.len() {
+        let n = f
+            .read(&mut head[filled..])
+            .map_err(|e| OptionA2Error::Io(format!("read {}: {e}", path.display())))?;
+        if n == 0 {
+            break;
         }
+        filled += n;
     }
-
-    fn finalize(self) -> Result<(Digest, u64), OptionA2Error> {
-        let total = self.hashed_bytes;
-        let digest = self.hasher.finalize()?;
-        Ok((digest, total))
-    }
-}
-
-impl<R: Read> Read for HashingRawReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if n > 0 {
-            self.hasher
-                .update(&buf[..n])
-                .map_err(|e| io::Error::other(e.to_string()))?;
-            self.hashed_bytes = self.hashed_bytes.saturating_add(n as u64);
-        }
-        Ok(n)
-    }
-}
-
-struct PeekSource<R: Read> {
-    inner: BufReader<HashingRawReader<R>>,
-    stash: [u8; 8],
-    stash_pos: usize,
-    stash_len: usize,
-    consumed_bytes: u64,
-}
-
-impl<R: Read> PeekSource<R> {
-    fn new(reader: R) -> Self {
-        Self {
-            inner: BufReader::with_capacity(BUF_IO_CAPACITY, HashingRawReader::new(reader)),
-            stash: [0u8; 8],
-            stash_pos: 0,
-            stash_len: 0,
-            consumed_bytes: 0,
-        }
-    }
-
-    fn compact_stash(&mut self) {
-        if self.stash_pos > 0 {
-            let rem = self.stash_len - self.stash_pos;
-            self.stash.copy_within(self.stash_pos..self.stash_len, 0);
-            self.stash_pos = 0;
-            self.stash_len = rem;
-        }
-    }
-
-    fn peek_up_to(&mut self, want: usize) -> Result<&[u8], OptionA2Error> {
-        let target = want.min(self.stash.len());
-        self.compact_stash();
-        while self.stash_len < target {
-            let n = self
-                .inner
-                .read(&mut self.stash[self.stash_len..target])
-                .map_err(|e| OptionA2Error::Io(format!("initramfs read failed: {e}")))?;
-            if n == 0 {
-                break;
-            }
-            self.stash_len += n;
-        }
-        Ok(&self.stash[self.stash_pos..self.stash_len])
-    }
-
-    fn skip_nul_bytes(&mut self) -> Result<u64, OptionA2Error> {
-        let mut skipped = 0u64;
-        loop {
-            while self.stash_pos < self.stash_len && self.stash[self.stash_pos] == 0 {
-                self.stash_pos += 1;
-                self.consumed_bytes = self.consumed_bytes.saturating_add(1);
-                skipped = skipped.saturating_add(1);
-            }
-            if self.stash_pos < self.stash_len {
-                return Ok(skipped);
-            }
-            self.stash_pos = 0;
-            self.stash_len = 0;
-            let n = self
-                .inner
-                .read(&mut self.stash)
-                .map_err(|e| OptionA2Error::Io(format!("initramfs pad read failed: {e}")))?;
-            if n == 0 {
-                return Ok(skipped);
-            }
-            self.stash_len = n;
-        }
-    }
-
-    fn consumed_bytes(&self) -> u64 {
-        self.consumed_bytes
-    }
-
-    fn finalize(self) -> Result<(Digest, u64), OptionA2Error> {
-        self.inner.into_inner().finalize()
-    }
-}
-
-impl<R: Read> Read for PeekSource<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        if self.stash_pos < self.stash_len {
-            let avail = self.stash_len - self.stash_pos;
-            let take = avail.min(buf.len());
-            buf[..take].copy_from_slice(&self.stash[self.stash_pos..self.stash_pos + take]);
-            self.stash_pos += take;
-            if self.stash_pos == self.stash_len {
-                self.stash_pos = 0;
-                self.stash_len = 0;
-            }
-            self.consumed_bytes = self.consumed_bytes.saturating_add(take as u64);
-            return Ok(take);
-        }
-        let n = self.inner.read(buf)?;
-        self.consumed_bytes = self.consumed_bytes.saturating_add(n as u64);
-        Ok(n)
-    }
-}
-
-pub(super) struct BoundedCpioReader<'a, R: Read> {
-    inner: &'a mut R,
-    buf: Vec<u8>,
-    pos: usize,
-    len: usize,
-    budget_used: &'a mut u64,
-    budget_max: u64,
-}
-
-impl<'a, R: Read> BoundedCpioReader<'a, R> {
-    fn new(inner: &'a mut R, budget_used: &'a mut u64, budget_max: u64, buf_len: usize) -> Self {
-        Self {
-            inner,
-            buf: vec![0u8; buf_len],
-            pos: 0,
-            len: 0,
-            budget_used,
-            budget_max,
-        }
-    }
-
-    fn charge_bytes(&mut self, n: usize) -> Result<(), OptionA2Error> {
-        let next = self
-            .budget_used
-            .checked_add(n as u64)
-            .ok_or_else(|| OptionA2Error::IntegrityMismatch("uncompressed size overflow".into()))?;
-        if next > self.budget_max {
-            return Err(OptionA2Error::IntegrityMismatch(format!(
-                "initramfs uncompressed payload exceeds {} byte safety cap",
-                self.budget_max
-            )));
-        }
-        *self.budget_used = next;
-        Ok(())
-    }
-
-    fn refill(&mut self) -> Result<usize, OptionA2Error> {
-        self.pos = 0;
-        let n = self.inner.read(&mut self.buf).map_err(|e| {
-            OptionA2Error::IntegrityMismatch(format!("initramfs decode failed: {e}"))
-        })?;
-        self.len = n;
-        if n > 0 {
-            self.charge_bytes(n)?;
-        }
-        Ok(n)
-    }
-
-    fn read_chunk(&mut self, out: &mut [u8]) -> Result<usize, OptionA2Error> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        if self.pos < self.len {
-            let avail = self.len - self.pos;
-            let take = avail.min(out.len());
-            out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
-            self.pos += take;
-            return Ok(take);
-        }
-        let n = self.inner.read(out).map_err(|e| {
-            OptionA2Error::IntegrityMismatch(format!("initramfs decode failed: {e}"))
-        })?;
-        if n > 0 {
-            self.charge_bytes(n)?;
-        }
-        Ok(n)
-    }
-
-    pub(super) fn read_exact_required(
-        &mut self,
-        out: &mut [u8],
-        ctx: &str,
-    ) -> Result<(), OptionA2Error> {
-        let mut off = 0usize;
-        while off < out.len() {
-            let n = self.read_chunk(&mut out[off..])?;
-            if n == 0 {
-                return Err(OptionA2Error::IntegrityMismatch(format!(
-                    "truncated CPIO stream while reading {ctx}"
-                )));
-            }
-            off += n;
-        }
-        Ok(())
-    }
-
-    pub(super) fn skip_align4(&mut self, unaligned: usize) -> Result<(), OptionA2Error> {
-        let rem = unaligned & 3;
-        if rem != 0 {
-            let mut pad = [0u8; 4];
-            self.read_exact_required(&mut pad[..4 - rem], "4-byte alignment pad")?;
-        }
-        Ok(())
-    }
-
-    fn skip_nuls_until_data_or_eof(&mut self) -> Result<bool, OptionA2Error> {
-        loop {
-            while self.pos < self.len && self.buf[self.pos] == 0 {
-                self.pos += 1;
-            }
-            if self.pos < self.len {
-                return Ok(true);
-            }
-            if self.refill()? == 0 {
-                return Ok(false);
-            }
-        }
-    }
-
-    fn assert_no_buffered_bytes(&self) -> Result<(), OptionA2Error> {
-        if self.pos < self.len {
-            return Err(OptionA2Error::IntegrityMismatch(
-                "unexpected buffered lookahead bytes in raw CPIO member".to_string(),
-            ));
-        }
-        Ok(())
-    }
+    Ok((filled >= 4 && head[..4] == ZSTD_FRAME_MAGIC)
+        || (filled >= 6 && (head == CPIO_NEWC_MAGIC || head == CPIO_CRC_MAGIC)))
 }
 
 pub(super) struct CpioHeader {
@@ -463,9 +230,10 @@ fn read_cpio_header<R: Read>(
     Ok((hdr, name))
 }
 
-fn read_one_cpio_archive<R: Read, B: WritebackBackend>(
+fn read_one_cpio_archive<R: Read, B: WritebackBackend, F: FnMut(u64, u64)>(
     reader: &mut BoundedCpioReader<'_, R>,
     sink: &mut CpioSink<'_, B>,
+    progress: &mut ProgressTracker<'_, F>,
 ) -> Result<(), OptionA2Error> {
     loop {
         let (hdr, raw_name) = read_cpio_header(reader)?;
@@ -479,16 +247,17 @@ fn read_one_cpio_archive<R: Read, B: WritebackBackend>(
             sink.on_trailer();
             return Ok(());
         }
-        sink.apply_entry(reader, &hdr, &raw_name)?;
+        sink.apply_entry(reader, &hdr, &raw_name, progress)?;
     }
 }
 
-fn decode_zstd_frame<R: Read, B: WritebackBackend>(
-    source: &mut PeekSource<R>,
+fn decode_zstd_frame<R: Read, B: WritebackBackend, F: FnMut(u64, u64)>(
+    source: &mut PeekSource<'_, R>,
     max_window: u64,
     uncompressed_bytes: &mut u64,
     max_uncompressed: u64,
     sink: &mut CpioSink<'_, B>,
+    progress: &mut ProgressTracker<'_, F>,
 ) -> Result<(), OptionA2Error> {
     let mut frame_dec = FrameDecoder::new();
     frame_dec.set_max_window_size(max_window);
@@ -507,7 +276,7 @@ fn decode_zstd_frame<R: Read, B: WritebackBackend>(
             BoundedCpioReader::new(&mut dec, uncompressed_bytes, max_uncompressed, 4096);
         let mut archives_in_frame = 0usize;
         while cpio_reader.skip_nuls_until_data_or_eof()? {
-            read_one_cpio_archive(&mut cpio_reader, sink)?;
+            read_one_cpio_archive(&mut cpio_reader, sink, progress)?;
             archives_in_frame += 1;
         }
         if archives_in_frame == 0 {
@@ -542,7 +311,7 @@ fn run_cpio_zst_stream<B, F>(
     max_uncompressed: u64,
     max_window: u64,
     sink: &mut CpioSink<'_, B>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<CpioZstExtractReport, OptionA2Error>
 where
     B: WritebackBackend,
@@ -550,11 +319,13 @@ where
 {
     let file = File::open(archive_path)
         .map_err(|e| OptionA2Error::Io(format!("open {}: {e}", archive_path.display())))?;
-    let mut source = PeekSource::new(file);
+    let compressed_consumed = Cell::new(0u64);
+    let mut source = PeekSource::new(file, &compressed_consumed);
+    let mut progress = ProgressTracker::new(&compressed_consumed, total_archive_bytes, on_progress);
     let mut uncompressed_bytes = 0u64;
     let mut frame_count = 0usize;
 
-    on_progress(0, total_archive_bytes);
+    progress.emit_start();
 
     loop {
         source.skip_nul_bytes()?;
@@ -575,13 +346,14 @@ where
                 &mut uncompressed_bytes,
                 max_uncompressed,
                 sink,
+                &mut progress,
             )?;
         } else if magic.len() >= 6
             && (magic[..6] == CPIO_NEWC_MAGIC || magic[..6] == CPIO_CRC_MAGIC)
         {
             let mut raw_reader =
                 BoundedCpioReader::new(&mut source, &mut uncompressed_bytes, max_uncompressed, 0);
-            read_one_cpio_archive(&mut raw_reader, sink)?;
+            read_one_cpio_archive(&mut raw_reader, sink, &mut progress)?;
             raw_reader.assert_no_buffered_bytes()?;
         } else {
             return Err(OptionA2Error::InvalidInput(format!(
@@ -589,10 +361,7 @@ where
                 source.consumed_bytes()
             )));
         }
-        let prog = source
-            .consumed_bytes()
-            .min(total_archive_bytes.saturating_sub(1));
-        on_progress(prog, total_archive_bytes);
+        progress.emit_midstream();
     }
 
     if frame_count == 0 {
@@ -602,9 +371,7 @@ where
         )));
     }
 
-    let consumed = source.consumed_bytes();
-    let (extracted_files, extracted_bytes, hardlinks_linked) =
-        sink.finish(consumed, &mut on_progress);
+    let (extracted_files, extracted_bytes, hardlinks_linked) = sink.finish(&mut progress);
     let (archive_sha256, archive_bytes) = source.finalize()?;
     if let Some(exp) = expected_sha256.filter(|exp| archive_sha256 != *exp) {
         return Err(OptionA2Error::IntegrityMismatch(format!(
@@ -612,7 +379,7 @@ where
             archive_path.display()
         )));
     }
-    on_progress(total_archive_bytes, total_archive_bytes);
+    progress.emit_complete();
 
     Ok(CpioZstExtractReport {
         archive_sha256,

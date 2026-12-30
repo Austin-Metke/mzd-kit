@@ -708,3 +708,170 @@ fn stage_os_into_dir_with_initramfs_cpio_zst_records_initramfs_sha_and_preserves
         b"GUEST_ELF_PAYLOAD"
     );
 }
+
+#[test]
+fn single_frame_multifile_cpio_zst_emits_monotonic_mid_frame_progress() {
+    let tmp = TempDir::new("midframe-progress");
+    let mut cpio = Vec::new();
+    push_newc(&mut cpio, 1, CPIO_MODE_DIR, 2, "usr/share/blobs", &[]);
+    // Generate 6 files of 512 KiB (3 MiB total > 2 MiB wlog=21 zstd window) of pseudo-random
+    // bytes so ruzstd's streaming window drains across multiple blocks and emits genuinely
+    // increasing mid-frame compressed-byte progress ticks strictly inside (0, total).
+    let mut state: u32 = 0x1357_9BDF;
+    for idx in 0..6u32 {
+        let mut payload = vec![0u8; 512 * 1024];
+        for b in &mut payload {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *b = (state & 0xFF) as u8;
+        }
+        let name = format!("usr/share/blobs/chunk-{idx}.bin");
+        push_newc(&mut cpio, 100 + idx, 0o100_644, 1, &name, &payload);
+    }
+    push_trailer(&mut cpio);
+
+    let single_frame = try_compress_with_zstd_cli(&cpio)
+        .unwrap_or_else(|| build_raw_zstd_frame(&cpio, Some(7 << 3)));
+    let archive_path = tmp.path().join("single-frame.cpio.zst");
+    fs::write(&archive_path, &single_frame).unwrap();
+    let total = single_frame.len() as u64;
+
+    for (label, mode) in [
+        ("disabled", TarWritebackMode::Disabled),
+        ("incremental", TarWritebackMode::Incremental),
+    ] {
+        let dst = tmp.path().join(format!("out-{label}"));
+        let mut ticks = Vec::new();
+        let rep =
+            extract_cpio_zst_to_dir_with_writeback(&archive_path, &dst, None, mode, |done, tot| {
+                ticks.push((done, tot))
+            })
+            .expect("single-frame multi-file extract must succeed");
+        assert_eq!(rep.frame_count, 1);
+        assert_eq!(rep.extracted_files, 6);
+        assert_eq!(ticks.first().copied(), Some((0, total)));
+        assert_eq!(ticks.last().copied(), Some((total, total)));
+        assert!(
+            ticks
+                .windows(2)
+                .all(|w| w[0].0 <= w[1].0 && w[0].1 == total),
+            "{label}: progress must be monotonic: {ticks:?}"
+        );
+        let mut distinct_mid: Vec<u64> = ticks
+            .iter()
+            .map(|(d, _)| *d)
+            .filter(|&d| d > 0 && d < total)
+            .collect();
+        distinct_mid.dedup();
+        assert!(
+            distinct_mid.len() >= 2,
+            "{label}: expected >= 2 distinct mid-frame progress ticks in (0, {total}), got {ticks:?}"
+        );
+    }
+}
+
+#[test]
+fn verify_cpio_zst_rejects_symlink_ancestor_and_path_kind_conflicts() {
+    type ConflictEntry<'a> = (u32, u32, u32, &'a str, &'a [u8]);
+    let tmp = TempDir::new("verify-conflicts");
+
+    let cases: [(&str, Vec<ConflictEntry<'_>>); 8] = [
+        (
+            "symlink-ancestor",
+            vec![
+                (1, 0o120_777, 1, "foo", b"etc"),
+                (2, 0o100_644, 1, "foo/passwd", b"x"),
+            ],
+        ),
+        (
+            "file-ancestor",
+            vec![
+                (1, 0o100_644, 1, "foo", b"regular"),
+                (2, 0o100_644, 1, "foo/bar", b"x"),
+            ],
+        ),
+        (
+            "dir-over-file",
+            vec![
+                (1, 0o100_644, 1, "etc/item", b"regular"),
+                (2, CPIO_MODE_DIR, 2, "etc/item", b""),
+            ],
+        ),
+        (
+            "dir-over-symlink",
+            vec![
+                (1, 0o120_777, 1, "etc/item", b"target"),
+                (2, CPIO_MODE_DIR, 2, "etc/item", b""),
+            ],
+        ),
+        (
+            "file-over-dir",
+            vec![
+                (1, CPIO_MODE_DIR, 2, "etc/sub", b""),
+                (2, 0o100_644, 1, "etc/sub", b"x"),
+            ],
+        ),
+        (
+            "symlink-over-dir",
+            vec![
+                (1, CPIO_MODE_DIR, 2, "etc/sub", b""),
+                (2, 0o120_777, 1, "etc/sub", b"other"),
+            ],
+        ),
+        (
+            "benign-dev-through-symlink-parent",
+            vec![
+                (1, 0o120_777, 1, "dev", b"tmp"),
+                // Encoded below with rdev=1:3 via RawNewc; sentinel mode 0o020_666 handled below
+                (2, 0o020_666, 1, "dev/null", b""),
+            ],
+        ),
+        (
+            "hardlink-target-overwritten-by-symlink",
+            vec![
+                (10, 0o100_644, 2, "etc/hl-a", b""),
+                (11, 0o120_777, 1, "etc/hl-a", b"other"),
+                (10, 0o100_644, 2, "etc/hl-b", b"payload"),
+            ],
+        ),
+    ];
+
+    for (name, entries) in cases {
+        let mut cpio = Vec::new();
+        for (ino, mode, nlink, path, data) in entries {
+            let (rmaj, rmin) = if mode == 0o020_666 { (1, 3) } else { (0, 0) };
+            push_raw_newc_entry(
+                &mut cpio,
+                RawNewc {
+                    ino,
+                    mode,
+                    nlink,
+                    rdevmajor: rmaj,
+                    rdevminor: rmin,
+                    name: path,
+                    data,
+                },
+            );
+        }
+        push_trailer(&mut cpio);
+        let p = tmp.path().join(format!("{name}.cpio.zst"));
+        fs::write(&p, build_raw_zstd_frame(&cpio, None)).unwrap();
+
+        assert!(
+            verify_cpio_zst_file(&p, None).is_err(),
+            "verify_cpio_zst_file must reject `{name}`"
+        );
+        assert!(
+            extract_cpio_zst_to_dir_with_writeback(
+                &p,
+                &tmp.path().join(format!("extract-{name}")),
+                None,
+                TarWritebackMode::Disabled,
+                |_, _| {},
+            )
+            .is_err(),
+            "extract_cpio_zst_to_dir_with_writeback must also reject `{name}`"
+        );
+    }
+}
