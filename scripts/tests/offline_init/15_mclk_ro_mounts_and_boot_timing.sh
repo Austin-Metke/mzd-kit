@@ -118,6 +118,8 @@ if [ -f "$P0026" ] \
     && grep -Fq 'wlvif->bss_type != BSS_TYPE_STA_BSS' "$P0026" \
     && grep -Fq 'static bool prefer_mr      = true;' "$P0026" \
     && grep -Fq 'WL1271_FLAG_MR_FW_FALLBACK' "$P0026" \
+    && grep -Fq 'wl12xx_ap_active_scan_max_dwell_us' "$P0026" \
+    && grep -Fq 'WL12XX_AP_SCAN_GUARD_AND_OVERHEAD_US' "$P0026" \
     && grep -Fq 'int max_ch = wl->ap_count ? 1 : WL1271_SCAN_MAX_CHANNELS;' "$P0026" \
     && grep -Fq 'if (passive && wl->ap_count)' "$P0026" \
     && grep -Fq 'use_split_scan = wl->conf.scan.split_scan_timeout && !wl->ap_count;' "$P0026" \
@@ -125,7 +127,7 @@ if [ -f "$P0026" ] \
     && grep -Fq '13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9' "${REPO_DIR}/bsp/scripts/build-bookworm-sysroot.sh" \
     && grep -Fq '13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9' "${REPO_DIR}/bsp/scripts/lib/base-image-container-pack.sh" \
     && grep -Fq 'wl128x-fw5/wl128x-fw-5-mr.bin' "${REPO_DIR}/bsp/scripts/lib/base-image-deps.sh"; then
-    pass "WL128x Multi-Role Wi-Fi (21p-2): kernel 0026 (DRAM budget, cold-boot BT coex OCP init, AP TX power guard, AP sta_statistics guard, prefer_mr+fallback, AP 1ch/no-passive/no-split scan) + wl128x-fw-5-mr.bin SHA-256 staging verified"
+    pass "WL128x Multi-Role Wi-Fi (21p-2): kernel 0026 (DRAM budget, cold-boot BT coex OCP init, AP TX power guard, AP sta_statistics guard, prefer_mr+fallback, AP 1ch/no-passive/no-split/dwell-clamp scan) + wl128x-fw-5-mr.bin SHA-256 staging verified"
 else
     fail "WL128x Multi-Role Wi-Fi (21p-2): patch 0026 (${p26_hits} refs) or wl128x-fw-5-mr.bin staging markers missing!"
 fi

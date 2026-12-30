@@ -32,18 +32,27 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
    absent on disk and syncing wl->last_vif_count before WLCORE_STATE_OFF
    firmware initialization.
 
-4. AP-active split-scan starvation and multi-channel normal-scan stalls:
+4. AP-active split-scan starvation, multi-channel normal-scan stalls, and
+   associated-STA post-beacon scan dwell livelock:
    wl12xx_scan_send() unconditionally set WL1271_SCAN_OPT_SPLIT_SCAN (0x2),
    causing firmware TriggeredScanConfigureParam (0x1ed8a) to wait for a STA
    TX trigger that never fires while an AP VIF is active. Clear SPLIT_SCAN
    and set trigger->timeout to 0 whenever wl->ap_count > 0 so concurrent
    AP plus scan and AP plus STA scans take the normal-scan path cleanly.
    Because normal-scan executes all cmd->params.n_ch channels in a single
-   uninterrupted block between AP beacons (n_ch * 30 ms must fit inside the
-   AP beacon interval, 40.96 ms at BI=40), also cap wl1271_get_scan_channels()
+   uninterrupted block between AP beacons, cap wl1271_get_scan_channels()
    to 1 active channel per CMD_SCAN when wl->ap_count > 0 (wl1271_scan_stm()
    already steps remaining channels via wl->scan.scanned_ch) and skip
-   passive/DFS channels whose 100 ms dwell exceeds BI=40.
+   passive/DFS channels whose 100 ms dwell exceeds short AP beacon intervals.
+   When any station is associated to the AP, multi-role firmware also defers
+   scans by a hardcoded 25,000 us after every AP beacon, leaving only
+   (ap_bi_us - 25,000 us) before the next one-shot AP beacon event (15,960 us
+   at BI=40 = 40,960 us), which livelocks upstream's 30,000 us active max
+   dwell until the 30 s scan watchdog fires. Dynamically clamp active
+   max_duration (and min_duration <= max_duration) against the minimum active
+   AP beacon interval minus 31,000 us (25,000 us guard + 6,000 us suspend
+   margin -> 9,960 us at BI=40, 6,000 us floor for tiny beacon intervals,
+   leaving standard BI=100 at upstream 30,000 us untouched).
 
 5. Cold-boot Bluetooth RF lockout on single-antenna WL1285Q multi-role:
    wl128x-fw-5-mr.bin is built without SoftGemini 3.0 (ACX[21] ACX_SG_ENABLE
@@ -187,23 +196,82 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  
 --- a/drivers/net/wireless/ti/wl12xx/scan.c
 +++ b/drivers/net/wireless/ti/wl12xx/scan.c
-@@ -18,9 +18,22 @@
+@@ -10,6 +10,45 @@
+ #include "../wlcore/debug.h"
+ #include "../wlcore/tx.h"
+ 
++#define WL12XX_AP_SCAN_GUARD_AND_OVERHEAD_US	31000
++#define WL12XX_AP_SCAN_MIN_DWELL_FLOOR_US	6000
++
++static u32 wl12xx_ap_active_scan_max_dwell_us(struct wl1271 *wl,
++					      u32 default_max_us)
++{
++	struct wl12xx_vif *ap_vif;
++	u32 min_bi_us = U32_MAX;
++	u32 budget_us;
++
++	wl12xx_for_each_wlvif_ap(wl, ap_vif) {
++		u32 bi = ap_vif->beacon_int ? ap_vif->beacon_int :
++			 WL1271_DEFAULT_BEACON_INT;
++		u32 bi_us = ieee80211_tu_to_usec(min_t(u32, bi, U16_MAX));
++
++		if (bi_us < min_bi_us)
++			min_bi_us = bi_us;
++	}
++	if (min_bi_us == U32_MAX)
++		min_bi_us = ieee80211_tu_to_usec(WL1271_DEFAULT_BEACON_INT);
++
++	/*
++	 * Multi-role firmware defers active scans by 25,000 us after each AP
++	 * beacon whenever any station is associated, leaving
++	 * (ap_bi_us - 25,000 us) before the next one-shot AP beacon event.
++	 * Reserve 25,000 us plus 6,000 us suspend/switch overhead (31,000 us
++	 * total) so short AP beacon intervals (for example BI=40 = 40,960 us
++	 * -> 9,960 us) never livelock while standard BI=100 (102,400 us)
++	 * keeps the upstream 30,000 us dwell untouched.
++	 */
++	if (min_bi_us > WL12XX_AP_SCAN_GUARD_AND_OVERHEAD_US +
++			WL12XX_AP_SCAN_MIN_DWELL_FLOOR_US)
++		budget_us = min_bi_us - WL12XX_AP_SCAN_GUARD_AND_OVERHEAD_US;
++	else
++		budget_us = WL12XX_AP_SCAN_MIN_DWELL_FLOOR_US;
++
++	return min(default_max_us, budget_us);
++}
++
+ static int wl1271_get_scan_channels(struct wl1271 *wl,
+ 				    struct cfg80211_scan_request *req,
+ 				    struct basic_scan_channel_params *channels,
+@@ -18,9 +57,35 @@
  	struct conf_scan_settings *c = &wl->conf.scan;
  	int i, j;
  	u32 flags;
 +	int max_ch = wl->ap_count ? 1 : WL1271_SCAN_MAX_CHANNELS;
++	u32 active_min_dwell = c->min_dwell_time_active;
++	u32 active_max_dwell = c->max_dwell_time_active;
 +
 +	/*
 +	 * While an AP VIF is active (for example BI=40 = 40.96 ms SoftAP),
 +	 * normal-scan executes all cmd->params.n_ch channels in a single
 +	 * uninterrupted block between AP beacons. Cap to 1 active channel
-+	 * per CMD_SCAN (30 ms max dwell < 40.96 ms beacon interval; the
-+	 * scan state machine already steps remaining channels via
-+	 * wl->scan.scanned_ch) and skip passive/DFS channels whose 100 ms
-+	 * dwell exceeds the AP beacon interval and stalls the scan watchdog.
++	 * per CMD_SCAN (the scan state machine already steps remaining
++	 * channels via wl->scan.scanned_ch), clamp active dwell to fit
++	 * after the firmware post-beacon STA-servicing guard, and skip
++	 * passive/DFS channels whose 100 ms dwell exceeds the AP beacon
++	 * interval and stalls the scan watchdog.
 +	 */
 +	if (passive && wl->ap_count)
 +		return 0;
++
++	if (!passive && wl->ap_count) {
++		active_max_dwell = wl12xx_ap_active_scan_max_dwell_us(
++			wl, active_max_dwell);
++		if (active_min_dwell > active_max_dwell)
++			active_min_dwell = active_max_dwell;
++		wl1271_debug(DEBUG_SCAN,
++			     "AP active scan dwell: min=%u max=%u",
++			     active_min_dwell, active_max_dwell);
++	}
  
  	for (i = 0, j = 0;
 -	     i < req->n_channels && j < WL1271_SCAN_MAX_CHANNELS;
@@ -211,7 +279,19 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  	     i++) {
  		flags = req->channels[i]->flags;
  
-@@ -86,6 +99,7 @@
+@@ -49,9 +114,9 @@
+ 
+ 			if (!passive) {
+ 				channels[j].min_duration =
+-					cpu_to_le32(c->min_dwell_time_active);
++					cpu_to_le32(active_min_dwell);
+ 				channels[j].max_duration =
+-					cpu_to_le32(c->max_dwell_time_active);
++					cpu_to_le32(active_max_dwell);
+ 			} else {
+ 				channels[j].min_duration =
+ 					cpu_to_le32(c->dwell_time_passive);
+@@ -86,6 +151,7 @@
  	struct wl1271_cmd_trigger_scan_to *trigger;
  	int ret;
  	u16 scan_options = 0;
@@ -219,7 +299,7 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  
  	/* skip active scans if we don't have SSIDs */
  	if (!passive && wl->scan.req->n_ssids == 0)
-@@ -98,7 +112,9 @@
+@@ -98,7 +164,9 @@
  		goto out;
  	}
  
@@ -230,7 +310,7 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  		scan_options |= WL1271_SCAN_OPT_SPLIT_SCAN;
  
  	if (passive)
-@@ -152,7 +168,8 @@
+@@ -152,7 +220,8 @@
  		goto out;
  	}
  
