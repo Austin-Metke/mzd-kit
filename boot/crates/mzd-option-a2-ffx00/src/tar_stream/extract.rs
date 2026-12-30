@@ -211,7 +211,7 @@ fn decode_entry(
     })
 }
 
-fn open_extracted_file(target_path: &Path, mode: u32) -> Result<File, OptionA2Error> {
+pub(super) fn open_extracted_file(target_path: &Path, mode: u32) -> Result<File, OptionA2Error> {
     match OpenOptions::new()
         .write(true)
         .create_new(true)

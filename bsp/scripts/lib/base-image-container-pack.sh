@@ -321,7 +321,7 @@ if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
   INITRAMFS_OUT="$INITRAMFS_RAW_OUT"
   pack_repro_cpio > "$INITRAMFS_RAW_OUT"
   if command -v zstd >/dev/null 2>&1; then
-    zstd -19 -T1 -f -q "$INITRAMFS_RAW_OUT" -o "/preview/initramfs-${IMAGE_TAG}-fastboot.cpio.zst"
+    zstd -19 -T1 --zstd=wlog=21 -f -q "$INITRAMFS_RAW_OUT" -o "/preview/initramfs-${IMAGE_TAG}-fastboot.cpio.zst"
     rm -f "$INITRAMFS_RAW_OUT"
     INITRAMFS_OUT="/preview/initramfs-${IMAGE_TAG}-fastboot.cpio.zst"
   fi

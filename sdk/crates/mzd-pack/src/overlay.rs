@@ -577,3 +577,22 @@ pub fn append_overlay_to_initramfs(base_initramfs: &[u8], overlay_cpio: &[u8]) -
     combined.extend_from_slice(overlay_cpio);
     combined
 }
+
+/// Append a Linux `newc` CPIO overlay behind `base_initramfs`: when `base_initramfs` is Zstandard
+/// (`28 b5 2f fd`), compresses `overlay_cpio` deterministically (`zstd -19 -T1 --zstd=wlog=21`)
+/// and concatenates with zero gap (standard RFC 8878 multi-frame Zstd); otherwise falls back to
+/// 4-byte-aligned raw CPIO concatenation.
+pub fn append_compressed_overlay_to_initramfs(
+    base_initramfs: &[u8],
+    overlay_cpio: &[u8],
+) -> Result<Vec<u8>, PackError> {
+    if base_initramfs.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        let compressed = tar::compress_zstd_wlog21(overlay_cpio)?;
+        let mut combined = Vec::with_capacity(base_initramfs.len() + compressed.len());
+        combined.extend_from_slice(base_initramfs);
+        combined.extend_from_slice(&compressed);
+        Ok(combined)
+    } else {
+        Ok(append_overlay_to_initramfs(base_initramfs, overlay_cpio))
+    }
+}

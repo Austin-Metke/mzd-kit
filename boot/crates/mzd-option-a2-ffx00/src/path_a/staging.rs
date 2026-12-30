@@ -11,7 +11,8 @@ use super::{OsInstallSpec, PathAProgressPhase, RootfsSource, lerp_pct};
 use crate::sha256::{Digest, Sha256};
 use crate::tar_stream::{
     TarTreePolicy, TarWritebackMode, archive_dir_to_tar_with_policy,
-    extract_tar_to_dir_with_writeback, hash_dir_tree_with_policy,
+    extract_cpio_zst_to_dir_with_writeback, extract_tar_to_dir_with_writeback,
+    hash_dir_tree_with_policy,
 };
 use crate::{
     OptionA2Error, SECTOR_SIZE, extract_stock_components_from_ffx00,
@@ -370,6 +371,40 @@ fn stage_rootfs_payload(
                     );
                 })?;
             Ok((verify.tree_sha256, Some(ext.tar_sha256)))
+        }
+        RootfsSource::InitramfsCpioZst {
+            path,
+            expected_sha256,
+        } => {
+            // Direct streaming multi-frame Zstd + hardlink-preserving SVR4 newc CPIO extraction
+            // straight into `os[.next]/rootfs` with incremental `sync_file_range` writeback pacing.
+            let ext = extract_cpio_zst_to_dir_with_writeback(
+                path,
+                rootfs_dst,
+                *expected_sha256,
+                TarWritebackMode::Incremental,
+                |done, total| {
+                    on_progress(
+                        PathAProgressPhase::InstallingOs,
+                        lerp_pct(range.extract_start, range.extract_end, done, total),
+                    );
+                },
+            )?;
+            if ext.extracted_files == 0 {
+                return Err(OptionA2Error::InvalidInput(format!(
+                    "initramfs archive {} contains zero regular files",
+                    path.display()
+                )));
+            }
+            on_progress(PathAProgressPhase::Verifying, range.extract_end);
+            let verify =
+                hash_dir_tree_with_policy(rootfs_dst, TarTreePolicy::OsRootfs, |done, total| {
+                    on_progress(
+                        PathAProgressPhase::Verifying,
+                        lerp_pct(range.extract_end, range.verify_end, done, total),
+                    );
+                })?;
+            Ok((verify.tree_sha256, Some(ext.archive_sha256)))
         }
     }
 }

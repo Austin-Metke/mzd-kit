@@ -366,7 +366,11 @@ impl UsbBundleProbe {
                         "mzdd: suppressing USB bundle prompt (matches booted OS id={} version={} rootfs_tar_sha256={})",
                         bundle.id.as_deref().unwrap_or(""),
                         bundle.info.version,
-                        bundle.rootfs_tar_sha256.as_deref().unwrap_or(""),
+                        bundle
+                            .rootfs_tar_sha256
+                            .as_deref()
+                            .or(bundle.initramfs_sha256.as_deref())
+                            .unwrap_or(""),
                     );
                     if owned_mount {
                         #[cfg(target_os = "linux")]

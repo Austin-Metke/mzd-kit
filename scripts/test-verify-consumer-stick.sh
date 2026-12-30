@@ -166,6 +166,10 @@ if command -v zstd >/dev/null 2>&1; then
     "missing DT_NEEDED \`libdbus-1.so.3\`" "${TMP_ROOT}/bad-zstd-inner-cprxd"
   expect_pass "24c2. Backwards-compatible --require-zstd alias PASSES on valid zstd stick" \
     --require-zstd "${TMP_ROOT}/valid-zstd-concat"
+  expect_pass "24c3. Zero-gap 2-frame RFC 8878 zstd unified rootfs stick (no rootfs.tar) PASSES" \
+    "${TMP_ROOT}/valid-zstd-multiframe-no-rootfs"
+  expect_fail "24c4. Lobotomized cprxd in Frame 2 of zero-gap 2-frame zstd stick FAILS CLOSED" \
+    "ec884348-cd41-40a2-9727-575d50bf1fd3" "${TMP_ROOT}/bad-zstd-multiframe-frame2-cprxd"
 else
   echo "  [INFO] zstd CLI not installed in container; skipping zstd-decompression tests (24a-24c2)"
 fi

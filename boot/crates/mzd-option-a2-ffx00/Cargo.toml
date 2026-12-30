@@ -7,7 +7,7 @@ repository.workspace = true
 rust-version = "1.88"
 homepage = "https://aeharding.github.io/mzd-kit/"
 readme = "README.md"
-description = "Zero-dependency fail-closed /dev/ffx00 Two-Stage installer, verifier, 1-command bit-exact reverter, and PID-1 VIP keepalive flash-helper"
+description = "Pure-Rust fail-closed /dev/ffx00 Two-Stage installer, verifier, 1-command bit-exact reverter, and PID-1 VIP keepalive flash-helper"
 keywords = ["mazda", "automotive", "bootloader", "cpio", "embedded"]
 categories = ["embedded", "hardware-support", "os::linux-apis"]
 
@@ -20,9 +20,10 @@ name = "option-a2-ffx00"
 path = "src/main.rs"
 
 [dependencies]
-# Zero external dependencies: builds & tests offline on macOS, Linux, ARMv7 glibc, and static ARMv7 musl.
+# Pure-Rust dependency closure: builds & tests offline on macOS, Linux, ARMv7 glibc, and static ARMv7 musl.
 mzd-boot-layout = { path = "../mzd-boot-layout", version = "0.4.5" }
 mzd-boot-menu = { path = "../mzd-boot-menu", version = "0.4.5" }
+ruzstd = "0.9"
 
 [lints]
 workspace = true

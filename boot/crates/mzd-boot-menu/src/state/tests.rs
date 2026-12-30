@@ -1200,6 +1200,24 @@ fn same_os_release_and_non_release_dev_sha_transitions() {
     st_same_sha.installed_rootfs_sha256 = Some(sha_new.to_ascii_uppercase());
     assert_eq!(st_same_sha.upgrade_sha_transition(), None);
 
+    // Unified rootfs.tar-less USB bundle falls back cleanly to `initramfs_sha256`!
+    let mut usb_unified = usb_gl_dev.clone();
+    usb_unified.rootfs_tar_sha256 = None;
+    usb_unified.initramfs_sha256 = Some(sha_new.clone());
+    assert_eq!(
+        usb_unified.effective_rootfs_sha256(),
+        Some(sha_new.as_str())
+    );
+    let mut st_unified =
+        MenuState::new_main("v2.0.0", Some("Greenlight"), Some(usb_unified), true, true);
+    st_unified.installed_id = Some("greenlight".to_string());
+    st_unified.installed_version = Some("2.0.0".to_string());
+    st_unified.installed_rootfs_sha256 = Some(sha_old.clone());
+    assert_eq!(
+        st_unified.upgrade_sha_transition(),
+        Some(("fe329cde".to_string(), "aab38211".to_string()))
+    );
+
     // Versionless (None -> None) with distinct SHAs -> Some((old8, new8))
     let mut usb_verless = usb_gl_dev;
     usb_verless.version = None;

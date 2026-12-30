@@ -1917,7 +1917,14 @@ fn crate_base_minor_drift_warns_for_040_protocol_against_pre_040_base_and_missin
     assert!(msg.contains("beside `mzd-kit.lock`"), "got: {msg}");
 }
 
-fn make_mock_two_stage_base_tar(dir: &Path, stage1: &[u8], stage2_ov: &[u8]) -> PathBuf {
+fn make_mock_two_stage_base_tar_with_initramfs(
+    dir: &Path,
+    filename: &str,
+    ir_name: &str,
+    base_ir: &[u8],
+    stage1: &[u8],
+    stage2_ov: &[u8],
+) -> PathBuf {
     let mut zimage = vec![0xA5u8; 4096];
     zimage[36..40].copy_from_slice(&0x016F_2818u32.to_le_bytes());
     let mut dtb = vec![0u8; 64];
@@ -1934,34 +1941,47 @@ fn make_mock_two_stage_base_tar(dir: &Path, stage1: &[u8], stage2_ov: &[u8]) -> 
     dtb[40..44].copy_from_slice(&1u32.to_be_bytes());
     dtb[48..52].copy_from_slice(&2u32.to_be_bytes());
     dtb[52..56].copy_from_slice(&9u32.to_be_bytes());
+    let z_sha = Sha256::hash_bytes(&zimage).to_hex();
+    let d_sha = Sha256::hash_bytes(&dtb).to_hex();
+    let i_sha = Sha256::hash_bytes(base_ir).to_hex();
+    let s1_sha = Sha256::hash_bytes(stage1).to_hex();
+    let ov_sha = Sha256::hash_bytes(stage2_ov).to_hex();
+    let ir_member = format!("initramfs/{ir_name}");
+    let sums = format!(
+        "{d_sha}  dtb/imx6q-mazda-cmu-fastboot.dtb\n{i_sha}  {ir_member}\n{s1_sha}  stage1/mzd-stage1.bin\n{ov_sha}  stage2/stage2-overlay.cpio.gz\n{z_sha}  zImage\n"
+    );
+    let ir_tar_path = format!("mzd-kit-base-0.4.5/{ir_member}");
+    let tar_bytes = build_ustar_tar(&[
+        ("mzd-kit-base-0.4.5/SHA256SUMS", sums.as_bytes()),
+        ("mzd-kit-base-0.4.5/dtb/imx6q-mazda-cmu-fastboot.dtb", &dtb),
+        (ir_tar_path.as_str(), base_ir),
+        ("mzd-kit-base-0.4.5/stage1/mzd-stage1.bin", stage1),
+        (
+            "mzd-kit-base-0.4.5/stage2/stage2-overlay.cpio.gz",
+            stage2_ov,
+        ),
+        ("mzd-kit-base-0.4.5/zImage", &zimage),
+    ]);
+    let bundle_path = dir.join(filename);
+    fs::write(&bundle_path, tar_bytes).unwrap();
+    bundle_path
+}
+
+fn make_mock_two_stage_base_tar(dir: &Path, stage1: &[u8], stage2_ov: &[u8]) -> PathBuf {
     let base_cpio = build_newc_archive(&[CpioEntry {
         name: "etc/mzd/base-marker",
         mode: CPIO_MODE_REG_RO,
         data: &[0x5Au8; 512],
     }])
     .unwrap();
-    let z_sha = Sha256::hash_bytes(&zimage).to_hex();
-    let d_sha = Sha256::hash_bytes(&dtb).to_hex();
-    let i_sha = Sha256::hash_bytes(&base_cpio).to_hex();
-    let s1_sha = Sha256::hash_bytes(stage1).to_hex();
-    let ov_sha = Sha256::hash_bytes(stage2_ov).to_hex();
-    let sums = format!(
-        "{d_sha}  dtb/imx6q-mazda-cmu-fastboot.dtb\n{i_sha}  initramfs/base.cpio\n{s1_sha}  stage1/mzd-stage1.bin\n{ov_sha}  stage2/stage2-overlay.cpio.gz\n{z_sha}  zImage\n"
-    );
-    let tar_bytes = build_ustar_tar(&[
-        ("mzd-kit-base-0.4.3/SHA256SUMS", sums.as_bytes()),
-        ("mzd-kit-base-0.4.3/dtb/imx6q-mazda-cmu-fastboot.dtb", &dtb),
-        ("mzd-kit-base-0.4.3/initramfs/base.cpio", &base_cpio),
-        ("mzd-kit-base-0.4.3/stage1/mzd-stage1.bin", stage1),
-        (
-            "mzd-kit-base-0.4.3/stage2/stage2-overlay.cpio.gz",
-            stage2_ov,
-        ),
-        ("mzd-kit-base-0.4.3/zImage", &zimage),
-    ]);
-    let bundle_path = dir.join("mzd-kit-base-0.4.3-twostage.tar");
-    fs::write(&bundle_path, tar_bytes).unwrap();
-    bundle_path
+    make_mock_two_stage_base_tar_with_initramfs(
+        dir,
+        "mzd-kit-base-0.4.5-twostage.tar",
+        "base.cpio",
+        &base_cpio,
+        stage1,
+        stage2_ov,
+    )
 }
 
 fn setup_two_stage_fixture(
@@ -1987,7 +2007,7 @@ fn setup_two_stage_fixture(
     )
     .unwrap();
 
-    let stage1_bytes = build_synthetic_mzd1_image(0, 4, 3, 2, b"STAGE1_ROOTFS_GATE");
+    let stage1_bytes = build_synthetic_mzd1_image(0, 4, 5, 2, b"STAGE1_ROOTFS_GATE");
     let mut ov_bytes = vec![0x1f, 0x8b, 0x08, 0x00];
     ov_bytes.extend_from_slice(&[0x42u8; 128]);
     let s1_path = tmp.join("mzd-stage1.bin");
@@ -2009,52 +2029,25 @@ fn setup_two_stage_fixture(
 }
 
 #[test]
-fn two_stage_pack_requires_rootfs_tar_fail_closed_with_opt_out() {
-    let tmp = TempDir::new("two-stage-pack-rootfs-gate");
-    let (guest_dir, guest_toml, s1_path, ov_path, base_plain, base_ts, _) =
+fn two_stage_unified_newc_packs_and_verifies_without_rootfs_tar() {
+    let tmp = TempDir::new("two-stage-unified-newc");
+    let (guest_dir, guest_toml, _, _, _base_plain, base_ts_newc, _) =
         setup_two_stage_fixture(tmp.path());
 
-    let lock_plain = tmp.path().join("plain.lock");
-    write_lock_for_bundle(&base_plain, "0.4.3", "fastboot-emmc-boot1", &lock_plain).unwrap();
-    let lock_ts = tmp.path().join("ts.lock");
-    write_lock_for_bundle(&base_ts, "0.4.3", "fastboot-emmc-boot1", &lock_ts).unwrap();
+    let lock_newc = tmp.path().join("ts-newc.lock");
+    write_lock_for_bundle(&base_ts_newc, "0.4.5", "fastboot-emmc-boot1", &lock_newc).unwrap();
 
-    // 1. Explicit Two-Stage CLI flags without rootfs_dir/rootfs_tar MUST fail closed before creating files.
-    let out_denied_cli = tmp.path().join("out-denied-cli");
-    let err_cli = pack_guest(&PackOptions {
-        guest_dir: guest_dir.clone(),
-        guest_manifest_path: guest_toml.clone(),
-        lock_path: lock_plain,
+    // Unified newc Two-Stage bundle packs WITHOUT `--rootfs-dir`/`--rootfs-tar`, emits zero
+    // `rootfs.tar` and zero new `cmu-boot.toml` keys, and passes default `verify_live_usb_dir`.
+    let out_unified = tmp.path().join("out-unified-newc");
+    let rep_unified = pack_guest(&PackOptions {
+        guest_dir,
+        guest_manifest_path: guest_toml,
+        lock_path: lock_newc,
         binary_override: None,
-        base_bundle_override: Some(base_plain),
+        base_bundle_override: Some(base_ts_newc),
         layer_overrides: BTreeMap::new(),
-        out_dir: out_denied_cli.clone(),
-        format: OutputFormat::LiveUsb,
-        rootfs_dir: None,
-        rootfs_tar: None,
-        stage1_bin: Some(s1_path),
-        stage2_overlay: Some(ov_path),
-        slot_initramfs: None,
-        allow_host_binary: false,
-        allow_bench_cmdline: false,
-        allow_live_only_no_rootfs: false,
-    })
-    .expect_err("Two-Stage pack without rootfs must fail closed");
-    assert!(
-        err_cli.to_string().contains("--rootfs-dir or --rootfs-tar"),
-        "got: {err_cli}"
-    );
-    assert!(!out_denied_cli.join("cmu-boot.toml").exists());
-
-    // 2. Auto-discovered Two-Stage from base tarball without rootfs MUST also fail closed.
-    let err_auto = pack_guest(&PackOptions {
-        guest_dir: guest_dir.clone(),
-        guest_manifest_path: guest_toml.clone(),
-        lock_path: lock_ts.clone(),
-        binary_override: None,
-        base_bundle_override: Some(base_ts.clone()),
-        layer_overrides: BTreeMap::new(),
-        out_dir: tmp.path().join("out-denied-auto"),
+        out_dir: out_unified.clone(),
         format: OutputFormat::LiveUsb,
         rootfs_dir: None,
         rootfs_tar: None,
@@ -2065,22 +2058,173 @@ fn two_stage_pack_requires_rootfs_tar_fail_closed_with_opt_out() {
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
     })
-    .expect_err("auto-discovered Two-Stage pack without rootfs must fail closed");
-    assert!(
-        err_auto
-            .to_string()
-            .contains("--rootfs-dir or --rootfs-tar"),
-        "got: {err_auto}"
-    );
+    .expect("unified newc Two-Stage pack without rootfs.tar must succeed");
+    assert!(rep_unified.rootfs_tar_sha256.is_none());
+    assert!(!out_unified.join("rootfs.tar").exists());
+    let toml_text = fs::read_to_string(out_unified.join("cmu-boot.toml")).unwrap();
+    assert!(!toml_text.contains("rootfs_tar"));
+    let ver_unified =
+        verify_live_usb_dir(&out_unified).expect("unified Two-Stage verify must succeed");
+    assert!(ver_unified.rootfs_tar_sha256.is_none());
+    let kexec_rep = mzd_boot_kexec::kexec::verify_os_bundle(&out_unified)
+        .expect("v0.4.5-compatible verify_os_bundle must pass without rootfs.tar");
+    assert!(kexec_rep.rootfs_tar_sha256.is_none());
+    assert!(kexec_rep.initramfs_sha256.is_some());
 
-    // 3. Explicit live-only opt-in succeeds; default verify fails closed; allow_no_rootfs passes.
-    let out_live_only = tmp.path().join("out-live-only");
+    // Removing the unified initramfs from SHA256SUMS MUST fail closed in default verify.
+    let sums_orig = fs::read_to_string(out_unified.join("SHA256SUMS")).unwrap();
+    let sums_no_ir: String = sums_orig
+        .lines()
+        .filter(|l| !l.ends_with("  guest-base.cpio"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(out_unified.join("SHA256SUMS"), &sums_no_ir).unwrap();
+    assert!(verify_live_usb_dir(&out_unified).is_err());
+    fs::write(out_unified.join("SHA256SUMS"), &sums_orig).unwrap();
+}
+
+#[test]
+fn two_stage_zero_gap_multiframe_zstd_packs_verifies_and_extracts() {
+    use option_a2_ffx00::tar_stream::{
+        TarWritebackMode, extract_cpio_zst_to_dir_with_writeback, verify_cpio_zst_file,
+    };
+
+    let tmp = TempDir::new("two-stage-unified-zstd");
+    let (guest_dir, guest_toml, s1_path, ov_path, _, _, _) = setup_two_stage_fixture(tmp.path());
+
+    let base_cpio = build_newc_archive(&[CpioEntry {
+        name: "etc/mzd/base-marker",
+        mode: CPIO_MODE_REG_RO,
+        data: &[0x5Au8; 4096],
+    }])
+    .unwrap();
+    let Ok(base_zst) = mzd_pack::tar::compress_zstd_wlog21(&base_cpio) else {
+        return;
+    };
+    let stage1_bytes = fs::read(&s1_path).unwrap();
+    let ov_bytes = fs::read(&ov_path).unwrap();
+    let base_ts_zst = make_mock_two_stage_base_tar_with_initramfs(
+        tmp.path(),
+        "mzd-kit-base-0.4.5-zst.tar",
+        "initramfs-hw11-fastboot.cpio.zst",
+        &base_zst,
+        &stage1_bytes,
+        &ov_bytes,
+    );
+    let lock_zst = tmp.path().join("ts-zst.lock");
+    write_lock_for_bundle(&base_ts_zst, "0.4.5", "fastboot-emmc-boot1", &lock_zst).unwrap();
+
+    let out_zst = tmp.path().join("out-unified-zst");
+    let rep_zst = pack_guest(&PackOptions {
+        guest_dir,
+        guest_manifest_path: guest_toml,
+        lock_path: lock_zst,
+        binary_override: None,
+        base_bundle_override: Some(base_ts_zst),
+        layer_overrides: BTreeMap::new(),
+        out_dir: out_zst.clone(),
+        format: OutputFormat::LiveUsb,
+        rootfs_dir: None,
+        rootfs_tar: None,
+        stage1_bin: None,
+        stage2_overlay: None,
+        slot_initramfs: None,
+        allow_host_binary: false,
+        allow_bench_cmdline: false,
+        allow_live_only_no_rootfs: false,
+    })
+    .expect("unified zstd Two-Stage pack must succeed");
+    assert!(rep_zst.rootfs_tar_sha256.is_none());
+    assert!(!out_zst.join("rootfs.tar").exists());
+    let guest_ir_path = out_zst.join("guest-initramfs-hw11-fastboot.cpio.zst");
+    let guest_ir = fs::read(&guest_ir_path).unwrap();
+    assert!(guest_ir.starts_with(&base_zst));
+    // Strictly ZERO gap bytes between Frame 1 end and Frame 2 RFC 8878 Zstd magic!
+    assert_eq!(
+        &guest_ir[base_zst.len()..base_zst.len() + 4],
+        &[0x28, 0xB5, 0x2F, 0xFD],
+        "overlay frame must start immediately at base_zst.len() with zero NUL gap"
+    );
+    verify_live_usb_dir(&out_zst).expect("unified zstd Two-Stage verify must succeed");
+    let vrep = verify_cpio_zst_file(&guest_ir_path, None).unwrap();
+    assert_eq!(vrep.frame_count, 2);
+    let extract_dir = tmp.path().join("extracted-zst");
+    extract_cpio_zst_to_dir_with_writeback(
+        &guest_ir_path,
+        &extract_dir,
+        None,
+        TarWritebackMode::Disabled,
+        |_, _| {},
+    )
+    .expect("extract zero-gap multi-frame zstd bundle");
+    assert_eq!(
+        fs::read(extract_dir.join("etc/mzd/base-marker")).unwrap(),
+        vec![0x5Au8; 4096]
+    );
+    assert!(extract_dir.join("bin/mzd-guest").is_file());
+    assert!(extract_dir.join("etc/mzd/guest-start.sh").is_file());
+    let zstd_test = std::process::Command::new("zstd")
+        .args(["-t", "-q"])
+        .arg(&guest_ir_path)
+        .status()
+        .expect("spawn zstd -t");
+    assert!(
+        zstd_test.success(),
+        "zstd -t must accept zero-gap multi-frame zstd"
+    );
+}
+
+#[test]
+fn two_stage_non_extractable_gzip_base_requires_rootfs_tar_or_opt_out() {
+    let tmp = TempDir::new("two-stage-gz-optout");
+    let (guest_dir, guest_toml, s1_path, ov_path, _, _, _) = setup_two_stage_fixture(tmp.path());
+
+    let mut fake_gz = vec![0x1f, 0x8b, 0x08, 0x00];
+    fake_gz.extend_from_slice(&[0x33u8; 256]);
+    let base_ts_gz = make_mock_two_stage_base_tar_with_initramfs(
+        tmp.path(),
+        "mzd-kit-base-0.4.5-gz.tar",
+        "base.cpio.gz",
+        &fake_gz,
+        &fs::read(&s1_path).unwrap(),
+        &fs::read(&ov_path).unwrap(),
+    );
+    let lock_gz = tmp.path().join("ts-gz.lock");
+    write_lock_for_bundle(&base_ts_gz, "0.4.5", "fastboot-emmc-boot1", &lock_gz).unwrap();
+
+    let out_denied = tmp.path().join("out-denied-gz");
+    let err_gz = pack_guest(&PackOptions {
+        guest_dir: guest_dir.clone(),
+        guest_manifest_path: guest_toml.clone(),
+        lock_path: lock_gz.clone(),
+        binary_override: None,
+        base_bundle_override: Some(base_ts_gz.clone()),
+        layer_overrides: BTreeMap::new(),
+        out_dir: out_denied.clone(),
+        format: OutputFormat::LiveUsb,
+        rootfs_dir: None,
+        rootfs_tar: None,
+        stage1_bin: None,
+        stage2_overlay: None,
+        slot_initramfs: None,
+        allow_host_binary: false,
+        allow_bench_cmdline: false,
+        allow_live_only_no_rootfs: false,
+    })
+    .expect_err("non-zstd/non-newc Two-Stage pack without rootfs must fail closed");
+    assert!(
+        err_gz.to_string().contains("--rootfs-dir or --rootfs-tar"),
+        "got: {err_gz}"
+    );
+    assert!(!out_denied.join("cmu-boot.toml").exists());
+
+    let out_live_only = tmp.path().join("out-live-only-gz");
     let rep_live = pack_guest(&PackOptions {
         guest_dir,
         guest_manifest_path: guest_toml,
-        lock_path: lock_ts,
+        lock_path: lock_gz,
         binary_override: None,
-        base_bundle_override: Some(base_ts),
+        base_bundle_override: Some(base_ts_gz),
         layer_overrides: BTreeMap::new(),
         out_dir: out_live_only.clone(),
         format: OutputFormat::LiveUsb,
@@ -2096,9 +2240,9 @@ fn two_stage_pack_requires_rootfs_tar_fail_closed_with_opt_out() {
     .expect("live-only opt-in pack must succeed");
     assert!(rep_live.rootfs_tar_sha256.is_none());
     let verify_err = verify_live_usb_dir(&out_live_only)
-        .expect_err("default verify must reject Two-Stage bundle without rootfs.tar");
+        .expect_err("default verify must reject gzip Two-Stage bundle without rootfs.tar");
     assert!(
-        verify_err.to_string().contains("[sha256].rootfs_tar"),
+        verify_err.to_string().contains("--allow-no-rootfs"),
         "got: {verify_err}"
     );
     verify_live_usb_dir_with_options(&out_live_only, true)
@@ -2106,13 +2250,11 @@ fn two_stage_pack_requires_rootfs_tar_fail_closed_with_opt_out() {
 }
 
 #[test]
-fn two_stage_verify_requires_rootfs_tar_and_sha256sums_and_cli_flags() {
-    use std::process::Command;
-
+fn two_stage_verify_requires_rootfs_tar_and_sha256sums() {
     let tmp = TempDir::new("two-stage-verify-rootfs-gate");
     let (guest_dir, guest_toml, _, _, _, base_ts, rootfs_dir) = setup_two_stage_fixture(tmp.path());
     let lock_ts = tmp.path().join("ts.lock");
-    write_lock_for_bundle(&base_ts, "0.4.3", "fastboot-emmc-boot1", &lock_ts).unwrap();
+    write_lock_for_bundle(&base_ts, "0.4.5", "fastboot-emmc-boot1", &lock_ts).unwrap();
 
     fs::create_dir_all(rootfs_dir.join("etc")).unwrap();
     fs::write(rootfs_dir.join("etc/os-release"), b"NAME=Greenlight\n").unwrap();
@@ -2144,10 +2286,10 @@ fn two_stage_verify_requires_rootfs_tar_and_sha256sums_and_cli_flags() {
     let out_tar_mode = tmp.path().join("out-rootfs-tar");
     let rep_tar = pack_guest(&PackOptions {
         guest_dir,
-        guest_manifest_path: guest_toml.clone(),
-        lock_path: lock_ts.clone(),
+        guest_manifest_path: guest_toml,
+        lock_path: lock_ts,
         binary_override: None,
-        base_bundle_override: Some(base_ts.clone()),
+        base_bundle_override: Some(base_ts),
         layer_overrides: BTreeMap::new(),
         out_dir: out_tar_mode.clone(),
         format: OutputFormat::LiveUsb,
@@ -2184,8 +2326,28 @@ fn two_stage_verify_requires_rootfs_tar_and_sha256sums_and_cli_flags() {
     fs::remove_file(out_tar_mode.join("rootfs.tar")).unwrap();
     assert!(verify_live_usb_dir(&out_tar_mode).is_err());
     assert!(verify_live_usb_dir_with_options(&out_tar_mode, true).is_err());
+}
 
-    // CLI round-trip: `--live-only-no-rootfs`, default `verify` fails, `verify --allow-no-rootfs` passes.
+#[test]
+fn two_stage_cli_live_only_opt_out_round_trip() {
+    use std::process::Command;
+
+    let tmp = TempDir::new("two-stage-cli-optout");
+    let (_, guest_toml, s1_path, ov_path, _, _, _) = setup_two_stage_fixture(tmp.path());
+
+    let mut fake_gz = vec![0x1f, 0x8b, 0x08, 0x00];
+    fake_gz.extend_from_slice(&[0x44u8; 128]);
+    let base_ts_gz = make_mock_two_stage_base_tar_with_initramfs(
+        tmp.path(),
+        "mzd-kit-base-0.4.5-cli-gz.tar",
+        "base.cpio.gz",
+        &fake_gz,
+        &fs::read(&s1_path).unwrap(),
+        &fs::read(&ov_path).unwrap(),
+    );
+    let lock_gz = tmp.path().join("ts-cli-gz.lock");
+    write_lock_for_bundle(&base_ts_gz, "0.4.5", "fastboot-emmc-boot1", &lock_gz).unwrap();
+
     let bin = env!("CARGO_BIN_EXE_mzd-pack");
     let out_cli_live = tmp.path().join("out-cli-live");
     let pack_out = Command::new(bin)
@@ -2194,9 +2356,9 @@ fn two_stage_verify_requires_rootfs_tar_and_sha256sums_and_cli_flags() {
             "--guest",
             guest_toml.to_str().unwrap(),
             "--lock",
-            lock_ts.to_str().unwrap(),
+            lock_gz.to_str().unwrap(),
             "--base",
-            base_ts.to_str().unwrap(),
+            base_ts_gz.to_str().unwrap(),
             "--out",
             out_cli_live.to_str().unwrap(),
             "--live-only-no-rootfs",
@@ -2227,4 +2389,109 @@ fn two_stage_verify_requires_rootfs_tar_and_sha256sums_and_cli_flags() {
         "{}",
         String::from_utf8_lossy(&ver_ok.stderr)
     );
+}
+
+#[test]
+fn unified_rootfs_tar_less_bundle_passes_v045_usb_reexec_upgrade_contract() {
+    use option_a2_ffx00::pid1_helper::{UsbReexecDecision, stage_verified_usb_mzd_boot_for_reexec};
+
+    let tmp = TempDir::new("usb-reexec-unified");
+    let (guest_dir, guest_toml, s1_path, _, _, _, _) = setup_two_stage_fixture(tmp.path());
+
+    // Build a valid static ARMv7 ELF32 (ET_EXEC, EM_ARM, 1 PT_LOAD, 0 PT_INTERP) for `/mzd-boot`.
+    let make_static_arm32 = |tag: &[u8]| -> Vec<u8> {
+        let mut elf = vec![0u8; 52 + 32 + tag.len()];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 1; // ELFCLASS32
+        elf[5] = 1; // ELFDATA2LSB
+        elf[6] = 1; // EV_CURRENT
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[18..20].copy_from_slice(&40u16.to_le_bytes()); // EM_ARM
+        elf[28..32].copy_from_slice(&52u32.to_le_bytes()); // e_phoff
+        elf[42..44].copy_from_slice(&32u16.to_le_bytes()); // e_phentsize
+        elf[44..46].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        let total = elf.len() as u32;
+        elf[52..56].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        elf[56..60].copy_from_slice(&0u32.to_le_bytes()); // p_offset
+        elf[68..72].copy_from_slice(&total.to_le_bytes()); // p_filesz
+        elf[72..76].copy_from_slice(&total.to_le_bytes()); // p_memsz
+        elf[84..].copy_from_slice(tag);
+        elf
+    };
+    let old_mzd_boot = make_static_arm32(b"MZD_BOOT_V045_OLD");
+    let new_mzd_boot = make_static_arm32(b"MZD_BOOT_NEW_ZSTD");
+    let stage2_cpio = build_newc_archive(&[CpioEntry {
+        name: "mzd-boot",
+        mode: CPIO_MODE_REG_EXEC,
+        data: &new_mzd_boot,
+    }])
+    .unwrap();
+    let stage2_path = tmp.path().join("stage2-overlay.cpio");
+    fs::write(&stage2_path, &stage2_cpio).unwrap();
+
+    let base_cpio = build_newc_archive(&[CpioEntry {
+        name: "etc/mzd/base-marker",
+        mode: CPIO_MODE_REG_RO,
+        data: b"unified-base\n",
+    }])
+    .unwrap();
+    let base_ir = mzd_pack::tar::compress_zstd_wlog21(&base_cpio).unwrap_or(base_cpio);
+    let base_tar = make_mock_two_stage_base_tar_with_initramfs(
+        tmp.path(),
+        "mzd-kit-base-0.4.5-reexec.tar",
+        "initramfs-hw11-fastboot.cpio.zst",
+        &base_ir,
+        &fs::read(&s1_path).unwrap(),
+        &stage2_cpio,
+    );
+    let lock = tmp.path().join("reexec.lock");
+    write_lock_for_bundle(&base_tar, "0.4.5", "fastboot-emmc-boot1", &lock).unwrap();
+
+    let out_usb = tmp.path().join("usb-unified");
+    pack_guest(&PackOptions {
+        guest_dir,
+        guest_manifest_path: guest_toml,
+        lock_path: lock,
+        binary_override: None,
+        base_bundle_override: Some(base_tar),
+        layer_overrides: BTreeMap::new(),
+        out_dir: out_usb.clone(),
+        format: OutputFormat::LiveUsb,
+        rootfs_dir: None,
+        rootfs_tar: None,
+        stage1_bin: Some(s1_path),
+        stage2_overlay: Some(stage2_path),
+        slot_initramfs: None,
+        allow_host_binary: false,
+        allow_bench_cmdline: false,
+        allow_live_only_no_rootfs: false,
+    })
+    .expect("pack unified rootfs.tar-less Two-Stage bundle");
+
+    assert!(!out_usb.join("rootfs.tar").exists());
+    let self_exe = tmp.path().join("old-mzd-boot");
+    let staged = tmp.path().join("staged-mzd-boot");
+    let sentinel = tmp.path().join("reexec-sentinel");
+    fs::write(&self_exe, &old_mzd_boot).unwrap();
+
+    let decision = stage_verified_usb_mzd_boot_for_reexec(
+        &out_usb,
+        &self_exe,
+        &staged,
+        &sentinel,
+        &["/mzd-boot".to_string()],
+    )
+    .expect("v0.4.5 usb_reexec must accept rootfs.tar-less unified Two-Stage bundle");
+    match decision {
+        UsbReexecDecision::ReadyToExec {
+            staged_path,
+            size_bytes,
+            ..
+        } => {
+            assert_eq!(staged_path, staged);
+            assert_eq!(size_bytes, new_mzd_boot.len());
+            assert_eq!(fs::read(&staged).unwrap(), new_mzd_boot);
+        }
+        other => panic!("expected ReadyToExec, got {other:?}"),
+    }
 }

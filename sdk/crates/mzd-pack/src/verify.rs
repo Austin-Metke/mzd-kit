@@ -8,16 +8,19 @@ use crate::{
 };
 use mzd_boot_kexec::manifest::{LiveUsbManifest, parse_manifest};
 use mzd_boot_layout::mzd1::{MZD1_MAX_BYTES, parse_and_verify_mzd1};
-use option_a2_ffx00::tar_stream::validate_tar_file_header;
+use option_a2_ffx00::sha256::Digest as A2Digest;
+use option_a2_ffx00::tar_stream::{validate_tar_file_header, verify_cpio_zst_file};
 use std::fs;
 use std::path::Path;
 
 /// Verify an already-packed FAT32 Live-USB directory against `cmu-boot.toml` via `mzd-boot-kexec`.
 ///
-/// For Two-Stage bundles (`stage1_bin` / `stage2_overlay`), fails closed unless `[sha256].rootfs_tar`
-/// is declared and matches a non-empty, valid, `SHA256SUMS`-covered `rootfs.tar` (or
-/// `boot/rootfs.tar`). Use [`verify_live_usb_dir_with_options`] with `allow_no_rootfs = true`
-/// only for legacy live-only bundles.
+/// For Two-Stage bundles (`stage1_bin` / `stage2_overlay`), fails closed unless either:
+/// - legacy `[sha256].rootfs_tar` is declared and matches a valid, `SHA256SUMS`-covered `rootfs.tar`,
+/// - or `initramfs` is a valid, `SHA256SUMS`-covered unified `.cpio.zst` / SVR4 `newc` CPIO archive.
+///
+/// Use [`verify_live_usb_dir_with_options`] with `allow_no_rootfs = true` only for legacy
+/// live-only bundles.
 pub fn verify_live_usb_dir(dir: &Path) -> Result<LiveUsbManifest, PackError> {
     verify_live_usb_dir_with_options(dir, false)
 }
@@ -29,13 +32,6 @@ fn verify_rootfs_tar_in_live_usb(
 ) -> Result<(), PackError> {
     let is_two_stage = manifest.stage1_bin.is_some() || manifest.stage2_overlay.is_some();
     let require_rootfs = is_two_stage && !allow_no_rootfs;
-
-    if require_rootfs && manifest.rootfs_tar_sha256.is_none() {
-        return Err(PackError::Integrity(
-            "Two-Stage bundle cmu-boot.toml is missing required [sha256].rootfs_tar (pass --allow-no-rootfs for legacy live-only bundles)"
-                .to_string(),
-        ));
-    }
 
     let mut found_rootfs = false;
     for rel in ["rootfs.tar", "boot/rootfs.tar"] {
@@ -72,12 +68,49 @@ fn verify_rootfs_tar_in_live_usb(
         }
     }
 
-    if (require_rootfs || manifest.rootfs_tar_sha256.is_some()) && !found_rootfs {
+    if manifest.rootfs_tar_sha256.is_some() && !found_rootfs {
         return Err(PackError::Integrity(
-            "Two-Stage or [sha256].rootfs_tar bundle is missing required non-empty rootfs.tar"
-                .to_string(),
+            "cmu-boot.toml declares [sha256].rootfs_tar but rootfs.tar is missing".to_string(),
         ));
     }
+    if found_rootfs {
+        if require_rootfs && manifest.rootfs_tar_sha256.is_none() {
+            return Err(PackError::Integrity(
+                "Two-Stage bundle includes rootfs.tar but cmu-boot.toml is missing [sha256].rootfs_tar"
+                    .to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if !require_rootfs {
+        return Ok(());
+    }
+
+    let (Some(ir_rel), Some(ir_expected)) = (&manifest.initramfs, manifest.initramfs_sha256) else {
+        return Err(PackError::Integrity(
+            "Two-Stage bundle is missing both rootfs.tar ([sha256].rootfs_tar) and unified initramfs (pass --allow-no-rootfs for legacy live-only bundles)"
+                .to_string(),
+        ));
+    };
+    let ir_rel_str = ir_rel.to_string_lossy();
+    match lookup_sha256sums_digest(dir, &ir_rel_str)? {
+        Some(sum_digest) if sum_digest != ir_expected => {
+            return Err(PackError::Integrity(format!(
+                "{ir_rel_str} SHA-256 mismatch against SHA256SUMS"
+            )));
+        }
+        Some(_) => {}
+        None => {
+            return Err(PackError::Integrity(format!(
+                "{ir_rel_str} is missing from SHA256SUMS (required for unified Two-Stage bundles)"
+            )));
+        }
+    }
+    verify_cpio_zst_file(&dir.join(ir_rel), Some(A2Digest(ir_expected.0))).map_err(|e| {
+        PackError::Integrity(format!(
+            "Two-Stage unified initramfs {ir_rel_str} failed rootfs extraction validation ({e}); supply --rootfs-dir/--rootfs-tar or pass --allow-no-rootfs for live-only bundles"
+        ))
+    })?;
     Ok(())
 }
 

@@ -5,7 +5,8 @@ use crate::base::{ExtractedBase, extract_and_verify_base};
 use crate::compat::{CompatCheckInput, check_compatibility, discover_cargo_sdk_deps, tool_semver};
 use crate::manifest::{GuestManifest, parse_guest_manifest_with_options, parse_kit_lock};
 use crate::overlay::{
-    append_overlay_to_initramfs, build_guest_overlay_cpio_with_binary, build_layers_overlay_cpio,
+    append_compressed_overlay_to_initramfs, append_overlay_to_initramfs,
+    build_guest_overlay_cpio_with_binary, build_layers_overlay_cpio,
 };
 use crate::{
     INSTALL_TIPS_REL_PATH, MAX_SLOT_INITRAMFS_BYTES, MAX_STAGE2_OVERLAY_BYTES, PackError,
@@ -37,8 +38,15 @@ struct StagedTwoStage {
     slot_initramfs_bytes: Option<usize>,
 }
 
+fn is_unified_installable_initramfs(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
+        || bytes.starts_with(b"070701")
+        || bytes.starts_with(b"070702")
+}
+
 /// Resolve and pre-validate optional Two-Stage (`#37 + #38`) payloads BEFORE touching `opts.out_dir`
-/// so missing pairing or missing `rootfs.tar` fails closed without writing partial files.
+/// so missing pairing or non-extractable initramfs without `rootfs.tar` fails closed without
+/// writing partial files.
 fn resolve_two_stage_raw(
     opts: &PackOptions,
     base: &ExtractedBase,
@@ -77,9 +85,10 @@ fn resolve_two_stage_raw(
         && opts.rootfs_dir.is_none()
         && opts.rootfs_tar.is_none()
         && !opts.allow_live_only_no_rootfs
+        && !is_unified_installable_initramfs(&base.initramfs)
     {
         return Err(PackError::Safety(
-            "Two-Stage bundle requires --rootfs-dir or --rootfs-tar so Mazda Boot install/update can extract rootfs.tar (pass --live-only-no-rootfs to opt out for live-only bundles)".to_string(),
+            "Two-Stage bundle with non-zstd/non-newc base initramfs requires --rootfs-dir or --rootfs-tar so Mazda Boot install/update can extract rootfs.tar (pass --live-only-no-rootfs to opt out for live-only bundles)".to_string(),
         ));
     }
 
@@ -405,12 +414,14 @@ pub fn pack_guest(opts: &PackOptions) -> Result<PackReport, PackError> {
         opts.binary_override.as_deref(),
         opts.allow_host_binary,
     )?;
-    let final_initramfs = if layers_cpio.is_empty() {
-        append_overlay_to_initramfs(&base.initramfs, &overlay_cpio)
+    let guest_overlay_cpio_bytes = overlay_cpio.len();
+    let combined_overlay = if layers_cpio.is_empty() {
+        overlay_cpio
     } else {
-        let with_layers = append_overlay_to_initramfs(&base.initramfs, &layers_cpio);
-        append_overlay_to_initramfs(&with_layers, &overlay_cpio)
+        append_overlay_to_initramfs(&layers_cpio, &overlay_cpio)
     };
+    let final_initramfs =
+        append_compressed_overlay_to_initramfs(&base.initramfs, &combined_overlay)?;
 
     let two_stage_raw = resolve_two_stage_raw(opts, &base)?;
 
@@ -457,7 +468,7 @@ pub fn pack_guest(opts: &PackOptions) -> Result<PackReport, PackError> {
         format: opts.format,
         layers_applied,
         layer_overlay_cpio_bytes: layers_cpio.len(),
-        guest_overlay_cpio_bytes: overlay_cpio.len(),
+        guest_overlay_cpio_bytes,
         final_initramfs_bytes: final_initramfs.len(),
         stage1_bin_bytes: two_stage.stage1_bin_bytes,
         stage1_version: two_stage.stage1_version,

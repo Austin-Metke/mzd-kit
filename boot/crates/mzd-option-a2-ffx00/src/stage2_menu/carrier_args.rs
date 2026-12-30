@@ -134,10 +134,10 @@ pub fn build_stage2_boot_stock_args(
     args
 }
 
-/// Resolve an OS USB bundle's rootfs payload (`rootfs.tar` or `rootfs/` directory, rejecting
-/// symlinks), checking `bundle_root`, its parent mount root when `bundle_root` ends with `boot/`
-/// (standard `<usb>/boot/cmu-boot.toml` + `<usb>/rootfs.tar` layout), `bundle_root/boot/`, and an
-/// optional secondary mount root fallback.
+/// Resolve an OS USB bundle's rootfs payload (`rootfs.tar`, `rootfs/` directory, or unified
+/// `initramfs` `.cpio.zst`/`.cpio` archive, rejecting symlinks), checking `bundle_root`, its
+/// parent mount root when `bundle_root` ends with `boot/` (standard `<usb>/boot/cmu-boot.toml` +
+/// `<usb>/rootfs.tar` layout), `bundle_root/boot/`, and an optional secondary mount root fallback.
 pub fn resolve_bundle_rootfs_source(
     bundle_root: &Path,
     bundle: &UsbBundleInfo,
@@ -186,8 +186,33 @@ pub fn resolve_bundle_rootfs_source(
             return Ok(crate::path_a::RootfsSource::Directory(dir_cand));
         }
     }
+
+    if let Some(orig_ir) = bundle.initramfs_path.as_deref() {
+        // Re-base `initramfs_path` onto `bundle_root` when single-stick installs remount the USB
+        // partition from its initial RO path onto RW `scratch_mnt`.
+        let ir_cand = match orig_ir.strip_prefix(&bundle.bundle_dir) {
+            Ok(rel) if !rel.as_os_str().is_empty() => bundle_root.join(rel),
+            _ => orig_ir.to_path_buf(),
+        };
+        if let Ok(m) = fs::symlink_metadata(&ir_cand)
+            && !m.file_type().is_symlink()
+            && m.file_type().is_file()
+        {
+            let sha = bundle
+                .initramfs_sha256
+                .as_deref()
+                .map(crate::sha256::Digest::from_hex)
+                .transpose()
+                .map_err(|e| format!("invalid initramfs SHA-256: {e}"))?;
+            return Ok(crate::path_a::RootfsSource::InitramfsCpioZst {
+                path: ir_cand,
+                expected_sha256: sha,
+            });
+        }
+    }
+
     Err(format!(
-        "USB bundle {} missing rootfs.tar or rootfs/ directory",
+        "USB bundle {} missing rootfs.tar, rootfs/ directory, or unified initramfs archive",
         bundle_root.display()
     ))
 }

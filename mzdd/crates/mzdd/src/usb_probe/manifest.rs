@@ -29,7 +29,6 @@ pub struct VerifiedUsbBundle {
     pub dtb_sha256: String,
     #[cfg_attr(not(test), allow(dead_code))]
     pub initramfs_rel_path: Option<String>,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub initramfs_sha256: Option<String>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub cmdline: Option<String>,
@@ -119,6 +118,7 @@ impl BootedOsIdentity {
             bundle
                 .rootfs_tar_sha256
                 .as_deref()
+                .or(bundle.initramfs_sha256.as_deref())
                 .map(str::trim)
                 .filter(|s| is_valid_sha256_hex(s)),
         ) else {

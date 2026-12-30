@@ -17,6 +17,8 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+mod cpio_sink;
+mod cpio_zst;
 mod extract;
 mod header;
 mod pipeline;
@@ -24,11 +26,18 @@ mod tree;
 mod writeback;
 
 #[cfg(test)]
+mod test_cpio_zst;
+#[cfg(test)]
 mod tests;
 
 use crate::sha256::Digest;
 
 pub use archive::{archive_dir_to_tar, archive_dir_to_tar_with_policy, verify_tar_file_sha256};
+pub use cpio_zst::{
+    CpioZstExtractReport, MAX_CPIO_ZST_COMPRESSED_BYTES, MAX_CPIO_ZST_UNCOMPRESSED_BYTES,
+    MAX_INITRAMFS_FRAMES, MAX_ZSTD_WINDOW_BYTES, extract_cpio_zst_to_dir_with_writeback,
+    verify_cpio_zst_file,
+};
 pub use extract::{
     extract_tar_to_dir, extract_tar_to_dir_with_policy, extract_tar_to_dir_with_writeback,
 };

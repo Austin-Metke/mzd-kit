@@ -24,8 +24,8 @@ pub use base::{
     check_lock_bundle_compatibility, write_lock_for_bundle, write_lock_for_bundle_and_layers,
 };
 pub use overlay::{
-    append_overlay_to_initramfs, build_guest_overlay_cpio, build_guest_overlay_cpio_with_binary,
-    build_layers_overlay_cpio, validate_overlay_target_path,
+    append_compressed_overlay_to_initramfs, append_overlay_to_initramfs, build_guest_overlay_cpio,
+    build_guest_overlay_cpio_with_binary, build_layers_overlay_cpio, validate_overlay_target_path,
 };
 pub use pack::pack_guest;
 pub use verify::{verify_live_usb_dir, verify_live_usb_dir_with_options};

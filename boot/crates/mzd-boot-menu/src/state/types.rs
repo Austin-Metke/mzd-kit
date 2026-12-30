@@ -251,6 +251,14 @@ impl UsbBundleInfo {
             }
         }
     }
+
+    /// Return the effective OS rootfs identity SHA-256 (`rootfs.tar` when present, otherwise
+    /// unified `initramfs` archive SHA-256) for same-OS non-release upgrade transition detection.
+    pub fn effective_rootfs_sha256(&self) -> Option<&str> {
+        self.rootfs_tar_sha256
+            .as_deref()
+            .or(self.initramfs_sha256.as_deref())
+    }
 }
 
 /// Requested initial screen when launching standalone `mzd-boot menu`

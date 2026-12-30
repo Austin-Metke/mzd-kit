@@ -1176,3 +1176,89 @@ fn stage2_os_swap_uses_install_complete_not_update_complete() {
         })
     ));
 }
+
+#[test]
+fn resolve_bundle_rootfs_source_priority_unified_fallback_and_single_stick_rebase() {
+    let tmp = TempDir::new("resolve-rootfs-fallback");
+    let ro_root = tmp.path().join("ro-usb/boot");
+    let rw_root = tmp.path().join("rw-scratch/boot");
+    fs::create_dir_all(&ro_root).unwrap();
+    fs::create_dir_all(&rw_root).unwrap();
+
+    let ir_name = "guest-initramfs-hw11-fastboot.cpio.zst";
+    let rw_ir = rw_root.join(ir_name);
+    fs::write(&rw_ir, b"\x28\xb5\x2f\xfdFAKE_ZST").unwrap();
+
+    let ir_sha = "1".repeat(64);
+    let tar_sha = "2".repeat(64);
+    let mut bundle = sample_usb_bundle("Greenlight", "2.0.0");
+    bundle.bundle_dir = ro_root.clone();
+    bundle.initramfs_path = Some(ro_root.join(ir_name));
+    bundle.initramfs_sha256 = Some(ir_sha.clone());
+    bundle.rootfs_tar_sha256 = None;
+
+    // 1. Neither rootfs.tar nor rootfs/ exists -> falls back to unified InitramfsCpioZst AND
+    //    re-bases `bundle.initramfs_path` onto `rw_root` (single-stick RO -> RW remount!).
+    match resolve_bundle_rootfs_source(
+        &rw_root,
+        &bundle,
+        Some(tmp.path().join("rw-scratch").as_path()),
+    )
+    .expect("unified initramfs fallback with single-stick rebase")
+    {
+        crate::path_a::RootfsSource::InitramfsCpioZst {
+            path,
+            expected_sha256,
+        } => {
+            assert_eq!(path, rw_ir);
+            assert_eq!(expected_sha256.map(|d| d.to_string()), Some(ir_sha.clone()));
+        }
+        other => panic!("expected InitramfsCpioZst, got {other:?}"),
+    }
+
+    // 2. Adding `rootfs/` takes precedence over unified initramfs fallback.
+    let rf_dir = rw_root.join("rootfs");
+    fs::create_dir_all(&rf_dir).unwrap();
+    match resolve_bundle_rootfs_source(&rw_root, &bundle, None).expect("rootfs/ dir priority") {
+        crate::path_a::RootfsSource::Directory(p) => assert_eq!(p, rf_dir),
+        other => panic!("expected Directory, got {other:?}"),
+    }
+
+    // 3. Adding legacy `rootfs.tar` takes precedence over both `rootfs/` and initramfs, and uses
+    //    strictly `bundle.rootfs_tar_sha256` (never conflated with `initramfs_sha256`).
+    let rf_tar = rw_root.join("rootfs.tar");
+    fs::write(&rf_tar, b"legacy-tar").unwrap();
+    match resolve_bundle_rootfs_source(&rw_root, &bundle, None).expect("unhashed rootfs.tar") {
+        crate::path_a::RootfsSource::TarFile {
+            path,
+            expected_sha256,
+        } => {
+            assert_eq!(path, rf_tar);
+            assert_eq!(expected_sha256, None);
+        }
+        other => panic!("expected TarFile, got {other:?}"),
+    }
+    bundle.rootfs_tar_sha256 = Some(tar_sha.clone());
+    match resolve_bundle_rootfs_source(&rw_root, &bundle, None).expect("hashed rootfs.tar") {
+        crate::path_a::RootfsSource::TarFile {
+            path,
+            expected_sha256,
+        } => {
+            assert_eq!(path, rf_tar);
+            assert_eq!(expected_sha256.map(|d| d.to_string()), Some(tar_sha));
+        }
+        other => panic!("expected TarFile with rootfs_tar_sha256, got {other:?}"),
+    }
+
+    // 4. Symlinked unified initramfs MUST be rejected fail-closed.
+    fs::remove_file(&rf_tar).unwrap();
+    fs::remove_dir_all(&rf_dir).unwrap();
+    fs::remove_file(&rw_ir).unwrap();
+    let real_target = tmp.path().join("outside.cpio.zst");
+    fs::write(&real_target, b"\x28\xb5\x2f\xfdOUTSIDE").unwrap();
+    std::os::unix::fs::symlink(&real_target, &rw_ir).unwrap();
+    assert!(
+        resolve_bundle_rootfs_source(&rw_root, &bundle, None).is_err(),
+        "symlinked unified initramfs must fail closed"
+    );
+}

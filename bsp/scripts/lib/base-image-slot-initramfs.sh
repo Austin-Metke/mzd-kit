@@ -448,7 +448,7 @@ SLOT_IR_PYEOF
         echo "ERROR: zstd required to emit ${out_path}" >&2
         return 1
       fi
-      zstd -19 -T1 -q -f "$tmp_raw" -o "$tmp_out"
+      zstd -19 -T1 --zstd=wlog=21 -q -f "$tmp_raw" -o "$tmp_out"
       rm -f "$tmp_raw"
       ;;
     *.cpio.gz)
@@ -460,7 +460,7 @@ SLOT_IR_PYEOF
       ;;
     *)
       if command -v zstd >/dev/null 2>&1; then
-        zstd -19 -T1 -q -f "$tmp_raw" -o "$tmp_out"
+        zstd -19 -T1 --zstd=wlog=21 -q -f "$tmp_raw" -o "$tmp_out"
         rm -f "$tmp_raw"
       else
         gzip -n -9 -c "$tmp_raw" > "$tmp_out"

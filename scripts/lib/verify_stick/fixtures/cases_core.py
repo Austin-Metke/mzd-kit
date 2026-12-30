@@ -361,6 +361,55 @@ def generate_core_fixtures(root, repo_dir):
             zframe,
         )
 
+        # 24-multiframe: Zero-gap 2-frame RFC 8878 Zstd unified rootfs (NO rootfs.tar) + bad Frame 2
+        good_cprxd_elf = build_arm32_elf(
+            pt_interp=True,
+            dt_needed=("libdbus-1.so.3", "libc.so.6"),
+            trailing_payload=b"\x00" + EIR_UUID + b"\x00" + STAGE_MARKER + b"\x00",
+        )
+        base_f1 = subprocess.run(
+            [zbin, "-19", "-T1", "--zstd=wlog=21", "-q", "-c"],
+            input=build_newc_cpio([("etc/mzd/base-marker", 0o100644, b"base-ok\n")]),
+            capture_output=True,
+            check=True,
+        ).stdout
+        ok_f2 = subprocess.run(
+            [zbin, "-19", "-T1", "--zstd=wlog=21", "-q", "-c"],
+            input=build_newc_cpio([("usr/bin/cprxd", 0o100755, good_cprxd_elf)]),
+            capture_output=True,
+            check=True,
+        ).stdout
+        bad_f2 = subprocess.run(
+            [zbin, "-19", "-T1", "--zstd=wlog=21", "-q", "-c"],
+            input=build_newc_cpio([("usr/bin/cprxd", 0o100755, bad_cprxd_no_uuid)]),
+            capture_output=True,
+            check=True,
+        ).stdout
+
+        valid_mf_zstd = os.path.join(root, "valid-zstd-multiframe-no-rootfs")
+        write_stick(valid_mf_zstd, ir_use_zstd_concat=True, omit_rootfs_tar=True)
+        mf_ok_blob = base_f1 + ok_f2
+        with open(os.path.join(valid_mf_zstd, "boot", "guest-initramfs.cpio.zst"), "wb") as fh:
+            fh.write(mf_ok_blob)
+        _update_initramfs_entry(
+            valid_mf_zstd,
+            "boot/guest-initramfs.cpio.zst",
+            "boot/guest-initramfs.cpio.zst",
+            mf_ok_blob,
+        )
+
+        bad_mf_zstd = os.path.join(root, "bad-zstd-multiframe-frame2-cprxd")
+        write_stick(bad_mf_zstd, ir_use_zstd_concat=True, omit_rootfs_tar=True)
+        mf_bad_blob = base_f1 + bad_f2
+        with open(os.path.join(bad_mf_zstd, "boot", "guest-initramfs.cpio.zst"), "wb") as fh:
+            fh.write(mf_bad_blob)
+        _update_initramfs_entry(
+            bad_mf_zstd,
+            "boot/guest-initramfs.cpio.zst",
+            "boot/guest-initramfs.cpio.zst",
+            mf_bad_blob,
+        )
+
     # 34: Optional OS-sourced boot/install-tips.txt listed in root SHA256SUMS
     valid_tips = os.path.join(root, "valid-install-tips")
     shutil.copytree(os.path.join(root, "valid-consumer"), valid_tips)

@@ -244,6 +244,18 @@ fn booted_os_identity_suppresses_only_exact_triple_match_and_fails_open() {
     b_no_sha.rootfs_tar_sha256 = None;
     assert!(!booted.matches_bundle(&b_no_sha));
 
+    // Unified rootfs.tar-less bundle: `rootfs_tar_sha256: null` falls back to `initramfs.sha256`.
+    let json_unified = format!(
+        r#"{{"status":"BUNDLE_VERIFY_OK","schema":1,"id":"greenlight","name":"Greenlight","version":"0.5.0","board":"mazda-gen1-imx6q","rootfs_tar_sha256":null,"kernel":{{"path":"boot/zImage","bytes":100,"sha256":"{k_sha}"}},"dtb":{{"path":"boot/cmu.dtb","bytes":50,"sha256":"{d_sha}"}},"initramfs":{{"path":"boot/guest-initramfs.cpio.zst","bytes":4096,"sha256":"{sha}"}}}}"#
+    );
+    let b_unified = parse_verify_bundle_json(&json_unified, &root, true).expect("parse unified");
+    assert!(b_unified.rootfs_tar_sha256.is_none());
+    assert!(booted.matches_bundle(&b_unified));
+
+    let mut b_unified_diff = b_unified;
+    b_unified_diff.initramfs_sha256 = Some("f".repeat(64));
+    assert!(!booted.matches_bundle(&b_unified_diff));
+
     // Fallback to `/etc/mzd/guest.toml` when `p3-booted` only stamps `ROOTFS_TAR_SHA256`.
     fs::write(&p3_booted, format!("target=os\nROOTFS_TAR_SHA256={sha}\n")).unwrap();
     fs::write(

@@ -324,8 +324,8 @@ if [ "$GREENLIGHT_FASTBOOT_PROFILE" = "1" ]; then
   RAW_FB_CPIO="$GREENLIGHT_OUT_DIR/initramfs-${IMAGE_TAG}-fastboot.cpio"
   ZST_FB_CPIO="$GREENLIGHT_OUT_DIR/initramfs-${IMAGE_TAG}-fastboot.cpio.zst"
   if [ -f "$RAW_FB_CPIO" ]; then
-    echo "=== Compressing Split-TOOB type=1 initrd with host zstd -19 ==="
-    zstd -19 -T1 -f -q "$RAW_FB_CPIO" -o "$ZST_FB_CPIO"
+    echo "=== Compressing Split-TOOB type=1 initrd with host zstd -19 (wlog=21) ==="
+    zstd -19 -T1 --zstd=wlog=21 -f -q "$RAW_FB_CPIO" -o "$ZST_FB_CPIO"
     rm -f "$RAW_FB_CPIO"
   fi
   ZIMG_FB="$GREENLIGHT_OUT_DIR/zImage-7.3.7-greenlight-${IMAGE_TAG}-fastboot-${GREENLIGHT_KERNEL_COMP}-dtb"

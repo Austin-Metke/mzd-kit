@@ -463,13 +463,15 @@ def decompress_blob(data: bytes, filename: str) -> tuple[bytes, str]:
 def compress_blob(data: bytes, fmt: str) -> bytes:
     if fmt == "zst":
         proc = subprocess.run(
-            ["zstd", "-19", "-T1", "-q", "-c"],
+            ["zstd", "-19", "-T1", "--zstd=wlog=21", "-q", "-c"],
             input=data,
             capture_output=True,
             check=False,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"zstd -19 -T1 failed: {proc.stderr.decode(errors='replace')}")
+            raise RuntimeError(
+                f"zstd -19 -T1 --zstd=wlog=21 failed: {proc.stderr.decode(errors='replace')}"
+            )
         return proc.stdout
     if fmt == "gz":
         buf = io.BytesIO()

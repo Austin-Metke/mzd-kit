@@ -165,6 +165,12 @@ pub enum RootfsSource {
         path: PathBuf,
         expected_sha256: Option<Digest>,
     },
+    /// Unified OS initramfs archive (zero-gap multi-frame RFC 8878 Zstandard and/or SVR4 `newc`
+    /// CPIO, 100% FAT32-safe and hardlink-preserving, eliminating duplicate `rootfs.tar` storage).
+    InitramfsCpioZst {
+        path: PathBuf,
+        expected_sha256: Option<Digest>,
+    },
 }
 
 /// OS payload to install into `mmcblk0p4:/mzd-boot/os/`.

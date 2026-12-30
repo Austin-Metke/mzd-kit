@@ -285,7 +285,7 @@ impl MenuState {
             inst_ver,
             self.installed_rootfs_sha256.as_deref(),
             usb_ver,
-            usb.rootfs_tar_sha256.as_deref(),
+            usb.effective_rootfs_sha256(),
         )
     }
 
