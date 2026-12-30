@@ -21,7 +21,7 @@ if [ ! -x "$BOOT_BIN" ]; then
             fi
         done
     fi
-    cargo build --manifest-path "${REPO_DIR}/Cargo.toml" -p mzd-carrier --bin mzd-carrier --quiet
+    cargo build --locked --manifest-path "${REPO_DIR}/Cargo.toml" -p mzd-carrier --bin mzd-carrier --quiet
 fi
 
 ART_MOCK="${TMP_ROOT}/artifacts"

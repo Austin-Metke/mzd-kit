@@ -6,8 +6,9 @@
 # directly into the bundle's `070701` newc CPIO initramfs, preserves every
 # untouched entry (`/dev/*`, modes, symlinks, ordering), enforces the mandatory
 # `mzdd` + `mzdctl` anti-skew guardrail, updates `manifest.json` + `SHA256SUMS`,
-# and recompresses with exact CI `zstd -19 -T1` inside the pinned Bookworm
-# container (`bsp/docker/Dockerfile.rust-armhf`).
+# and recompresses inside the pinned Bookworm container (`bsp/docker/Dockerfile.rust-armhf`).
+# Defaults to fast multi-threaded local dev `zstd -3 -T0 --zstd=wlog=21`; pass
+# `--reproducible` (or `--ci`) for strict deterministic CI `zstd -19 -T1 --zstd=wlog=21`.
 #
 # Usage:
 #   ./scripts/patch-base-overlay.sh \
@@ -15,6 +16,7 @@
 #     [--bins-dir <DIR>] \
 #     [--init-dir <bsp/mazda-gen1/init>] \
 #     [--include-bench-tools] \
+#     [--reproducible | --ci] \
 #     --out <OUT.tar.zst> \
 #     [--in-container]
 
@@ -30,9 +32,30 @@ INIT_DIR=""
 OUT_TAR=""
 IN_CONTAINER=0
 INCLUDE_BENCH_TOOLS=0
+REPRODUCIBLE=0
 
 usage() {
-  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+Fast, byte-preserving surgical patcher for mzd-kit-base-*.tar.zst bundles.
+
+Patches ARMv7 Layer-1 binaries (`--bins-dir`) and/or init scripts (`--init-dir`)
+directly into the bundle's `070701` newc CPIO initramfs, preserves every
+untouched entry (`/dev/*`, modes, symlinks, ordering), enforces the mandatory
+`mzdd` + `mzdctl` anti-skew guardrail, updates `manifest.json` + `SHA256SUMS`,
+and recompresses inside the pinned Bookworm container (`bsp/docker/Dockerfile.rust-armhf`).
+Defaults to fast multi-threaded local dev `zstd -3 -T0 --zstd=wlog=21`; pass
+`--reproducible` (or `--ci`) for strict deterministic CI `zstd -19 -T1 --zstd=wlog=21`.
+
+Usage:
+  ./scripts/patch-base-overlay.sh \
+    --base <mzd-kit-base.tar.zst> \
+    [--bins-dir <DIR>] \
+    [--init-dir <bsp/mazda-gen1/init>] \
+    [--include-bench-tools] \
+    [--reproducible | --ci] \
+    --out <OUT.tar.zst> \
+    [--in-container]
+EOF
 }
 
 while [[ $# -gt 0 ]]; do
@@ -75,6 +98,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --include-bench-tools)
       INCLUDE_BENCH_TOOLS=1
+      shift
+      ;;
+    --reproducible|--ci)
+      REPRODUCIBLE=1
       shift
       ;;
     -h|--help)
@@ -146,6 +173,7 @@ if [[ "${IN_CONTAINER}" -eq 1 ]]; then
   [[ -n "${BINS_DIR}" ]] && PY_ARGS+=(--bins-dir "${BINS_DIR}")
   [[ -n "${INIT_DIR}" ]] && PY_ARGS+=(--init-dir "${INIT_DIR}")
   [[ "${INCLUDE_BENCH_TOOLS}" -eq 1 ]] && PY_ARGS+=(--include-bench-tools)
+  [[ "${REPRODUCIBLE}" -eq 0 ]] && PY_ARGS+=(--fast)
   python3 "${PY_ARGS[@]}"
   if [[ ! -f "${OUT_TAR}" || -L "${OUT_TAR}" || ! -s "${OUT_TAR}" ]]; then
     echo "ERROR: expected non-empty regular non-symlink output bundle missing: ${OUT_TAR}" >&2
@@ -194,6 +222,7 @@ PY_INNER_ARGS=(
 [[ -n "${BINS_DIR}" ]] && PY_INNER_ARGS+=(--bins-dir /tmp/patch-in/bins)
 [[ -n "${INIT_DIR}" ]] && PY_INNER_ARGS+=(--init-dir /tmp/patch-in/init)
 [[ "${INCLUDE_BENCH_TOOLS}" -eq 1 ]] && PY_INNER_ARGS+=(--include-bench-tools)
+[[ "${REPRODUCIBLE}" -eq 0 ]] && PY_INNER_ARGS+=(--fast)
 
 CID=""
 cleanup_container() {

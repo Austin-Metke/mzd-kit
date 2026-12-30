@@ -19,8 +19,72 @@ env:
   RUST_TOOLCHAIN_VERSION: "1.100.1"
 
 jobs:
-  ci:
-    name: Safety Gate, Offline Init, Docs, Wayland GUI & Daemon Tests (Linux)
+  changes:
+    name: Detect Changed Paths (macOS Queue Gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_macos: ${{ steps.filter.outputs.run_macos }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine Whether macOS CI Is Required
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Always run macOS CI on manual dispatch, tags, or if git range cannot be resolved cleanly.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [[ "$REF" == refs/tags/* ]]; then
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS CI enabled (event=${EVENT_NAME}, ref=${REF})"
+            exit 0
+          fi
+
+          BASE_SHA=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE:-}"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            BASE_SHA="${PUSH_BEFORE:-}"
+          fi
+
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "$ZERO_SHA" ] \
+            || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+            || ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS CI enabled (fail-closed: base/head range unavailable)"
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          if [ -z "$CHANGED" ]; then
+            echo "run_macos=false" >> "$GITHUB_OUTPUT"
+            echo "macOS CI skipped (empty diff)"
+            exit 0
+          fi
+
+          MACOS_RE='^(sdk/|Cargo\.(toml|lock)$|clippy\.toml$|\.cargo/|boot/crates/|mzdd/crates/(mzdd-core|mzd-hal-mazda-gen1)/|boot/stage1/|bsp/mazda-gen1/init/slot-init-c/|scripts/test-slot-init-c\.sh$|\.github/workflows/ci\.yml$)'
+          if printf '%s\n' "$CHANGED" | grep -Eq "$MACOS_RE"; then
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS CI enabled (matched macOS-relevant paths):"
+            printf '%s\n' "$CHANGED" | grep -E "$MACOS_RE"
+          else
+            echo "run_macos=false" >> "$GITHUB_OUTPUT"
+            echo "macOS CI skipped (docs/BSP/HIL-only change):"
+            printf '%s\n' "$CHANGED"
+          fi
+
+  rust-safety:
+    name: Safety Gate (20/20), Workspace Tests & Docs Pre-Flight (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -29,71 +93,110 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Pinned Rust Toolchain (rustfmt, clippy, armv7-unknown-linux-gnueabihf)
+      - name: Install Pinned Rust Toolchain (rustfmt, clippy)
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: rustfmt, clippy
-          targets: armv7-unknown-linux-gnueabihf
 
       - name: Cache Cargo Build Artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
 
-      - name: Install BusyBox, D-Bus, zstd, ShellCheck, Host/ARMv7 Toolchains & Zero-X11 Headless Wayland Stack
+      - name: Install BusyBox, D-Bus, zstd & Host C/C++ Toolchains
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             busybox-static \
             dbus \
+            zstd \
+            gcc \
+            g++
+          test -x /usr/bin/dbus-daemon
+
+      - name: Run 20-Check Safety Gate (SD-Only & Fast-Boot Profiles)
+        env:
+          MZD_REQUIRE_REAL_DBUS_TEST: "1"
+        run: |
+          # Gate 7 runs check-structure.sh, cargo fmt, clippy, workspace tests, and cargo xtask docs --check.
+          ./scripts/check-safety-invariants.sh --strict
+          ./scripts/check-safety-invariants.sh --strict --fastboot-emmc-boot1 --skip-cargo
+
+      - name: Verify docs/site/ Integrity (Pages Pre-Flight)
+        run: ./scripts/check-docs-site.sh
+
+  offline-scripts:
+    name: Offline Init, ShellCheck, USB/HIL/Revert & Host C/C++ Tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Pinned Rust Toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+
+      - name: Cache Cargo Build Artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-offline-scripts
+
+      - name: Install BusyBox, ShellCheck, zstd & Host C/C++ Toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            busybox-static \
             shellcheck \
             zstd \
             gcc \
-            g++ \
-            gcc-arm-linux-gnueabihf \
-            g++-arm-linux-gnueabihf \
-            sway \
-            grim \
-            libwayland-client0 \
-            libxkbcommon0 \
-            fonts-dejavu-core \
-            fontconfig
-          test -x /usr/bin/dbus-daemon
+            g++
           command -v shellcheck >/dev/null
 
-      - name: Enforce Structural LOC & Clippy Suppression Ratchet + ShellCheck
+      - name: Run Build/Safety Python Unit Tests & Batched ShellCheck
         run: |
-          ./scripts/check-structure.sh
           python3 -B -m unittest discover -s scripts/lib -p 'test_*.py'
           shellcheck -S warning \
             scripts/build-armhf-bins.sh \
             scripts/patch-base-overlay.sh \
-            scripts/check-structure.sh
+            scripts/check-structure.sh \
+            scripts/publish-crates.sh \
+            scripts/test-offline-init.sh
           shellcheck -S warning -x -P . -s bash scripts/check-safety-invariants.sh
-          for f in scripts/lib/safety_gates/*.sh; do
-            shellcheck -S warning -e SC2154 -x -P . -s bash "$f"
-          done
-          for f in \
+          shellcheck -S warning -e SC2154 -x -P . -s bash scripts/lib/safety_gates/*.sh
+          shellcheck -S warning -x -P . -s sh \
             bsp/mazda-gen1/init/init \
             bsp/mazda-gen1/init/drive-diag.sh \
             bsp/mazda-gen1/init/mzd-wifi-ap.sh \
-            bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh; do
-            shellcheck -S warning -x -P . -s sh "$f"
-          done
-          for f in bsp/mazda-gen1/init/lib-*.sh; do
-            shellcheck -S warning -e SC2034,SC2154 -x -P . -s sh "$f"
-          done
-          for f in \
+            bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh
+          shellcheck -S warning -e SC2034,SC2154 -x -P . -s sh bsp/mazda-gen1/init/lib-*.sh
+          shellcheck -S warning -x -P . -s bash \
             bsp/scripts/build-base-image.sh \
             bsp/scripts/build-etnaviv-userspace.sh \
             bsp/scripts/lib/base-image-container.sh \
             bsp/scripts/lib/etnaviv-bookworm-lean.sh \
             bsp/scripts/lib/etnaviv-trixie-lean.sh \
-            bsp/scripts/lib/etnaviv-deb.sh; do
-            shellcheck -S warning -x -P . -s bash "$f"
-          done
+            bsp/scripts/lib/etnaviv-deb.sh
+          shopt -s nullglob
+          bsp_lib_loose=()
           for f in bsp/scripts/lib/*.sh; do
-            shellcheck -S warning -e SC2034,SC2154 -x -P . -s bash "$f"
+            case "$f" in
+              bsp/scripts/lib/base-image-container.sh|\
+              bsp/scripts/lib/etnaviv-bookworm-lean.sh|\
+              bsp/scripts/lib/etnaviv-trixie-lean.sh|\
+              bsp/scripts/lib/etnaviv-deb.sh)
+                continue
+                ;;
+            esac
+            bsp_lib_loose+=("$f")
           done
+          if [ "${#bsp_lib_loose[@]}" -gt 0 ]; then
+            shellcheck -S warning -e SC2034,SC2154 -x -P . -s bash "${bsp_lib_loose[@]}"
+          fi
 
       - name: Verify Target POSIX Scripts with BusyBox ash
         run: |
@@ -105,22 +208,14 @@ jobs:
             busybox sh -n "$f"
           done
 
-      - name: Run 20-Check Safety Gate (SD-Only & Fast-Boot Profiles)
-        env:
-          MZD_REQUIRE_REAL_DBUS_TEST: "1"
-        run: |
-          ./scripts/check-safety-invariants.sh --strict
-          ./scripts/check-safety-invariants.sh --strict --fastboot-emmc-boot1 --skip-cargo
+      - name: Prebuild Host Carrier & Stage-2 Revert Binaries (Locked)
+        run: >-
+          cargo build --locked
+          -p mzd-carrier --bin mzd-carrier
+          -p mzd-option-a2-ffx00 --bin option-a2-ffx00
+          -p mzd-boot-cli --bin mzd-boot
 
-      - name: Verify Generated Docs, Evidence & docs/site/ Integrity (Pages Pre-Flight)
-        run: |
-          cargo xtask docs --check
-          ./scripts/check-docs-site.sh
-
-      - name: Verify Crates.io Packaging & Topological Dependency Closure (Dry-Run)
-        run: ./scripts/publish-crates.sh --dry-run --include-vm
-
-      - name: Run Offline Init, Settle, Supervisor & Base Bundle Harness
+      - name: Run Offline Init, Settle, Supervisor & Base Bundle Harness (Parallel)
         run: ./scripts/test-offline-init.sh
 
       - name: Run Offline Consumer USB Stick Verifier Test Suite
@@ -132,7 +227,7 @@ jobs:
       - name: Run Offline OS-Independent 0-Byte-Diff Stock Revert Proof
         run: ./scripts/test-stock-revert-0byte.sh
 
-      - name: Run Static C slot-init & Stage 1 MZB1 v2 Host/ASan/ARMv7 Gate
+      - name: Run Static C slot-init & Stage 1 MZB1 v2 Host/ASan Gate
         run: ./scripts/test-slot-init-c.sh
 
       - name: Run Host C/C++ Daemon Unit Tests (mzd-cam & mzd-vpu)
@@ -156,28 +251,51 @@ jobs:
             -o "${TMP_BIN}/test_sps_policy"
           "${TMP_BIN}/test_sps_policy"
 
+  wayland-and-crates:
+    name: Wayland GUI Smoke Check & Crates.io Packaging Dry-Run (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Pinned Rust Toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+
+      - name: Cache Cargo Build Artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-wayland
+
+      - name: Install Zero-X11 Headless Wayland Stack
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            sway \
+            grim \
+            libwayland-client0 \
+            libxkbcommon0 \
+            fonts-dejavu-core \
+            fontconfig
+
+      - name: Verify Crates.io Packaging & Topological Dependency Closure (Dry-Run)
+        run: ./scripts/publish-crates.sh --dry-run --include-vm
+
       - name: Headless Wayland mzd-vm --gui Smoke Check (1x + 2x HiDPI, Zero X11)
         run: |
           cargo build --locked --bin mzd-vm --bin hello-cmu
           ./scripts/test-wayland-gui-smoke.sh
 
-      - name: Verify ARMv7 Clippy & Strict C/C++ Daemon Builds (-Werror)
-        run: |
-          cargo clippy --locked --workspace --all-targets --target armv7-unknown-linux-gnueabihf -- -D warnings
-          TMP_ARM="$(mktemp -d /tmp/mzd-armv7-daemons.XXXXXX)"
-          trap 'rm -rf "$TMP_ARM"' EXIT
-          arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -pthread \
-            bsp/daemons/mzd-cam/mzd_cam.c \
-            -o "${TMP_ARM}/mzd-cam" -lm
-          arm-linux-gnueabihf-g++ -O2 -std=c++17 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard \
-            -Wall -Wextra -Werror -pthread \
-            bsp/daemons/mzd-vpu/mzd_vpu.cpp \
-            -o "${TMP_ARM}/mzd-vpu" -lm
-
   macos:
     name: macOS Cocoa / CGL & mzd-vm CI
+    needs: [changes]
+    if: needs.changes.outputs.run_macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -228,7 +346,7 @@ jobs:
           test -s "${TMP_MAC}/out.png"
 
   armv7-abi:
-    name: ARMv7 Release ELF Link & ABI Gate (Pinned Bookworm, glibc <= 2.34)
+    name: ARMv7 Clippy, Release ELF Link, Static C & ABI Gate (Pinned Bookworm, glibc <= 2.34)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -257,15 +375,21 @@ jobs:
           restore-keys: |
             ${{ steps.armhf_key.outputs.cargo_cache_key }}-
 
-      - name: Build Pinned Bookworm ARMv7 Cross-Builder (Dockerfile.rust-armhf)
-        env:
-          IMAGE_TAG: ${{ steps.armhf_key.outputs.image_tag }}
-        run: |
-          set -euo pipefail
-          docker build -f bsp/docker/Dockerfile.rust-armhf \
-            -t "${IMAGE_TAG}" bsp/docker
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Cross-Compile ARMv7 Release ELFs & Enforce mzd-check elf (--max-glibc 2.34)
+      - name: Build Pinned Bookworm ARMv7 Cross-Builder (Dockerfile.rust-armhf, GHA Layer Cache)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: bsp/docker
+          file: bsp/docker/Dockerfile.rust-armhf
+          tags: ${{ steps.armhf_key.outputs.image_tag }}
+          load: true
+          push: false
+          cache-from: type=gha,scope=mzd-kit-armhf
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=mzd-kit-armhf,ignore-error=true' || '' }}
+
+      - name: Run ARMv7 Clippy, Release ELF ABI Gate, mzd-cam/mzd-vpu (-Werror) & Static C slot-init Gate
         env:
           IMAGE_TAG: ${{ steps.armhf_key.outputs.image_tag }}
         run: |
@@ -286,6 +410,8 @@ jobs:
             bash -c '
               set -euo pipefail
               trap "chown -R \"${HOST_UID}:${HOST_GID}\" /cargo-target /usr/local/cargo/registry /usr/local/cargo/git 2>/dev/null || true" EXIT
+              cargo clippy --locked --workspace --all-targets --target armv7-unknown-linux-gnueabihf -- -D warnings
               ./scripts/check-armv7-release-abi.sh --max-glibc 2.34
               ./scripts/build-armhf-bins.sh --in-container --ci --targets mzdd,mzdctl --out-dir /tmp/mzd-ci-bins
+              ./scripts/test-slot-init-c.sh
             '

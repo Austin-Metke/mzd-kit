@@ -183,60 +183,87 @@ TGT="${CARGO_TARGET_DIR:-target}"
 OFFLINE_FLAG=()
 [ "${MZD_CARGO_OFFLINE:-0}" = "1" ] && OFFLINE_FLAG=(--offline)
 
-cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-gnueabihf -p mzd-persist
-cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzd-persist /preview/mzd-persist
+HAS_MUSL=0
+if rustup target list --installed | grep -Fx "armv7-unknown-linux-musleabihf" >/dev/null 2>&1; then
+  HAS_MUSL=1
+fi
+
+# Collect glibc and musl package sets into at most 2 batched `cargo build --release`
+# invocations so Cargo pipelines shared dependency compilation and LTO across cores.
+# Note: every package in a multi-`-p` batch must pass its explicit `--bin <name>`
+# because Cargo applies `--bin` filters across the entire invocation.
+GLIBC_ARGS=(-p mzd-persist --bin mzd-persist)
+GLIBC_COPIES=("mzd-persist")
+MUSL_ARGS=()
+MUSL_COPIES=()
 
 if [ "${MZD_MZDD_PREBUILT:-0}" = "1" ]; then
   echo "Using explicitly staged prebuilt /preview/mzdd (skipping source rebuild)"
 elif [ -f mzdd/crates/mzdd/Cargo.toml ]; then
-  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-gnueabihf -p mzdd --bin mzdd
-  cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzdd /preview/mzdd
+  GLIBC_ARGS+=(-p mzdd --bin mzdd)
+  GLIBC_COPIES+=("mzdd")
 fi
 
 if [ -f sdk/crates/mzdctl/Cargo.toml ]; then
-  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-gnueabihf -p mzdctl --bin mzdctl
-  cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzdctl /preview/mzdctl
+  GLIBC_ARGS+=(-p mzdctl --bin mzdctl)
+  GLIBC_COPIES+=("mzdctl")
 fi
 
 if [ "${GREENLIGHT_BENCH_MODE:-0}" = "1" ] && [ -f sdk/crates/mzd-check/Cargo.toml ]; then
-  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-gnueabihf -p mzd-check --bin mzd-check
-  cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzd-check /preview/mzd-check
+  GLIBC_ARGS+=(-p mzd-check --bin mzd-check)
+  GLIBC_COPIES+=("mzd-check")
 else
   rm -f /preview/mzd-check
 fi
 
 if [ "${MZD_BOOT_PREBUILT:-0}" = "1" ]; then
   echo "Using explicitly staged prebuilt /preview/mzd-boot (skipping source rebuild)"
-elif rustup target list --installed | grep -Fx "armv7-unknown-linux-musleabihf" >/dev/null 2>&1; then
-  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-musleabihf -p mzd-boot-cli --bin mzd-boot
-  cp -f "${TGT}"/armv7-unknown-linux-musleabihf/release/mzd-boot /preview/mzd-boot
+elif [ "$HAS_MUSL" -eq 1 ]; then
+  MUSL_ARGS+=(-p mzd-boot-cli --bin mzd-boot)
+  MUSL_COPIES+=("mzd-boot")
 else
-  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-gnueabihf -p mzd-boot-cli --bin mzd-boot
-  cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzd-boot /preview/mzd-boot
+  GLIBC_ARGS+=(-p mzd-boot-cli --bin mzd-boot)
+  GLIBC_COPIES+=("mzd-boot")
 fi
 
 rm -f /preview/mzd-carrier-gnu /preview/greenlight-boot-gnu
 if [ "${MZD_CARRIER_PREBUILT:-0}" = "1" ]; then
   echo "Using explicitly staged prebuilt /preview/mzd-carrier (skipping source rebuild)"
-elif rustup target list --installed | grep -Fx "armv7-unknown-linux-musleabihf" >/dev/null 2>&1; then
-  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-musleabihf -p mzd-carrier --bin mzd-carrier
-  cp -f "${TGT}"/armv7-unknown-linux-musleabihf/release/mzd-carrier /preview/mzd-carrier
+elif [ "$HAS_MUSL" -eq 1 ]; then
+  MUSL_ARGS+=(-p mzd-carrier --bin mzd-carrier)
+  MUSL_COPIES+=("mzd-carrier")
 else
   echo "[WARN] armv7-unknown-linux-musleabihf unavailable; building dynamic glibc mzd-carrier (pass MZD_CARRIER_BIN=<musl-bin> for Stock 3.0.35 carrier!)" >&2
-  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release --target armv7-unknown-linux-gnueabihf -p mzd-carrier --bin mzd-carrier
-  cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzd-carrier /preview/mzd-carrier
+  GLIBC_ARGS+=(-p mzd-carrier --bin mzd-carrier)
+  GLIBC_COPIES+=("mzd-carrier")
 fi
 
 if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
   if [ "${GREENLIGHT_OPTION_A2_PREBUILT:-0}" = "1" ]; then
     echo "Using explicitly staged prebuilt /preview/option-a2-ffx00 (skipping source rebuild)"
-  elif [ -f boot/crates/mzd-option-a2-ffx00/Cargo.toml ] && rustup target list --installed | grep -Fx "armv7-unknown-linux-musleabihf" >/dev/null 2>&1; then
-    cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release -p mzd-option-a2-ffx00 --target armv7-unknown-linux-musleabihf --bin option-a2-ffx00
-    cp -f "${TGT}"/armv7-unknown-linux-musleabihf/release/option-a2-ffx00 /preview/option-a2-ffx00
+  elif [ -f boot/crates/mzd-option-a2-ffx00/Cargo.toml ] && [ "$HAS_MUSL" -eq 1 ]; then
+    MUSL_ARGS+=(-p mzd-option-a2-ffx00 --bin option-a2-ffx00)
+    MUSL_COPIES+=("option-a2-ffx00")
   else
     echo "ERROR: --fastboot-emmc-boot1 requires static ARMv7 musl option-a2-ffx00 (no dynamic glibc fallback! Pass --option-a2-bin <MUSL_BIN> or install armv7-unknown-linux-musleabihf)." >&2
     exit 1
   fi
+fi
+
+cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release \
+  --target armv7-unknown-linux-gnueabihf "${GLIBC_ARGS[@]}"
+cp -f "${TGT}"/armv7-unknown-linux-gnueabihf/release/mzd-persist /preview/mzd-persist
+for bin_name in "${GLIBC_COPIES[@]}"; do
+  [ "$bin_name" = "mzd-persist" ] && continue
+  cp -f "${TGT}/armv7-unknown-linux-gnueabihf/release/${bin_name}" "/preview/${bin_name}"
+done
+
+if [ "${#MUSL_ARGS[@]}" -gt 0 ]; then
+  cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} --release \
+    --target armv7-unknown-linux-musleabihf "${MUSL_ARGS[@]}"
+  for bin_name in "${MUSL_COPIES[@]}"; do
+    cp -f "${TGT}/armv7-unknown-linux-musleabihf/release/${bin_name}" "/preview/${bin_name}"
+  done
 fi
 
 if [ "${GREENLIGHT_ENABLE_OPENH264:-0}" = "1" ]; then

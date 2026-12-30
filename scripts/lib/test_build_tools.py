@@ -333,6 +333,80 @@ class PatchBaseCpioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-symlink"):
             pbc.patch_base_bundle(base_tar, None, bad_init, os.path.join(self.tmp, "bad.tar"))
 
+    def test_fast_vs_reproducible_zstd_modes_and_wrapper_flags(self) -> None:
+        if shutil.which("zstd") is None:
+            self.skipTest("zstd binary unavailable on host")
+        # Include enough structured data so -3 and -19 choose distinct encodings.
+        new_cli = make_arm32_elf((b"NEW_CLI_FAST_ZST_PAYLOAD_0123456789" * 64) + bytes(range(256)))
+        ir_cpio = pbc.build_newc_cpio([
+            pbc.CpioEntry(1, 0o040755, 0, 0, 2, 0, 0, 0, 0, 0, 0, "bin", b""),
+            pbc.CpioEntry(2, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, "bin/mzd-boot", make_arm32_elf(b"OLD_CLI")),
+        ])
+        ir_zst = pbc.compress_blob(ir_cpio, "zst", fast=False)
+        manifest = {
+            "schema_version": 1,
+            "components": {
+                "initramfs": {"path": "initramfs/base.cpio.zst", "bytes": len(ir_zst), "sha256": pbc.sha256_bytes(ir_zst)},
+            },
+        }
+        base_zst = os.path.join(self.tmp, "base.tar.zst")
+        pbc.write_base_tar(
+            base_zst,
+            "mzd-kit-base-0.4.6",
+            {
+                "initramfs/base.cpio.zst": ir_zst,
+                "manifest.json": (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(),
+            },
+            fast=False,
+        )
+
+        bins_dir = os.path.join(self.tmp, "bins-zst")
+        os.makedirs(bins_dir)
+        write_bytes(os.path.join(bins_dir, "mzd-boot"), new_cli)
+
+        # Strict reproducible mode (-19 -T1 --zstd=wlog=21) must be byte-for-byte deterministic.
+        out_r1 = os.path.join(self.tmp, "repro1.tar.zst")
+        out_r2 = os.path.join(self.tmp, "repro2.tar.zst")
+        self.assertEqual(pbc.patch_base_bundle(base_zst, bins_dir, None, out_r1, fast=False), 0)
+        self.assertEqual(pbc.patch_base_bundle(base_zst, bins_dir, None, out_r2, fast=False), 0)
+        repro_bytes = pbc.read_regular_no_symlink(out_r1)
+        self.assertEqual(repro_bytes, pbc.read_regular_no_symlink(out_r2))
+
+        # Fast local dev mode (-3 -T0 --zstd=wlog=21) must produce a valid round-trip zstd bundle.
+        out_fast = os.path.join(self.tmp, "fast.tar.zst")
+        self.assertEqual(pbc.patch_base_bundle(base_zst, bins_dir, None, out_fast, fast=True), 0)
+        _, m_fast = pbc.read_base_tar(out_fast)
+        raw_fast_ir, fmt = pbc.decompress_blob(m_fast["initramfs/base.cpio.zst"], "initramfs/base.cpio.zst")
+        self.assertEqual(fmt, "zst")
+        ir_fast = {e.raw_name: e.data for e in pbc.parse_newc_cpio(raw_fast_ir)}
+        self.assertEqual(ir_fast["bin/mzd-boot"], new_cli)
+
+        # Wrapper defaults to fast mode and honors --reproducible / --ci for strict -19 -T1 output.
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        wrapper = os.path.join(repo_root, "scripts", "patch-base-overlay.sh")
+        help_res = subprocess.run([wrapper, "--help"], capture_output=True, text=True, check=True)
+        self.assertIn("--reproducible", help_res.stdout)
+        self.assertNotIn("set -euo pipefail", help_res.stdout)
+
+        out_wrap_fast = os.path.join(self.tmp, "wrap-fast.tar.zst")
+        out_wrap_repro = os.path.join(self.tmp, "wrap-repro.tar.zst")
+        out_wrap_ci = os.path.join(self.tmp, "wrap-ci.tar.zst")
+        for extra, dst in (([], out_wrap_fast), (["--reproducible"], out_wrap_repro), (["--ci"], out_wrap_ci)):
+            subprocess.run(
+                [wrapper, "--in-container", "--base", base_zst, "--bins-dir", bins_dir, *extra, "--out", dst],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        self.assertEqual(pbc.read_regular_no_symlink(out_wrap_repro), repro_bytes)
+        self.assertEqual(pbc.read_regular_no_symlink(out_wrap_ci), repro_bytes)
+        self.assertNotEqual(pbc.read_regular_no_symlink(out_wrap_fast), repro_bytes)
+        _, m_wf = pbc.read_base_tar(out_wrap_fast)
+        raw_wf_ir, wf_fmt = pbc.decompress_blob(m_wf["initramfs/base.cpio.zst"], "initramfs/base.cpio.zst")
+        self.assertEqual(wf_fmt, "zst")
+        ir_wf = {e.raw_name: e.data for e in pbc.parse_newc_cpio(raw_wf_ir)}
+        self.assertEqual(ir_wf["bin/mzd-boot"], new_cli)
+
     def test_read_base_tar_rejects_traversal_leading_slash_and_duplicates(self) -> None:
         cases = [
             [("/etc/passwd", b"x"), ("mzd-kit-base-0.4.3/manifest.json", b"{}")],

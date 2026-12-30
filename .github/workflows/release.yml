@@ -52,7 +52,9 @@ jobs:
       verify_repro: ${{ steps.meta.outputs.verify_repro }}
       passes_json: ${{ steps.meta.outputs.passes_json }}
       docker_cache_key: ${{ steps.keys.outputs.docker_cache_key }}
-      overlays_cache_key: ${{ steps.keys.outputs.overlays_cache_key }}
+      sysroot_cache_key: ${{ steps.keys.outputs.sysroot_cache_key }}
+      etnaviv_cache_key: ${{ steps.keys.outputs.etnaviv_cache_key }}
+      slim_radio_cache_key: ${{ steps.keys.outputs.slim_radio_cache_key }}
     steps:
       - name: Validate Release Tag / Version & Policy Guards
         id: meta
@@ -121,23 +123,33 @@ jobs:
         id: keys
         env:
           DOCKER_HASH: ${{ hashFiles('bsp/docker/Dockerfile.rust-armhf', 'bsp/docker/Dockerfile.kernel-builder') }}
-          OVERLAYS_HASH: ${{ hashFiles('bsp/scripts/build-bookworm-sysroot.sh', 'bsp/scripts/build-etnaviv-userspace.sh', 'bsp/scripts/lib/etnaviv-*.sh', 'bsp/scripts/build-slim-radio-userspace.sh', 'bsp/docker/Dockerfile.kernel-builder') }}
+          SYSROOT_HASH: ${{ hashFiles('bsp/scripts/build-bookworm-sysroot.sh', 'bsp/docker/Dockerfile.kernel-builder') }}
+          ETNAVIV_HASH: ${{ hashFiles('bsp/scripts/build-etnaviv-userspace.sh', 'bsp/scripts/lib/etnaviv-*.sh', 'bsp/docker/Dockerfile.kernel-builder') }}
+          SLIM_RADIO_HASH: ${{ hashFiles('bsp/scripts/build-slim-radio-userspace.sh', 'bsp/docker/Dockerfile.kernel-builder') }}
         run: |
           set -euo pipefail
-          if [ -z "${DOCKER_HASH:-}" ]; then
-            echo "ERROR: empty hash for Docker builder Dockerfiles" >&2
-            exit 1
-          fi
-          if [ -z "${OVERLAYS_HASH:-}" ]; then
-            echo "ERROR: empty hash for sysroot/overlay builder scripts" >&2
-            exit 1
-          fi
+          for pair in \
+            "DOCKER_HASH:${DOCKER_HASH:-}" \
+            "SYSROOT_HASH:${SYSROOT_HASH:-}" \
+            "ETNAVIV_HASH:${ETNAVIV_HASH:-}" \
+            "SLIM_RADIO_HASH:${SLIM_RADIO_HASH:-}"; do
+            if [ -z "${pair#*:}" ]; then
+              echo "ERROR: empty hash for ${pair%%:*}" >&2
+              exit 1
+            fi
+          done
           DOCKER_KEY="mzd-release-docker-${CACHE_SCHEMA_VERSION}-${DOCKER_HASH}"
-          OVERLAYS_KEY="mzd-release-overlays-${CACHE_SCHEMA_VERSION}-${OVERLAYS_HASH}"
+          SYSROOT_KEY="mzd-release-sysroot-${CACHE_SCHEMA_VERSION}-${SYSROOT_HASH}"
+          ETNAVIV_KEY="mzd-release-etnaviv-${CACHE_SCHEMA_VERSION}-${ETNAVIV_HASH}"
+          SLIM_RADIO_KEY="mzd-release-slim-radio-${CACHE_SCHEMA_VERSION}-${SLIM_RADIO_HASH}"
           printf 'docker_cache_key=%s\n' "$DOCKER_KEY" >> "$GITHUB_OUTPUT"
-          printf 'overlays_cache_key=%s\n' "$OVERLAYS_KEY" >> "$GITHUB_OUTPUT"
+          printf 'sysroot_cache_key=%s\n' "$SYSROOT_KEY" >> "$GITHUB_OUTPUT"
+          printf 'etnaviv_cache_key=%s\n' "$ETNAVIV_KEY" >> "$GITHUB_OUTPUT"
+          printf 'slim_radio_cache_key=%s\n' "$SLIM_RADIO_KEY" >> "$GITHUB_OUTPUT"
           echo "docker_cache_key=${DOCKER_KEY}"
-          echo "overlays_cache_key=${OVERLAYS_KEY}"
+          echo "sysroot_cache_key=${SYSROOT_KEY}"
+          echo "etnaviv_cache_key=${ETNAVIV_KEY}"
+          echo "slim_radio_cache_key=${SLIM_RADIO_KEY}"
 
       - name: Lookup Cached Docker Builders
         id: lookup_docker
@@ -147,16 +159,32 @@ jobs:
           key: ${{ steps.keys.outputs.docker_cache_key }}
           lookup-only: true
 
-      - name: Lookup Cached Firmware-Free Sysroot & Overlays
-        id: lookup_overlays
+      - name: Lookup Cached Firmware-Free Bookworm Sysroot
+        id: lookup_sysroot
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/mzd-release-cache/overlays
-          key: ${{ steps.keys.outputs.overlays_cache_key }}
+          path: ${{ runner.temp }}/mzd-release-cache/sysroot
+          key: ${{ steps.keys.outputs.sysroot_cache_key }}
+          lookup-only: true
+
+      - name: Lookup Cached Lean Etnaviv Overlay
+        id: lookup_etnaviv
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mzd-release-cache/etnaviv
+          key: ${{ steps.keys.outputs.etnaviv_cache_key }}
+          lookup-only: true
+
+      - name: Lookup Cached Slim Radio Overlay
+        id: lookup_slim_radio
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mzd-release-cache/slim-radio
+          key: ${{ steps.keys.outputs.slim_radio_cache_key }}
           lookup-only: true
 
       - name: Ensure zstd Available for Cache Packing / Unpacking
-        if: steps.lookup_docker.outputs.cache-hit != 'true' || steps.lookup_overlays.outputs.cache-hit != 'true'
+        if: steps.lookup_docker.outputs.cache-hit != 'true' || steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_etnaviv.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           if ! command -v zstd >/dev/null 2>&1; then
@@ -219,7 +247,7 @@ jobs:
           rm -rf "${RUNNER_TEMP}/mzd-release-cache/docker"
 
       - name: Restore Cached Docker Builders for Overlay Provisioning
-        if: steps.lookup_docker.outputs.cache-hit == 'true' && steps.lookup_overlays.outputs.cache-hit != 'true'
+        if: steps.lookup_docker.outputs.cache-hit == 'true' && (steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_etnaviv.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/mzd-release-cache/docker
@@ -227,7 +255,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Verify & Load Cached Docker Builders for Overlay Provisioning
-        if: steps.lookup_docker.outputs.cache-hit == 'true' && steps.lookup_overlays.outputs.cache-hit != 'true'
+        if: steps.lookup_docker.outputs.cache-hit == 'true' && (steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_etnaviv.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true')
         run: |
           set -euo pipefail
           DOCKER_CACHE_DIR="${RUNNER_TEMP}/mzd-release-cache/docker"
@@ -240,97 +268,149 @@ jobs:
           zstd -dc "${DOCKER_CACHE_DIR}/docker-images.tar.zst" | docker load
           rm -rf "${DOCKER_CACHE_DIR}"
 
-      - name: Provision & Pack Firmware-Free Bookworm Sysroot, Lean Etnaviv & Slim Radio Overlays (Parallel)
-        if: steps.lookup_overlays.outputs.cache-hit != 'true'
+      - name: Provision & Pack Missing Firmware-Free Sysroot / Etnaviv / Slim-Radio Overlays (Parallel)
+        if: steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_etnaviv.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true'
+        env:
+          NEED_SYSROOT: ${{ steps.lookup_sysroot.outputs.cache-hit != 'true' }}
+          NEED_ETNAVIV: ${{ steps.lookup_etnaviv.outputs.cache-hit != 'true' }}
+          NEED_SLIM_RADIO: ${{ steps.lookup_slim_radio.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           WORK_ROOT="${RUNNER_TEMP}/mzd-release-work"
           LOG_DIR="${WORK_ROOT}/logs"
-          OVERLAYS_CACHE_DIR="${RUNNER_TEMP}/mzd-release-cache/overlays"
-          mkdir -p "${LOG_DIR}" "${OVERLAYS_CACHE_DIR}" "${WORK_ROOT}/etnaviv-cpio"
+          CACHE_BASE="${RUNNER_TEMP}/mzd-release-cache"
+          mkdir -p "${LOG_DIR}" "${WORK_ROOT}/etnaviv-cpio"
+
+          PID_SYSROOT=""
+          PID_ETNAVIV=""
+          PID_SLIM_RADIO=""
 
           # Strictly omit --blobs-dir so proprietary firmware is NEVER baked into cached overlays.
-          ./bsp/scripts/build-bookworm-sysroot.sh \
-            --image mzd-kernel-builder:release \
-            --out "${WORK_ROOT}/sysroot" \
-            >"${LOG_DIR}/sysroot.log" 2>&1 &
-          PID_SYSROOT=$!
+          if [ "$NEED_SYSROOT" = "true" ]; then
+            ./bsp/scripts/build-bookworm-sysroot.sh \
+              --image mzd-kernel-builder:release \
+              --out "${WORK_ROOT}/sysroot" \
+              >"${LOG_DIR}/sysroot.log" 2>&1 &
+            PID_SYSROOT=$!
+          fi
 
-          ./bsp/scripts/build-etnaviv-userspace.sh \
-            --profile bookworm \
-            --mode lean \
-            --image mzd-kernel-builder:release \
-            --out "${WORK_ROOT}/etnaviv-overlay" \
-            --cpio "${WORK_ROOT}/etnaviv-cpio/greenlight-etnaviv-overlay-lean.cpio.gz" \
-            >"${LOG_DIR}/etnaviv.log" 2>&1 &
-          PID_ETNAVIV=$!
+          if [ "$NEED_ETNAVIV" = "true" ]; then
+            ./bsp/scripts/build-etnaviv-userspace.sh \
+              --profile bookworm \
+              --mode lean \
+              --image mzd-kernel-builder:release \
+              --out "${WORK_ROOT}/etnaviv-overlay" \
+              --cpio "${WORK_ROOT}/etnaviv-cpio/greenlight-etnaviv-overlay-lean.cpio.gz" \
+              >"${LOG_DIR}/etnaviv.log" 2>&1 &
+            PID_ETNAVIV=$!
+          fi
 
-          ./bsp/scripts/build-slim-radio-userspace.sh \
-            --image mzd-kernel-builder:release \
-            --out "${WORK_ROOT}/slim-radio-overlay" \
-            >"${LOG_DIR}/slim-radio.log" 2>&1 &
-          PID_SLIM_RADIO=$!
+          if [ "$NEED_SLIM_RADIO" = "true" ]; then
+            ./bsp/scripts/build-slim-radio-userspace.sh \
+              --image mzd-kernel-builder:release \
+              --out "${WORK_ROOT}/slim-radio-overlay" \
+              >"${LOG_DIR}/slim-radio.log" 2>&1 &
+            PID_SLIM_RADIO=$!
+          fi
 
           RC_SYSROOT=0
-          wait "$PID_SYSROOT" || RC_SYSROOT=$?
           RC_ETNAVIV=0
-          wait "$PID_ETNAVIV" || RC_ETNAVIV=$?
           RC_SLIM_RADIO=0
-          wait "$PID_SLIM_RADIO" || RC_SLIM_RADIO=$?
-
-          echo "=== Bookworm sysroot log (rc=${RC_SYSROOT}) ==="
-          cat "${LOG_DIR}/sysroot.log"
-          echo "=== Lean Etnaviv overlay log (rc=${RC_ETNAVIV}) ==="
-          cat "${LOG_DIR}/etnaviv.log"
-          echo "=== Slim Radio overlay log (rc=${RC_SLIM_RADIO}) ==="
-          cat "${LOG_DIR}/slim-radio.log"
+          if [ -n "$PID_SYSROOT" ]; then
+            wait "$PID_SYSROOT" || RC_SYSROOT=$?
+            echo "=== Bookworm sysroot log (rc=${RC_SYSROOT}) ==="
+            cat "${LOG_DIR}/sysroot.log"
+          fi
+          if [ -n "$PID_ETNAVIV" ]; then
+            wait "$PID_ETNAVIV" || RC_ETNAVIV=$?
+            echo "=== Lean Etnaviv overlay log (rc=${RC_ETNAVIV}) ==="
+            cat "${LOG_DIR}/etnaviv.log"
+          fi
+          if [ -n "$PID_SLIM_RADIO" ]; then
+            wait "$PID_SLIM_RADIO" || RC_SLIM_RADIO=$?
+            echo "=== Slim Radio overlay log (rc=${RC_SLIM_RADIO}) ==="
+            cat "${LOG_DIR}/slim-radio.log"
+          fi
 
           if [ "$RC_SYSROOT" -ne 0 ] || [ "$RC_ETNAVIV" -ne 0 ] || [ "$RC_SLIM_RADIO" -ne 0 ]; then
             echo "ERROR: overlay provisioning failed (sysroot rc=${RC_SYSROOT}, etnaviv rc=${RC_ETNAVIV}, slim-radio rc=${RC_SLIM_RADIO})" >&2
             exit 1
           fi
 
-          tar -C "${WORK_ROOT}" -cf - sysroot etnaviv-overlay slim-radio-overlay \
-            | zstd -3 -T0 -o "${OVERLAYS_CACHE_DIR}/env-overlays.tar.zst"
+          pack_and_verify_overlay() {
+            local cache_sub="$1"
+            local dir_name="$2"
+            local tar_name="$3"
+            shift 3
+            local dst_dir="${CACHE_BASE}/${cache_sub}"
+            local tar_path="${dst_dir}/${tar_name}"
+            local list_file
+            mkdir -p "$dst_dir"
+            tar -C "${WORK_ROOT}" -cf - "$dir_name" | zstd -3 -T0 -o "$tar_path"
+            list_file="$(mktemp "${WORK_ROOT}/${cache_sub}-list.XXXXXX")"
+            zstd -dc "$tar_path" | tar -tf - > "$list_file"
 
-          TAR_LIST="$(mktemp "${WORK_ROOT}/overlays-list.XXXXXX")"
-          zstd -dc "${OVERLAYS_CACHE_DIR}/env-overlays.tar.zst" | tar -tf - > "$TAR_LIST"
-
-          # Fail-closed leak guard: proprietary firmware MUST NEVER enter GitHub Actions cache.
-          LEAK_HITS="$(grep -Ei '(TI128x_INIT|TIInit_10\.6\.15|vpu_fw_imx6q|v4l-coda960)' "$TAR_LIST" || true)"
-          if [ -n "$LEAK_HITS" ]; then
-            echo "ERROR: refusing to cache overlays containing proprietary firmware files:" >&2
-            printf '%s\n' "$LEAK_HITS" >&2
-            rm -rf "${OVERLAYS_CACHE_DIR}" "$TAR_LIST"
-            exit 1
-          fi
-
-          for req in \
-            "sysroot/arm-tools/rootfs/etc/greenlight-sysroot-profile" \
-            "sysroot/initramfs.cpio.gz" \
-            "etnaviv-overlay/usr/lib/arm-linux-gnueabihf/dri/etnaviv_dri.so" \
-            "slim-radio-overlay/usr/bin/dbus-daemon"; do
-            if ! grep -Eq "^(\./)?${req}$" "$TAR_LIST"; then
-              echo "ERROR: packed overlays archive missing required entry: ${req}" >&2
-              rm -rf "${OVERLAYS_CACHE_DIR}" "$TAR_LIST"
+            # Fail-closed leak guard: proprietary firmware MUST NEVER enter GitHub Actions cache.
+            local leak_hits
+            leak_hits="$(grep -Ei '(TI128x_INIT|TIInit_10\.6\.15|vpu_fw_imx6q|v4l-coda960)' "$list_file" || true)"
+            if [ -n "$leak_hits" ]; then
+              echo "ERROR: refusing to cache ${cache_sub} containing proprietary firmware files:" >&2
+              printf '%s\n' "$leak_hits" >&2
+              rm -rf "$dst_dir" "$list_file"
               exit 1
             fi
-          done
-          rm -f "$TAR_LIST"
 
-          (
-            cd "${OVERLAYS_CACHE_DIR}"
-            sha256sum env-overlays.tar.zst > env-overlays.tar.zst.sha256
-          )
-          ls -lh "${OVERLAYS_CACHE_DIR}/"
-          cat "${OVERLAYS_CACHE_DIR}/env-overlays.tar.zst.sha256"
+            local req
+            for req in "$@"; do
+              if ! grep -Eq "^(\./)?${req}$" "$list_file"; then
+                echo "ERROR: packed ${cache_sub} archive missing required entry: ${req}" >&2
+                rm -rf "$dst_dir" "$list_file"
+                exit 1
+              fi
+            done
+            rm -f "$list_file"
+            (
+              cd "$dst_dir"
+              sha256sum "$tar_name" > "${tar_name}.sha256"
+            )
+            ls -lh "$dst_dir/"
+            cat "${dst_dir}/${tar_name}.sha256"
+          }
 
-      - name: Save Firmware-Free Overlays Cache
-        if: steps.lookup_overlays.outputs.cache-hit != 'true'
+          if [ "$NEED_SYSROOT" = "true" ]; then
+            pack_and_verify_overlay sysroot sysroot sysroot.tar.zst \
+              "sysroot/arm-tools/rootfs/etc/greenlight-sysroot-profile" \
+              "sysroot/initramfs.cpio.gz"
+          fi
+          if [ "$NEED_ETNAVIV" = "true" ]; then
+            pack_and_verify_overlay etnaviv etnaviv-overlay etnaviv-overlay.tar.zst \
+              "etnaviv-overlay/usr/lib/arm-linux-gnueabihf/dri/etnaviv_dri.so"
+          fi
+          if [ "$NEED_SLIM_RADIO" = "true" ]; then
+            pack_and_verify_overlay slim-radio slim-radio-overlay slim-radio-overlay.tar.zst \
+              "slim-radio-overlay/usr/bin/dbus-daemon"
+          fi
+
+      - name: Save Firmware-Free Bookworm Sysroot Cache
+        if: steps.lookup_sysroot.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/mzd-release-cache/overlays
-          key: ${{ steps.keys.outputs.overlays_cache_key }}
+          path: ${{ runner.temp }}/mzd-release-cache/sysroot
+          key: ${{ steps.keys.outputs.sysroot_cache_key }}
+
+      - name: Save Lean Etnaviv Overlay Cache
+        if: steps.lookup_etnaviv.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mzd-release-cache/etnaviv
+          key: ${{ steps.keys.outputs.etnaviv_cache_key }}
+
+      - name: Save Slim Radio Overlay Cache
+        if: steps.lookup_slim_radio.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mzd-release-cache/slim-radio
+          key: ${{ steps.keys.outputs.slim_radio_cache_key }}
 
   verify-safety-and-init:
     name: Safety Gate (20/20) & Offline Init Harness
@@ -455,11 +535,25 @@ jobs:
           key: ${{ needs.prepare-build-env.outputs.docker_cache_key }}
           fail-on-cache-miss: true
 
-      - name: Restore Cached Firmware-Free Sysroot & Overlays
+      - name: Restore Cached Firmware-Free Bookworm Sysroot
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/mzd-release-cache/overlays
-          key: ${{ needs.prepare-build-env.outputs.overlays_cache_key }}
+          path: ${{ runner.temp }}/mzd-release-cache/sysroot
+          key: ${{ needs.prepare-build-env.outputs.sysroot_cache_key }}
+          fail-on-cache-miss: true
+
+      - name: Restore Cached Lean Etnaviv Overlay
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mzd-release-cache/etnaviv
+          key: ${{ needs.prepare-build-env.outputs.etnaviv_cache_key }}
+          fail-on-cache-miss: true
+
+      - name: Restore Cached Slim Radio Overlay
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mzd-release-cache/slim-radio
+          key: ${{ needs.prepare-build-env.outputs.slim_radio_cache_key }}
           fail-on-cache-miss: true
 
       - name: Verify, Load Docker Builders & Extract Firmware-Free Overlays
@@ -467,7 +561,7 @@ jobs:
           set -euo pipefail
           WORK_ROOT="${RUNNER_TEMP}/mzd-release-work"
           DOCKER_CACHE_DIR="${RUNNER_TEMP}/mzd-release-cache/docker"
-          OVERLAYS_CACHE_DIR="${RUNNER_TEMP}/mzd-release-cache/overlays"
+          CACHE_BASE="${RUNNER_TEMP}/mzd-release-cache"
           mkdir -p "${WORK_ROOT}"
 
           test -s "${DOCKER_CACHE_DIR}/docker-images.tar.zst"
@@ -479,30 +573,42 @@ jobs:
           zstd -dc "${DOCKER_CACHE_DIR}/docker-images.tar.zst" | docker load
           rm -rf "${DOCKER_CACHE_DIR}"
 
-          test -s "${OVERLAYS_CACHE_DIR}/env-overlays.tar.zst"
-          test -s "${OVERLAYS_CACHE_DIR}/env-overlays.tar.zst.sha256"
-          (
-            cd "${OVERLAYS_CACHE_DIR}"
-            sha256sum -c env-overlays.tar.zst.sha256
-          )
-          OVERLAY_LIST="$(mktemp "${WORK_ROOT}/overlays-list.XXXXXX")"
-          zstd -dc "${OVERLAYS_CACHE_DIR}/env-overlays.tar.zst" | tar -tf - > "$OVERLAY_LIST"
-          if grep -Eq '(^/|^\.\.$|^\.\./|/\.\./|/\.\.$)' "$OVERLAY_LIST"; then
-            echo "ERROR: refusing unsafe path traversal inside cached overlays archive" >&2
-            rm -rf "${OVERLAYS_CACHE_DIR}" "$OVERLAY_LIST"
-            exit 1
-          fi
-          # Defense-in-depth: confirm cached overlays contain zero proprietary firmware before extraction.
-          CACHED_LEAK_HITS="$(grep -Ei '(TI128x_INIT|TIInit_10\.6\.15|vpu_fw_imx6q|v4l-coda960)' "$OVERLAY_LIST" || true)"
-          if [ -n "$CACHED_LEAK_HITS" ]; then
-            echo "ERROR: unexpected proprietary firmware entry in cached overlays archive:" >&2
-            printf '%s\n' "$CACHED_LEAK_HITS" >&2
-            rm -rf "${OVERLAYS_CACHE_DIR}" "$OVERLAY_LIST"
-            exit 1
-          fi
-          rm -f "$OVERLAY_LIST"
-          zstd -dc "${OVERLAYS_CACHE_DIR}/env-overlays.tar.zst" | tar --no-same-owner -xf - -C "${WORK_ROOT}"
-          rm -rf "${OVERLAYS_CACHE_DIR}"
+          extract_verified_overlay() {
+            local cache_sub="$1"
+            local tar_name="$2"
+            local cdir="${CACHE_BASE}/${cache_sub}"
+            local tpath="${cdir}/${tar_name}"
+            test -s "$tpath"
+            test -s "${tpath}.sha256"
+            (
+              cd "$cdir"
+              sha256sum -c "${tar_name}.sha256"
+            )
+            local olist
+            olist="$(mktemp "${WORK_ROOT}/${cache_sub}-list.XXXXXX")"
+            zstd -dc "$tpath" | tar -tf - > "$olist"
+            if grep -Eq '(^/|^\.\.$|^\.\./|/\.\./|/\.\.$)' "$olist"; then
+              echo "ERROR: refusing unsafe path traversal inside cached ${cache_sub} archive" >&2
+              rm -rf "$cdir" "$olist"
+              exit 1
+            fi
+            # Defense-in-depth: confirm cached overlays contain zero proprietary firmware before extraction.
+            local leak_hits
+            leak_hits="$(grep -Ei '(TI128x_INIT|TIInit_10\.6\.15|vpu_fw_imx6q|v4l-coda960)' "$olist" || true)"
+            if [ -n "$leak_hits" ]; then
+              echo "ERROR: unexpected proprietary firmware entry in cached ${cache_sub} archive:" >&2
+              printf '%s\n' "$leak_hits" >&2
+              rm -rf "$cdir" "$olist"
+              exit 1
+            fi
+            rm -f "$olist"
+            zstd -dc "$tpath" | tar --no-same-owner -xf - -C "${WORK_ROOT}"
+            rm -rf "$cdir"
+          }
+
+          extract_verified_overlay sysroot sysroot.tar.zst
+          extract_verified_overlay etnaviv etnaviv-overlay.tar.zst
+          extract_verified_overlay slim-radio slim-radio-overlay.tar.zst
 
           if [ -e "${WORK_ROOT}/sysroot/cmu-bins/lib/firmware/TI128x_INIT.bts" ] || [ -L "${WORK_ROOT}/sysroot/cmu-bins/lib/firmware/TI128x_INIT.bts" ]; then
             echo "ERROR: unexpected proprietary firmware present in cached sysroot" >&2

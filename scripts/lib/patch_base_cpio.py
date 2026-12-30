@@ -12,7 +12,8 @@ Debian rootfs:
   - Validates ARMv7 LE ELF headers on all supplied binaries and rejects symlinks.
   - Verifies 0 duplicate CPIO entry paths before emitting output.
   - Updates `manifest.json` (`bytes` + `sha256`), regenerates deterministic
-    `SHA256SUMS`, and recompresses with exact CI `zstd -19 -T1` (or `gzip -n -9`).
+    `SHA256SUMS`, and recompresses with strict CI `zstd -19 -T1 --zstd=wlog=21`
+    (default), fast local dev `zstd -3 -T0 --zstd=wlog=21` (`--fast`), or `gzip -n -9`.
 """
 
 from __future__ import annotations
@@ -464,17 +465,22 @@ def decompress_blob(data: bytes, filename: str) -> tuple[bytes, str]:
     return data, "raw"
 
 
-def compress_blob(data: bytes, fmt: str) -> bytes:
+def compress_blob(data: bytes, fmt: str, fast: bool = False) -> bytes:
     if fmt == "zst":
+        zstd_args = (
+            ["zstd", "-3", "-T0", "--zstd=wlog=21", "-q", "-c"]
+            if fast
+            else ["zstd", "-19", "-T1", "--zstd=wlog=21", "-q", "-c"]
+        )
         proc = subprocess.run(
-            ["zstd", "-19", "-T1", "--zstd=wlog=21", "-q", "-c"],
+            zstd_args,
             input=data,
             capture_output=True,
             check=False,
         )
         if proc.returncode != 0:
             raise RuntimeError(
-                f"zstd -19 -T1 --zstd=wlog=21 failed: {proc.stderr.decode(errors='replace')}"
+                f"{' '.join(zstd_args)} failed: {proc.stderr.decode(errors='replace')}"
             )
         return proc.stdout
     if fmt == "gz":
@@ -565,7 +571,7 @@ def read_base_tar(base_path: str) -> tuple[str, dict[str, bytes]]:
     return prefix, members
 
 
-def write_base_tar(out_path: str, prefix: str, members: dict[str, bytes]) -> None:
+def write_base_tar(out_path: str, prefix: str, members: dict[str, bytes], fast: bool = False) -> None:
     if out_path.endswith(".tar.zst"):
         out_fmt = "zst"
     elif out_path.endswith(".tar.gz"):
@@ -596,7 +602,7 @@ def write_base_tar(out_path: str, prefix: str, members: dict[str, bytes]) -> Non
             ti.gname = "root"
             tf.addfile(ti, io.BytesIO(data))
 
-    final_bytes = compress_blob(tar_buf.getvalue(), out_fmt)
+    final_bytes = compress_blob(tar_buf.getvalue(), out_fmt, fast=fast)
     parent = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".patch-base.", dir=parent)
@@ -616,6 +622,7 @@ def patch_base_bundle(
     init_dir: str | None,
     out_path: str,
     include_bench_tools: bool = False,
+    fast: bool = False,
 ) -> int:
     initramfs_repl, stage2_repl = collect_replacements(bins_dir, init_dir)
     prefix, members = read_base_tar(base_path)
@@ -678,7 +685,7 @@ def patch_base_bundle(
             entries, repl_actions = patch_cpio_entries(entries, initramfs_repl)
             actions.extend(repl_actions)
         new_cpio = build_newc_cpio(entries)
-        new_ir_bytes = compress_blob(new_cpio, ir_fmt)
+        new_ir_bytes = compress_blob(new_cpio, ir_fmt, fast=fast)
         members[ir_rel] = new_ir_bytes
         ir_meta["bytes"] = len(new_ir_bytes)
         ir_meta["sha256"] = sha256_bytes(new_ir_bytes)
@@ -688,7 +695,7 @@ def patch_base_bundle(
     if s2_plan is not None:
         s2_meta, s2_rel, s2_entries, s2_fmt, scoped_s2 = s2_plan
         patched_s2, s2_actions = patch_cpio_entries(s2_entries, scoped_s2)
-        new_s2_bytes = compress_blob(build_newc_cpio(patched_s2), s2_fmt)
+        new_s2_bytes = compress_blob(build_newc_cpio(patched_s2), s2_fmt, fast=fast)
         members[s2_rel] = new_s2_bytes
         s2_meta["bytes"] = len(new_s2_bytes)
         s2_meta["sha256"] = sha256_bytes(new_s2_bytes)
@@ -696,7 +703,7 @@ def patch_base_bundle(
     members["manifest.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(
         "utf-8"
     )
-    write_base_tar(out_path, prefix, members)
+    write_base_tar(out_path, prefix, members, fast=fast)
 
     out_sha = sha256_bytes(read_regular_no_symlink(out_path))
     entries_desc = f"entries={ir_entries_count}" if ir_entries_count is not None else "entries=unchanged"
@@ -723,6 +730,11 @@ def main() -> int:
         action="store_true",
         help="Allow injecting bench-only tools (e.g. usr/bin/mzd-check) into non-bench base bundles",
     )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Use fast multi-threaded local dev zstd (-3 -T0 --zstd=wlog=21) instead of strict CI (-19 -T1 --zstd=wlog=21)",
+    )
     args = parser.parse_args()
     try:
         return patch_base_bundle(
@@ -731,6 +743,7 @@ def main() -> int:
             args.init_dir,
             args.out,
             include_bench_tools=args.include_bench_tools,
+            fast=args.fast,
         )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
