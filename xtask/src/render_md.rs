@@ -205,7 +205,7 @@ pub(crate) fn render_capabilities_evidence_md() -> String {
                 let short = sym.strip_prefix("fn ").unwrap_or(sym);
                 format!("[`{short}`](../{CONFORMANCE_SUITE_REL})")
             }
-            None => "—".to_string(),
+            None => "-".to_string(),
         };
         let _ = writeln!(
             out,
@@ -378,7 +378,7 @@ pub(crate) fn render_vip_catalog_summary_md() -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "**Machine-readable catalog totals (`VIP_MSG_CATALOG`, synced via `cargo xtask docs`):** `{}` entries — Direction: `Rx` `{}`, `Tx` `{}`, `BiDi` `{}` (`{}` `Rx+BiDi`, `{}` `Tx+BiDi`) · Provenance: `VerifiedOnCar` `{}`, `ObservedOnCarUnverified` `{}`, `DecodedStaticUnverified` `{}`, `ObservedUnknown` `{}` · `car_observed`: `{}`.\n",
+        "**Machine-readable catalog totals (`VIP_MSG_CATALOG`, synced via `cargo xtask docs`):** `{}` entries (Direction: `Rx` `{}`, `Tx` `{}`, `BiDi` `{}` (`{}` `Rx+BiDi`, `{}` `Tx+BiDi`) · Provenance: `VerifiedOnCar` `{}`, `ObservedOnCarUnverified` `{}`, `DecodedStaticUnverified` `{}`, `ObservedUnknown` `{}` · `car_observed`: `{}`).\n",
         all.total,
         all.rx,
         all.tx,

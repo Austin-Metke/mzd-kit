@@ -304,7 +304,7 @@ pub enum HalCommand {
         step: i8,
     },
     DrmYielded,
-    /// Transient hardware LVDS backlight PWM multiplier (`0..=100%`) with optional `easeOutCubic`
+    /// Transient hardware LVDS backlight PWM multiplier (`0..=100%`) with optional perceptual gamma-2.0
     /// ramp (`0..=3000 ms`). Never mutates user Day/Night preferences or `HwPrefs`, and is
     /// unconditionally bypassed by FMVSS 111 Reverse (`0 ms`) and reset to `100%` on disconnect.
     SetBacklightScale {

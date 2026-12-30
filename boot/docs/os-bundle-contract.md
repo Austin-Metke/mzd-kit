@@ -1,6 +1,6 @@
 # `mzd-boot` OS-Agnostic Bundle & Revert Contract
 
-`mzd-boot` is a lean, strictly **OS-agnostic** Layer-0 bootloader for Gen-1 Mazda Connect (`i.MX6Q` CMU150). It boots **any** ARMv7 Linux `zImage` + Device Tree Blob (`.dtb`) + optional `initramfs` — whether the target OS runs `mzdd`, links `libmzd` directly, uses a custom init/userspace, or boots a minimal recovery shell.
+`mzd-boot` is a lean, strictly **OS-agnostic** Layer-0 bootloader for Gen-1 Mazda Connect (`i.MX6Q` CMU150). It boots **any** ARMv7 Linux `zImage` + Device Tree Blob (`.dtb`) + optional `initramfs`: whether the target OS runs `mzdd`, links `libmzd` directly, uses a custom init/userspace, or boots a minimal recovery shell.
 
 ---
 
@@ -18,7 +18,7 @@ This boundary is mechanically enforced by `scripts/check-safety-invariants.sh` (
 
 ## 2. USB Bundle Contract (`cmu-boot.toml`, Schema v1)
 
-Any OS image can boot in **Mode A (Live-USB Try, zero internal flash writes)** or install into **Mode B (Two-Stage Single-Slot `p4:/mzd-boot/os/`)** by placing a standard FAT32 root containing `cmu-boot.toml`, `mzd-carrier`, the verified kernel/DTB/optional initramfs, Two-Stage Stage 1 (`MZD1 abi_ver >= 2`) + Stage 2 overlay + `rootfs.tar`, and (for Stock 3.0.35 chainloading) `oc_kexec_jump.ko`:
+Any OS image can boot in **Mode A (Live-USB Try, zero internal flash writes)** or install into **Mode B (Two-Stage Single-Slot `p4:/mzd-boot/os/`)** by placing a standard FAT32 root containing `cmu-boot.toml`, `mzd-carrier`, the verified kernel/DTB, a unified zero-gap multi-frame `initramfs.cpio.zst` (serving both Live-USB boot and Two-Stage `p4` rootfs extraction without duplicating payload bytes; standalone `rootfs.tar` remains supported as an optional legacy fallback), Two-Stage Stage 1 (`MZD1 abi_ver >= 2`) + Stage 2 overlay, and (for Stock 3.0.35 chainloading) `oc_kexec_jump.ko`:
 
 ```toml
 schema = 1
@@ -29,7 +29,7 @@ board = "mazda-gen1-imx6q"
 kexec_module = "boot/oc_kexec_jump.ko"   # required for Stock 3.0.35 carrier; optional for Linux-to-Linux kexec
 kernel = "boot/zImage"
 dtb = "boot/imx6q-mazda-cmu.dtb"
-initramfs = "boot/initramfs.cpio.zst"    # optional (retired `mzd_boot_initramfs` key fails closed!)
+initramfs = "boot/initramfs.cpio.zst"    # unified zero-gap multi-frame zstd CPIO (optional; retired `mzd_boot_initramfs` key fails closed!)
 # cmdline = "console=ttymxc1,115200 ..." # optional extra kernel bootargs
 
 [sha256]
@@ -72,7 +72,7 @@ And checked against all release-readiness gates (including static musl ELF ABI a
    ```sh
    mzd-carrier settle --boot-dir <MNT>
    ```
-   This atomically resets `status=settled` and restores `remaining_attempts = max_unsettled_boots`. `mzd-boot` does **not** require `mzdd` or `/run/mzd/healthy` — the OS decides what constitutes healthy.
+   This atomically resets `status=settled` and restores `remaining_attempts = max_unsettled_boots`. `mzd-boot` does **not** require `mzdd` or `/run/mzd/healthy`: the OS decides what constitutes healthy.
 3. **Automatic Fall-Through to Stock:** If `remaining_attempts == 0`, SHA-256 fails, or the USB/SD drive is removed, `mzd-carrier` exits cleanly (`10..15`) and Stock Mazda Connect boots untouched.
 4. **FMVSS 111 Reverse Deferral (`exit 13`):** When `defer_on_reverse = true` and Reverse gear is engaged, `mzd-carrier` / `mzd-boot live-usb-boot` exits `13` **without** burning a boot attempt; `mzd-bootstrap-hook.sh` yields immediately to Stock's backup camera and auto-retries once Reverse stays clear for 2 consecutive reads.
 5. **Headless Escape Hatches:**

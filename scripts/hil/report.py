@@ -116,7 +116,7 @@ def render_html_report(report: Dict[str, Any]) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>mzd-kit HIL Release Candidate Report &mdash; {_esc(verdict)}</title>
+<title>mzd-kit HIL Release Candidate Report: {_esc(verdict)}</title>
 <style>
   :root {{ --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --ok:#3fb950; --fail:#f85149; --warn:#d29922; --accent:#58a6ff; }}
   body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--fg); margin:0; padding:24px; line-height:1.5; }}
@@ -145,7 +145,7 @@ def render_html_report(report: Dict[str, Any]) -> str:
 </head>
 <body>
 <div class="wrap">
-  <h1>mzd-kit Automated HIL Bench Report &mdash; {_status_pill('pass' if overall else 'fail')}</h1>
+  <h1>mzd-kit Automated HIL Bench Report: {_status_pill('pass' if overall else 'fail')}</h1>
   <div class="subtitle">
     Suite: <code>{_esc(report.get('suite'))}</code> (schema v{_esc(report.get('schema_version'))}) &middot;
     Mode: <code>{_esc(meta.get('mode'))}</code> &middot;
@@ -154,7 +154,7 @@ def render_html_report(report: Dict[str, Any]) -> str:
     Window: <code>{_esc(report.get('started_at'))}</code> &rarr; <code>{_esc(report.get('finished_at'))}</code> ({_esc(report.get('duration_s'))} s)
   </div>
   <div class="banner {banner_cls}">
-    <strong>VERDICT: {_esc(verdict)}</strong> &mdash;
+    <strong>VERDICT: {_esc(verdict)}</strong> &middot;
     Passed: <strong>{_esc(counts.get('passed'))}</strong> &middot;
     Failed: <strong>{_esc(counts.get('failed'))}</strong> &middot;
     Prereq Skipped: <strong>{_esc(counts.get('skipped_prereq'))}</strong> &middot;

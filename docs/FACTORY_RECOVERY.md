@@ -1,26 +1,26 @@
 # Power-Cut Safety & Factory Recovery Guide
 
-> **Short version:** Even a sudden battery disconnect or ACC power loss during a first-time Install, Update, or Restore Factory **cannot brick your Gen-1 Mazda**. Mazda's permanent factory bootloader chip (`SPI-NOR mtd0..mtd8`), factory processor fuses, factory car settings (`mmcblk0p2`), and factory **Mazda Connect** kernel sectors are never overwritten — and every recovery path below works **without a serial cable or soldering**.
+> **Short version:** Even a sudden battery disconnect or ACC power loss during a first-time Install, Update, or Restore Factory **cannot brick your Gen-1 Mazda**. Mazda's permanent factory bootloader chip (`SPI-NOR mtd0..mtd8`), factory processor fuses, factory car settings (`mmcblk0p2`), and factory **Mazda Connect** kernel sectors are never overwritten, and every recovery path below works **without a serial cable or soldering**.
 
 ---
 
 ## 1. What Happens If Power Cuts Out? (Stage-by-Stage Matrix)
 
-Every multi-minute transition (`Install` and `Restore Factory`) writes a SHA-256-verified backup (`MZD_RECOVERY/p1-backup.tar`), your car's exact `512 B` factory partition table (`MZD_RECOVERY/mbr-factory.bin`), your exact `512 B` factory boot pointer (`MZD_RECOVERY/ffx00-sector0.bin`), and a monotone checkpoint journal (`MZD_RECOVERY/journal.toml`) to your USB/SD drive — and executes a synchronous kernel + block-device cache flush barrier to physical USB/SD flash at every checkpoint **before modifying a single byte on internal eMMC or `/dev/ffx00`**. `MZD_RECOVERY/` is **never deleted** until `fsck.relfs`, SHA-256 readback, and committed filesystem verification all pass.
+Every multi-minute transition (`Install` and `Restore Factory`) writes a SHA-256-verified backup (`MZD_RECOVERY/p1-backup.tar`), your car's exact `512 B` factory partition table (`MZD_RECOVERY/mbr-factory.bin`), your exact `512 B` factory boot pointer (`MZD_RECOVERY/ffx00-sector0.bin`), and a monotone checkpoint journal (`MZD_RECOVERY/journal.toml`) to your USB/SD drive, and executes a synchronous kernel + block-device cache flush barrier to physical USB/SD flash at every checkpoint **before modifying a single byte on internal eMMC or `/dev/ffx00`**. `MZD_RECOVERY/` is **never deleted** until `fsck.relfs`, SHA-256 readback, and committed filesystem verification all pass.
 
 The table below reflects behavior empirically verified under controlled hard power-cut testing on real Gen-1 Mazda3 (`74.00.324A` NA) hardware:
 
 | When Power Drops | What Changed on the Car | What Happens on Next Boot | How to Recover |
 | --- | --- | --- | --- |
-| **Stage 0 / 1 — Pre-Write Backup** (`0%`–`~30%`, streaming `p1` to USB/SD) | **0 bytes written** to internal storage. `/dev/ffx00`, MBR, `p1`, and `p2` are 100% unmodified bone-stock. | Boots straight into normal bone-stock **Mazda Connect**. | Plug the **same USB drive** in while parked → select **`Resume`** *(or delete `MZD_RECOVERY/` to cancel cleanly with 0 changes)*. |
-| **Stage 2 / 3 — Post-Split Partitioning, `p1` Restore, or `p3`/`p4` Write** (`~30%`–`~95%`) | `mmcblk0p1` (voice/media/Gracenote) was shrunk or expanded and may be partially restored. **Factory `/dev/ffx00` Sector 0 still points to unmodified Mazda Connect**, factory `p2` settings are untouched, and `MZD_RECOVERY/` still holds the full verified backup. | Boots into factory **Mazda Connect** *(voice/Gracenote resources may be incomplete until resumed)*. | Plug the **same USB drive** in while parked → the prompt auto-detects `MZD_RECOVERY/journal.toml` and opens **`Resume`** directly into the standalone Stage 2 recovery helper to finish restoring & verifying `p1`. |
-| **Stage 4 — 3-Step `mzd-boot` Stage 1 Flash** (`~95%`–`100%`) | `mzd-boot` flips Sector 0 to factory **Mazda Connect** *first* on upgrades, writes & `BLKFLSBUF`-verifies tiny `~77 KiB` Stage 1 (`1.85–2.06 s`) into unused `/dev/ffx00` tail sectors, and flips Sector 0 *last* (`~1 ms` FlashFX CoW commit). | Before the final flip: boots unmodified factory **Mazda Connect**. After the final flip: boots verified Stage 1 directly into `p4:/mzd-boot/os/` (under 3-strike trial protection). | If back in **Mazda Connect**, plug the same USB drive in and press **`Resume`** to finish the final step. |
+| **Stage 0 / 1: Pre-Write Backup** (`0%`–`~30%`, streaming `p1` to USB/SD) | **0 bytes written** to internal storage. `/dev/ffx00`, MBR, `p1`, and `p2` are 100% unmodified bone-stock. | Boots straight into normal bone-stock **Mazda Connect**. | Plug the **same USB drive** in while parked → select **`Resume`** *(or delete `MZD_RECOVERY/` to cancel cleanly with 0 changes)*. |
+| **Stage 2 / 3: Post-Split Partitioning, `p1` Restore, or `p3`/`p4` Write** (`~30%`–`~95%`) | `mmcblk0p1` (voice/media/Gracenote) was shrunk or expanded and may be partially restored. **Factory `/dev/ffx00` Sector 0 still points to unmodified Mazda Connect**, factory `p2` settings are untouched, and `MZD_RECOVERY/` still holds the full verified backup. | Boots into factory **Mazda Connect** *(voice/Gracenote resources may be incomplete until resumed)*. | Plug the **same USB drive** in while parked → the prompt auto-detects `MZD_RECOVERY/journal.toml` and opens **`Resume`** directly into the standalone Stage 2 recovery helper to finish restoring & verifying `p1`. |
+| **Stage 4: 3-Step `mzd-boot` Stage 1 Flash** (`~95%`–`100%`) | `mzd-boot` flips Sector 0 to factory **Mazda Connect** *first* on upgrades, writes & `BLKFLSBUF`-verifies tiny `~77 KiB` Stage 1 (`1.85–2.06 s`) into unused `/dev/ffx00` tail sectors, and flips Sector 0 *last* (`~1 ms` FlashFX CoW commit). | Before the final flip: boots unmodified factory **Mazda Connect**. After the final flip: boots verified Stage 1 directly into `p4:/mzd-boot/os/` (under 3-strike trial protection). | If back in **Mazda Connect**, plug the same USB drive in and press **`Resume`** to finish the final step. |
 | **Single-Slot Update / OS Switch** (`~10–25 s` atomic `os.next → os` swap) | New OS is staged in `p4:/mzd-boot/os.next/` while live `p4:/mzd-boot/os/` stays untouched, then swapped via 2 atomic renames (`os → os.prev`, `os.next → os`); `p1`, `p2`, `p3`, and `/dev/ffx00` are untouched. | Before swap: boots previous working OS untouched. Mid-swap: `recover_interrupted_os_swap()` promotes complete `os.next` forward or restores intact `os.prev`. If the new OS fails 3 trial boots, Stage 1 drops automatically to Stage 2 Recovery (12 s auto-boot to **Mazda Connect**). | Plug the USB drive in while parked and select **`Install`** again. |
-| **Daily Driving (Hard Battery Disconnect Mid-Session)** | Your installed OS rootfs (`p4:/mzd-boot/os/rootfs`) is mounted strictly **read-only (`ro`)**, `p1`/`p2`/`p3`/MBR are kernel-locked read-only forever (Patch `0010`), steady-state boots perform **0 `boot1` writes (`mzb_w = 0`)**, and Mesa `24.0.9` shader caches run in RW `/tmp` tmpfs (**0 eMMC shader writes on Boot #2+**). Only `p4:/mzd-boot/persist/` (Bluetooth/CarPlay pairings, Wi-Fi key, audio/display prefs) writes to journaling `ext4` (`commit=1` + atomic fsync/rename). | `ext4` replays its journal cleanly on the next boot. `/` cannot corrupt, and verified pairings & settings survive intact. | Nothing needed — just drive normally. |
+| **Daily Driving (Hard Battery Disconnect Mid-Session)** | Your installed OS rootfs (`p4:/mzd-boot/os/rootfs`) is mounted strictly **read-only (`ro`)**, `p1`/`p2`/`p3`/MBR are kernel-locked read-only forever (Patch `0010`), steady-state boots perform **0 `boot1` writes (`mzb_w = 0`)**, and Mesa `24.0.9` shader caches run in RW `/tmp` tmpfs (**0 eMMC shader writes on Boot #2+**). Only `p4:/mzd-boot/persist/` (Bluetooth/CarPlay pairings, Wi-Fi key, audio/display prefs) writes to journaling `ext4` (`commit=1` + atomic fsync/rename). | `ext4` replays its journal cleanly on the next boot. `/` cannot corrupt, and verified pairings & settings survive intact. | Nothing needed: just drive normally. |
 
 ---
 
-## 2. Recovery Path A — Automatic `MZD_RECOVERY/` USB Resume (First Choice)
+## 2. Recovery Path A: Automatic `MZD_RECOVERY/` USB Resume (First Choice)
 
 Use this path whenever a first-time **Install** or **Restore Factory** was interrupted by an ignition shutoff, ACC timeout, or battery disconnect and you still have the **same USB drive (or SD card)** that was plugged in:
 
@@ -40,7 +40,7 @@ Use this path whenever a first-time **Install** or **Restore Factory** was inter
 
 ---
 
-## 3. Recovery Path B — Hold `Back` → `mzd-boot` → `Restore Factory`
+## 3. Recovery Path B: Hold `Back` → `mzd-boot` → `Restore Factory`
 
 Use this path if `mzd-boot` is installed and you want to rescue a crashing/black-screen custom system, boot **Mazda Connect**, or return the car to **100% bone-stock (0 bytes different)** without a laptop:
 
@@ -58,11 +58,11 @@ Use this path if `mzd-boot` is installed and you want to rescue a crashing/black
    - Keep the engine running (or press the brake pedal / open the driver door every 5 minutes) until **`Factory Restored`** appears (`~5–6 min` / measured `5m 39s` on NA `877 MiB` `p1`; proportionally `~15–18 min` on EU `~2.4 GiB` `p1`).
    - Remove the USB/SD drive (unlocking **`Restart`**) and press **`OK`** to reboot straight into 100% bone-stock **Mazda Connect**.
 
-> **Reminder:** Never use **Restore Factory** just to update or switch custom systems — plug in the new USB drive and choose **`Install`** instead (`~10–25 s` atomic single-slot swap with 0 Mazda `p1` writes). See [`docs/MZD_BOOT_GUIDE.md`](MZD_BOOT_GUIDE.md).
+> **Reminder:** Never use **Restore Factory** just to update or switch custom systems; plug in the new USB drive and choose **`Install`** instead (`~10–25 s` atomic single-slot swap with 0 Mazda `p1` writes). See [`docs/MZD_BOOT_GUIDE.md`](MZD_BOOT_GUIDE.md).
 
 ---
 
-## 4. Recovery Path C — Official Stock Mazda Connect `.up` Firmware Recovery (Ultimate Fallback)
+## 4. Recovery Path C: Official Stock Mazda Connect `.up` Firmware Recovery (Ultimate Fallback)
 
 You will **only** ever need this path if power was cut **after** `mmcblk0p1` was modified during an Install or Restore **and** the USB/SD drive holding `MZD_RECOVERY/p1-backup.tar` was physically lost, destroyed, or formatted before running Path A (`Resume`).
 
@@ -87,7 +87,7 @@ your head unit can still boot factory **Mazda Connect** and run Mazda's built-in
    - Copy the official `.up` file(s) directly into the **root directory** of the USB drive (no subfolders, no other `.up` files).
    - Unplug all other USB devices and remove the Mazda Navigation SD card from the dash slot.
 3. **Boot into factory Mazda Connect:**
-   - Turn the car to **ACC** (or start the engine in Park). Keep battery power stable throughout — if using ACC without the engine running, **press the brake pedal (or clutch) every 15 minutes** so Mazda's ~25-minute ACC auto-shutoff never triggers during the update.
+   - Turn the car to **ACC** (or start the engine in Park). Keep battery power stable throughout: if using ACC without the engine running, **press the brake pedal (or clutch) every 15 minutes** so Mazda's ~25-minute ACC auto-shutoff never triggers during the update.
    - If `mzd-boot` is currently installed, **hold `Back` while booting** and select **`Boot Mazda Connect`** first.
 4. **Plug the `.up` USB drive into a center-console USB port** and wait `~10–15 s` for Mazda Connect to mount it.
 5. **Open Mazda's Diagnostic Test Screen:**
@@ -97,7 +97,7 @@ your head unit can still boot factory **Mazda Connect** and run Mazda's built-in
    - Enter test code **`99`** and tap **`Enter`**.
    - Tap **`Search`** to detect the `.up` file(s) on your USB drive.
    - Select the package and confirm:
-     - **Single-file `70.00.335C+` / `74.x` (`*_update.up`):** Run the update package once (~35–45 minutes; the CMU reboots automatically during installation — **do not turn off the car or unplug the USB drive**).
+     - **Single-file `70.00.335C+` / `74.x` (`*_update.up`):** Run the update package once (~35–45 minutes; the CMU reboots automatically during installation; **do not turn off the car or unplug the USB drive**).
      - **Two-file `v55`–`70.00.100A`:** Install **`*_failsafe.up`** first, then repeat steps 5–6 to install **`*_reinstall.up`**.
 7. **Complete and restart:**
    - Wait until Mazda's updater explicitly displays **Update Successful**.
@@ -109,16 +109,16 @@ your head unit can still boot factory **Mazda Connect** and run Mazda's built-in
 
 If an install or recovery stopped with an error screen and you want to inspect why on a computer, look for these plain-text files on the USB drive (they contain zero passwords, keys, or personal data):
 
-- **`mzd-bootstrap-install.log`** — Timestamped log from Mazda Connect's USB prompt and staging steps.
-- **`MZD_RECOVERY/journal.toml`** — Current checkpoint state (`operation`, `stage`, `p1_tar_sha256`, `p1_tree_sha256`). **Never edit or delete this folder manually while a recovery is pending!**
-- **`mzd-drive-logs/latest/`** *(created only when an empty `MZD_DRIVE_DIAG` file is present on the USB drive)* — Kernel `dmesg`, `mzd-boot`, and `mzdd` boot diagnostics.
+- **`mzd-bootstrap-install.log`**: Timestamped log from Mazda Connect's USB prompt and staging steps.
+- **`MZD_RECOVERY/journal.toml`**: Current checkpoint state (`operation`, `stage`, `p1_tar_sha256`, `p1_tree_sha256`). **Never edit or delete this folder manually while a recovery is pending!**
+- **`mzd-drive-logs/latest/`** *(created only when an empty `MZD_DRIVE_DIAG` file is present on the USB drive)*: Kernel `dmesg`, `mzd-boot`, and `mzdd` boot diagnostics.
 
 ---
 
 ## Related Guides
 
-- [`docs/SAFETY_AND_RELIABILITY.md`](SAFETY_AND_RELIABILITY.md) — Brick-risk engineering, atomic 3-step `/dev/ffx00` cutover, kernel `0010` + Stage 1 U-Boot write fences, honest verified hardware matrix & empirical DPS-150 power-cut testing receipts
-- [`docs/MZD_BOOT_GUIDE.md`](MZD_BOOT_GUIDE.md) — Day-to-day `mzd-boot` controls (`Hold Back`, `★` default, live USB hotplug, `~10–25 s` atomic OS swaps, and `Restore Factory`)
-- [`docs/ONBOARDING.md`](ONBOARDING.md) — Plain-English zero-brick overview, supported Gen-1 Mazda models, and full storage map
-- [`docs/HARDWARE_GUIDANCE.md`](HARDWARE_GUIDANCE.md) — Protecting the soldered eMMC, regional `mmcblk0p4` space limits, and power-rail safety
-- [`boot/docs/safety-invariants.md`](../boot/docs/safety-invariants.md) — Engineering safety invariants and automated zero-brick verification gates
+- [`docs/SAFETY_AND_RELIABILITY.md`](SAFETY_AND_RELIABILITY.md): Brick-risk engineering, atomic 3-step `/dev/ffx00` cutover, kernel `0010` + Stage 1 U-Boot write fences, honest verified hardware matrix & empirical DPS-150 power-cut testing receipts
+- [`docs/MZD_BOOT_GUIDE.md`](MZD_BOOT_GUIDE.md): Day-to-day `mzd-boot` controls (`Hold Back`, `★` default, live USB hotplug, `~10–25 s` atomic OS swaps, and `Restore Factory`)
+- [`docs/ONBOARDING.md`](ONBOARDING.md): Plain-English zero-brick overview, supported Gen-1 Mazda models, and full storage map
+- [`docs/HARDWARE_GUIDANCE.md`](HARDWARE_GUIDANCE.md): Protecting the soldered eMMC, regional `mmcblk0p4` space limits, and power-rail safety
+- [`boot/docs/safety-invariants.md`](../boot/docs/safety-invariants.md): Engineering safety invariants and automated zero-brick verification gates

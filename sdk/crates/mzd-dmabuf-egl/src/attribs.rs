@@ -58,10 +58,10 @@ pub const MAX_DMABUF_EGL_ATTRIBS: usize = 35;
 /// Target GLES 2.0 texture binding required by Vivante GC2000 for a DMABUF pixel format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureTarget {
-    /// `GL_TEXTURE_2D` (`0x0DE1`) — used for 1-plane packed `DRM_FORMAT_RGB565` (`'RG16'`,
+    /// `GL_TEXTURE_2D` (`0x0DE1`): used for 1-plane packed `DRM_FORMAT_RGB565` (`'RG16'`,
     /// IPU2 IC rear camera; zero `samplerExternalOES` required on GC2000).
     Texture2d,
-    /// `GL_TEXTURE_EXTERNAL_OES` (`0x8D65`) — required for multi-planar `NV12` / `YU12`
+    /// `GL_TEXTURE_EXTERNAL_OES` (`0x8D65`): required for multi-planar `NV12` / `YU12`
     /// (`CODA960` H.264 decode output; pair strictly with `samplerExternalOES`).
     ExternalOes,
 }

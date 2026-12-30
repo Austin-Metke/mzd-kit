@@ -359,7 +359,7 @@ impl MaintenanceAction {
         }
     }
 
-    /// Set PCM oil monitor mode to Fixed (`0x0131 [DD 4A 01]` — disables Flexible oil life).
+    /// Set PCM oil monitor mode to Fixed (`0x0131 [DD 4A 01]`, disabling Flexible oil life).
     #[inline]
     pub const fn set_oil_monitor_fixed() -> Self {
         Self::set_oil_monitor_mode(1)

@@ -3,16 +3,16 @@
 Clean-room hardware reference for every **non-VIP** bus and discrete GPIO on Mazda Connect Gen-1 head units (i.MX6Q Dual-fused Cortex-A9 + Vivante GC2000 + CODA960, `bsp/mazda-gen1/imx6q-mazda-cmu.dts`).
 
 > **Companion wire & protocol references:**
-> - [`docs/VIP_SPI_MAP.md`](VIP_SPI_MAP.md) — Renesas VIP MCU SPI bus (`ECSPI2` `/dev/spidev1.0`, `0x0002..=0x0245`)
-> - [`docs/UART5_SDLP_RDS.md`](UART5_SDLP_RDS.md) — TAU RS-485 (`UART5` `/dev/ttymxc4`) binary SDLP framing & IEC 62106 RDS decoder
-> - [`docs/HARDWARE_GUIDANCE.md`](HARDWARE_GUIDANCE.md) — Soldered eMMC stewardship, `410 ms` ACC-OFF rail cut, thermal/RAM budgets, and footguns
-> - [`docs/PROTOCOL_V1.md`](PROTOCOL_V1.md) — Layer-1 (`mzdd`) to Layer-2 Guest binary IPC contract
+> - [`docs/VIP_SPI_MAP.md`](VIP_SPI_MAP.md): Renesas VIP MCU SPI bus (`ECSPI2` `/dev/spidev1.0`, `0x0002..=0x0245`)
+> - [`docs/UART5_SDLP_RDS.md`](UART5_SDLP_RDS.md): TAU RS-485 (`UART5` `/dev/ttymxc4`) binary SDLP framing & IEC 62106 RDS decoder
+> - [`docs/HARDWARE_GUIDANCE.md`](HARDWARE_GUIDANCE.md): Soldered eMMC stewardship, `410 ms` ACC-OFF rail cut, thermal/RAM budgets, and footguns
+> - [`docs/PROTOCOL_V1.md`](PROTOCOL_V1.md): Layer-1 (`mzdd`) to Layer-2 Guest binary IPC contract
 
 ---
 
 ## 1. Display MCU & LVDS Link (`UART1` `/dev/ttymxc0` + `IPU1_DI0` / `LDB`)
 
-The 7-inch dashboard display uses a Maxim **`MAX9259`** GMSL serializer (on the CMU) paired with a **`MAX9264`** deserializer and an integrated Display/Touch MCU inside the center display housing. **Backlight, touch, and link diagnostics are NOT on i.MX6 I2C** — all control traffic travels over the MAX9259 GMSL single-wire half-duplex UART channel on `UART1`.
+The 7-inch dashboard display uses a Maxim **`MAX9259`** GMSL serializer (on the CMU) paired with a **`MAX9264`** deserializer and an integrated Display/Touch MCU inside the center display housing. **Backlight, touch, and link diagnostics are NOT on i.MX6 I2C**: all control traffic travels over the MAX9259 GMSL single-wire half-duplex UART channel on `UART1`.
 
 ### 1.1 Serial Framing (`UART1`, `0x02020000`, `/dev/ttymxc0`)
 
@@ -66,14 +66,14 @@ Raw GMSL register frames share `UART1` using `[0x79, i2c_addr_8bit, reg, count, 
 
 | TX Wire Bytes | Target & Register | Reply & Link-Diagnostic Meaning |
 |---|---|---|
-| `79 91 1E 02` | MAX9264 `0x1E..=0x1F` (read 2 B) | `[0xC3, dev_id, rev]` — expects `dev_id == 0x06` (MAX9264). |
-| `79 81 08 01` | MAX9259 `0x08` (read 1 B) | `[0xC3, fault]` — 8-bit line-fault register: `0x01` `POS_SHT_BATT`, `0x02` `POS_SHT_GND`, `0x04` `POS_OPN`, `0x08` `NEG_SHT_BATT`, `0x10` `NEG_SHT_GND`, `0x20` `NEG_OPN`, `0x40` `SERIAL_ERROR`, `0x80` `LINES_SHORT`. |
-| `79 91 0D 01` | MAX9264 `0x0D` (read 1 B) | `[0xC3, decerr]` — Deserializer decoding error (`DECERR`) counter. |
-| `79 90 06 01 4F` | MAX9264 `0x06` (write `0x4F`) | `[0xC3]` — Enables DECERR auto-reset (active in `lvds_uart.rs`). |
-| `79 80 05 01 <v>` | MAX9259 `0x05` (R/W) | `[0xC3]` — Serializer pre-emphasis (`0x70 \| (level & 0x0F)`). |
-| `79 90 05 01 <v>` | MAX9264 `0x05` (R/W) | `[0xC3]` — Deserializer equalizer (`(eq & 0x0F) \| ((b4 & 1) << 4) \| ((b56 & 3) << 5)`). |
-| `79 80/90 02 01 <v>` | Ser / Des `0x02` (R/W) | `[0xC3]` — Spread-spectrum clock tuning. |
-| `79 91 0E 01` | MAX9264 `0x0E` (read 1 B) | `[0xC3, prbs_err]` — Built-in PRBS bit-error counter. |
+| `79 91 1E 02` | MAX9264 `0x1E..=0x1F` (read 2 B) | `[0xC3, dev_id, rev]`: expects `dev_id == 0x06` (MAX9264). |
+| `79 81 08 01` | MAX9259 `0x08` (read 1 B) | `[0xC3, fault]`: 8-bit line-fault register: `0x01` `POS_SHT_BATT`, `0x02` `POS_SHT_GND`, `0x04` `POS_OPN`, `0x08` `NEG_SHT_BATT`, `0x10` `NEG_SHT_GND`, `0x20` `NEG_OPN`, `0x40` `SERIAL_ERROR`, `0x80` `LINES_SHORT`. |
+| `79 91 0D 01` | MAX9264 `0x0D` (read 1 B) | `[0xC3, decerr]`: Deserializer decoding error (`DECERR`) counter. |
+| `79 90 06 01 4F` | MAX9264 `0x06` (write `0x4F`) | `[0xC3]`: Enables DECERR auto-reset (active in `lvds_uart.rs`). |
+| `79 80 05 01 <v>` | MAX9259 `0x05` (R/W) | `[0xC3]`: Serializer pre-emphasis (`0x70 \| (level & 0x0F)`). |
+| `79 90 05 01 <v>` | MAX9264 `0x05` (R/W) | `[0xC3]`: Deserializer equalizer (`(eq & 0x0F) \| ((b4 & 1) << 4) \| ((b56 & 3) << 5)`). |
+| `79 80/90 02 01 <v>` | Ser / Des `0x02` (R/W) | `[0xC3]`: Spread-spectrum clock tuning. |
+| `79 91 0E 01` | MAX9264 `0x0E` (read 1 B) | `[0xC3, prbs_err]`: Built-in PRBS bit-error counter. |
 
 ### 1.5 LVDS Video Timings & Control Pins (`IPU1_DI0` / `LDB`)
 
@@ -82,7 +82,7 @@ Raw GMSL register frames share `UART1` using `[0x79, i2c_addr_8bit, reg, count, 
 
 ---
 
-## 2. Onboard GNSS (`UART3` `/dev/ttymxc2`) — ST Teseo II vs WCP u-blox `NEO-M8L`
+## 2. Onboard GNSS (`UART3` `/dev/ttymxc2`): ST Teseo II vs WCP u-blox `NEO-M8L`
 
 Mazda Connect Gen-1 CMUs ship with **two mutually exclusive onboard GNSS receivers** wired to `UART3` (`0x021ec000`, GIC IRQ `60`, `/dev/ttymxc2`, `EIM_D24`/`EIM_D25` ALT2, **`115,200 bps` 8N1**, PIO mode).
 
@@ -95,7 +95,7 @@ Two hardware strap inputs identify the PCB revision at boot:
 | `DI_TP1056` | `GPIO4_IO19` | **`115`** | `0` | `1` (or `gpio-135 == 1`) |
 | `DI_TP1029` | `GPIO5_IO07` | **`135`** | `0` | `1` (or `gpio-115 == 1`) |
 
-**CRITICAL HARDWARE FOOTGUN — Swapped Power & Reset Pins Between Board Revisions:**
+**CRITICAL HARDWARE FOOTGUN: Swapped Power & Reset Pins Between Board Revisions:**
 
 | Signal | i.MX6 Pad / Pin | Linux GPIO | Legacy HW (ST Teseo II `STA8088`) | WCP HW (u-blox `NEO-M8L`) |
 |---|---|---:|---|---|
@@ -105,18 +105,18 @@ Two hardware strap inputs identify the PCB revision at boot:
 
 > **Runtime Strap-Aware GNSS GPIO Init (`bsp/mazda-gen1/imx6q-mazda-cmu.dts` + `bsp/mazda-gen1/init/lib-boot-fast.sh`):** The Device Tree preserves ALT5 `pinctrl_hog` mux entries for `gpio-83` (`EIM_D19`) and `gpio-161` (`CSI0_DAT15`) **without** static `gpio-hog` nodes (which would claim both lines `-EBUSY` to sysfs and hold WCP `NEO-M8L` boards powered OFF and asserted in RESET), while IBC 1.68.21 leaves `DI_TP1056` (`gpio-115`, `DI0_PIN3` `0x15`/`0x3060`) and `DI_TP1029` (`gpio-135`, `DISP0_DAT13` `0x15`/`0x3060`) muxed as ALT5 GPIO inputs with 100 kΩ pull-downs. At `T=0`, `/init` (`init_cold_gpio_safety` → `init_gnss_board_gpio`) exports and forces `gpio-115` and `gpio-135` to `direction=in`, reads both straps strictly, and drives `gpio-161=low` + `gpio-83=high` on Legacy ST Teseo II (`0,0`) or `gpio-83=low` + `gpio-161=high` on WCP u-blox `NEO-M8L` (`tp1056=1 || tp1029=1`), failing safe without mutating `gpio-83`/`gpio-161` if either strap is absent or non-binary. *(Live WCP u-blox `NEO-M8L` silicon confirmation and sky-antenna fix await in-car validation; VIP `0x005B`/`0x005A` are intentionally not transmitted to avoid VIP EEPROM writes.)*
 
-### 2.2 Variant A — Legacy ST Teseo II (`STA8088`)
+### 2.2 Variant A: Legacy ST Teseo II (`STA8088`)
 
 - **Protocol:** Standard NMEA-0183 ASCII over `/dev/ttymxc2` at `115,200 8N1`.
 - **Diagnostics:** `$PSTMGETPAR,1500` queries firmware version (`$PSTMSETPAR,1500,...`); `$PSTMADCSTART,3` + `$PSTMADCREAD,3,0` (antenna voltage ADC, valid `660..=734`) and `$PSTMADCREAD,3,4` (antenna current ADC, valid `157..=544`) detect antenna open/short faults.
 - **Dead reckoning:** **Zero** wheel-speed or yaw-rate data is sent over UART3 to Teseo II (legacy navigation relied on host-side software DR fed via VIP CAN frames over local TCP `127.0.0.1:7035`).
 
-### 2.3 Variant B — WCP u-blox `NEO-M8L` (ADR 4.50) Dual-Port Architecture
+### 2.3 Variant B: WCP u-blox `NEO-M8L` (ADR 4.50) Dual-Port Architecture
 
 - **Port 1 (`UART1` → i.MX6 `/dev/ttymxc2`):** Configured via `UBX-CFG-PRT` at `115,200 8N1` (`9600` factory fallback), `in = UBX`, `out = UBX + NMEA`.
   - Solution rates: **`1 Hz`** `UBX-CFG-RATE` (`1000 ms`, UTC) + **`10 Hz`** `UBX-CFG-HNR` high-rate dead-reckoning fusion (`UBX-HNR-PVT`, `UBX-HNR-ATT`, `UBX-HNR-INS`), plus `UBX-NAV-DOP`, `UBX-NAV-SAT`, `UBX-MON-HW`, and `UBX-ESF-STATUS`.
   - Constellations (`UBX-CFG-GNSS`, 28 ch): GPS L1C/A + SBAS + QZSS L1C/A + GLONASS L1OF enabled; Galileo/BeiDou/IMES off by default. `UBX-CFG-NMEA` sets `nmeaVersion = 0x41` (`v4.10`), extended payload `version = 1` (`p[11]`), and `gsvTalkerId = 0` (GNSS-specific talker IDs); `UBX-CFG-ESFWT` configures `useWTspeed`, `wtFrequency = 10 Hz`, `wtLatency = 0 ms`.
-- **Port 0 (`DDC I2C` → Renesas VIP MCU at 7-bit address `0x42`):** Configured via `UBX-CFG-PRT` (`mode = 0x0084`, `in = UBX + NMEA + RTCM`, `out = UBX`). **Not wired to any i.MX6 I2C bus!** VIP uses this direct I2C `0x42` link to inject CAN wheel-speed/reverse dead-reckoning and monitor antenna DTCs (`0x022A` `B119F-*`), coordinated with Linux via VIP `0x005B [0x02]` (board-type notify) and `0x005A` (power control — **note TX BE `[0xA0, 0xF0, state]` vs RX LE `[0xF0, 0xA0, state]`, and `state = 0` persists to VIP EEPROM!** See [`docs/VIP_SPI_MAP.md` §2](VIP_SPI_MAP.md#2-core-vip-system-power-watchdog-clock--gnss-control-0x00020x00e2-0x0144-0x01d5)).
+- **Port 0 (`DDC I2C` → Renesas VIP MCU at 7-bit address `0x42`):** Configured via `UBX-CFG-PRT` (`mode = 0x0084`, `in = UBX + NMEA + RTCM`, `out = UBX`). **Not wired to any i.MX6 I2C bus!** VIP uses this direct I2C `0x42` link to inject CAN wheel-speed/reverse dead-reckoning and monitor antenna DTCs (`0x022A` `B119F-*`), coordinated with Linux via VIP `0x005B [0x02]` (board-type notify) and `0x005A` (power control; **note TX BE `[0xA0, 0xF0, state]` vs RX LE `[0xF0, 0xA0, state]`, and `state = 0` persists to VIP EEPROM!** See [`docs/VIP_SPI_MAP.md` §2](VIP_SPI_MAP.md#2-core-vip-system-power-watchdog-clock--gnss-control-0x00020x00e2-0x0144-0x01d5)).
 
 ---
 
@@ -126,7 +126,7 @@ Full binary framing and payload layouts live in [`docs/UART5_SDLP_RDS.md`](UART5
 
 - **Peripheral:** i.MX6Q `UART5` (`0x021f4000`, GIC IRQ `62`, `/dev/ttymxc4`, pads `KEY_COL1`/`KEY_ROW1`, PIO mode), **`500,000 bps` 8N1**, opened strictly **`O_RDONLY | O_NOCTTY`**.
 - **RS-485 direction pin:** `GPIO4_IO06` (`gpio-102`, `DO_RS485_BUF_EN`, pad `KEY_COL0`) is held permanently **LOW** (receive-only; the CMU never transmits on UART5).
-- **Framing:** `0x7E` delimiter, **literal `0x7D` escape** (`0x7D 0x7D -> 0x7D`, `0x7D 0x7E -> 0x7E` — NOT PPP XOR `0x20`), `5 B` header `[msg_id, total_len_be16, reserved/flags, sub_info]` (`total_len_be16 == raw_len` verified; `sdlp.rs` currently exposes bytes `3..=4` as `flags`/`seq` pending live TAU capture), trailing **big-endian CRC-16/KERMIT** (`0x8408`, init `0x0000`).
+- **Framing:** `0x7E` delimiter, **literal `0x7D` escape** (`0x7D 0x7D -> 0x7D`, `0x7D 0x7E -> 0x7E`; NOT PPP XOR `0x20`), `5 B` header `[msg_id, total_len_be16, reserved/flags, sub_info]` (`total_len_be16 == raw_len` verified; `sdlp.rs` currently exposes bytes `3..=4` as `flags`/`seq` pending live TAU capture), trailing **big-endian CRC-16/KERMIT** (`0x8408`, init `0x0000`).
 - **Strictly 5 SDLP `msg_id`s:** `0x01` FM RDS / RDS-TMC raw 4-block groups (`6 + N*8 B`, **sole RDS Clock Time Group `4A` path on Gen-1**), `0x02` / `0x03` HD Radio Main / Sub Tuner (`hd_sub_id` `2=LOT Body, 3=LOT Header, 4=AAS` [dropped on `msg_id == 3` in stock], `6=SI, 8=BasicSIS, 9=TuneGetStatus`), `0x04` Japan VICS, `0x05` HD Radio DSQM (`u16 BE`).
 - **Radio transport isolation:**
   - **Analog FM/AM tuning, stereo, 8-char PSN, PTY, PI, & 64 B RadioText:** VIP SPI Private CAN (`0x0192`, `0x01A1`, `0x0195..=0x0198`, `0x01BB → 0x01BC`).
@@ -139,7 +139,7 @@ Full binary framing and payload layouts live in [`docs/UART5_SDLP_RDS.md`](UART5
 
 | Path | i.MX6 Interface | External Chip | Clocking & Format | Physical Signal Role |
 |---|---|---|---|---|
-| **Main Stereo (`hw:0,0`)** | `SSI1` (AUDMUX port 0: `0x9cc00800`/`0x00006000`) ↔ `AUD4` (port 3: `0x00000800`/`0x0`) | **TI `TLV320AIC310x`** on `I2C1` (`/dev/i2c-0`) @ **`0x18`**, reset `gpio-134` (`GPIO5_IO06`, active-LOW) | **Codec is I2S BCLK + LRCLK master** (`SSI1` = `i2s-slave`). MCLK = **`CCM_CLKO2` (`GPIO_3`) = `12.000 MHz`** (`OSC 24 MHz / 2`). **Strictly 2-channel stereo `S16_LE`** (`48 kHz` / `16 kHz`) — **NOT 4-channel TDM**. | Differential analog stereo line-out (`LLOUT`/`RLOUT`/`HPLOUT`/`HPROUT`) to TAU + analog cabin mic in (`LINE1L`/`LINE1R`, phantom bias via VIP `0x004A`). |
+| **Main Stereo (`hw:0,0`)** | `SSI1` (AUDMUX port 0: `0x9cc00800`/`0x00006000`) ↔ `AUD4` (port 3: `0x00000800`/`0x0`) | **TI `TLV320AIC310x`** on `I2C1` (`/dev/i2c-0`) @ **`0x18`**, reset `gpio-134` (`GPIO5_IO06`, active-LOW) | **Codec is I2S BCLK + LRCLK master** (`SSI1` = `i2s-slave`). MCLK = **`CCM_CLKO2` (`GPIO_3`) = `12.000 MHz`** (`OSC 24 MHz / 2`). **Strictly 2-channel stereo `S16_LE`** (`48 kHz` / `16 kHz`): **NOT 4-channel TDM**. | Differential analog stereo line-out (`LLOUT`/`RLOUT`/`HPLOUT`/`HPROUT`) to TAU + analog cabin mic in (`LINE1L`/`LINE1R`, phantom bias via VIP `0x004A`). |
 | **BT SCO (`hw:1,0`)** | `SSI2` ↔ AUDMUX | **TI `WL1285Q`** Bluetooth PCM | `12.288 MHz` SSI sysclk, PCM/DSP mode, **1-channel mono `S16_LE`** (`8 kHz` NB CVSD or `16 kHz` WB mSBC). | Hardware HFP SCO audio link. |
 
 ### Critical Audio & Clock Rules
@@ -166,8 +166,8 @@ Full binary framing and payload layouts live in [`docs/UART5_SDLP_RDS.md`](UART5
 
 | Bus / Base Addr | VBUS Enable (`active-HIGH`) | Over-Current (`active-LOW`, `50 ms` debounce) | Connected Devices |
 |---|---|---|---|
-| **Bus 1 — `USB OTG`** (`0x02184000`) | `gpio-111` (`GPIO4_IO15`, `DO_OTG_PWR`) | `gpio-110` (`GPIO4_IO14`) | Center-console USB hub (`0424:2514` legacy 4-port; **`0424:4501` / `0424:4504`** CarPlay FlexConnect hub + **`0424:2530`** FlexConnect bridge). Supports Host ↔ Device role switch for wired CarPlay. |
-| **Bus 2 — `USB Host 1`** (`0x02184200`) | `gpio-95` (`GPIO3_IO31`, `DO_HOST1_PWR`) | `gpio-94` (`GPIO3_IO30`) | Internal hub (`0424:2640` or alternate OEM `0508:b000..=b002` class `0x09`) → Navigation SD card reader (`0424:4040` or alternate OEM `0508:b000` class `0x00`) + auxiliary port / SiriusXM CDC-ACM (`ttyACM0`). |
+| **Bus 1: `USB OTG`** (`0x02184000`) | `gpio-111` (`GPIO4_IO15`, `DO_OTG_PWR`) | `gpio-110` (`GPIO4_IO14`) | Center-console USB hub (`0424:2514` legacy 4-port; **`0424:4501` / `0424:4504`** CarPlay FlexConnect hub + **`0424:2530`** FlexConnect bridge). Supports Host ↔ Device role switch for wired CarPlay. |
+| **Bus 2: `USB Host 1`** (`0x02184200`) | `gpio-95` (`GPIO3_IO31`, `DO_HOST1_PWR`) | `gpio-94` (`GPIO3_IO30`) | Internal hub (`0424:2640` or alternate OEM `0508:b000..=b002` class `0x09`) → Navigation SD card reader (`0424:4040` or alternate OEM `0508:b000` class `0x00`) + auxiliary port / SiriusXM CDC-ACM (`ttyACM0`). |
 
 *Note:* Switched-ACC power drops VBUS to external USB hubs and the SD slot roughly `130–486 ms` (typically `~410 ms`) after `ACC_OFF`. Never demand-page binaries from USB/SD during post-ACC power-hold.
 
@@ -196,8 +196,8 @@ When an iPhone attaches to a FlexConnect CarPlay hub (`0424:4501`/`4504` + `0424
 | **`ECSPI2`** | `0x0200c000` | Enabled (`/dev/spidev1.0`, `4 MHz`, Mode 3, PIO) | Renesas VIP MCU (20-byte framing, IRQ `gpio-42`) |
 | **`USDHC2`** | `0x02194000` | Enabled (SDIO 4-bit, `25 MHz`) | TI `WL1285Q` Wi-Fi (`gpio-121` `WL_EN`, `gpio-122` IRQ, `26 MHz` TCXO) |
 | **`ECSPI1`** | `0x02008000` | **PERMANENTLY DISABLED** | `mx25l6405d` 8 MiB SPI NOR factory bootloader (**zero-brick boundary**) |
-| **`GPMI`** | — | **PERMANENTLY DISABLED** | Stock NAND controller (**zero-brick boundary**) |
-| **`OCOTP`** | — | **PERMANENTLY DISABLED** | i.MX6 hardware security eFuses (**zero-brick boundary**) |
+| **`GPMI`** | - | **PERMANENTLY DISABLED** | Stock NAND controller (**zero-brick boundary**) |
+| **`OCOTP`** | - | **PERMANENTLY DISABLED** | i.MX6 hardware security eFuses (**zero-brick boundary**) |
 | **`USDHC3`** | `0x02198000` | Disabled in base DTS *(ro-protected via Kernel Patch `0010` when installed)* | Internal `MMC04G` 4 GiB eMMC (`p1`/`p2`/`p3` kernel-locked RO; `p4` installed OS + persist) |
 | `GPU` / `VPU` | `0x00130000` / `0x02040000` | Enabled (`&pd_pu` always-on) | Vivante `GC2000` 3D + `GC320` 2D + `CODA960` H.264 VPU (`&gpu_vg` disabled) |
 
@@ -211,7 +211,7 @@ When an iPhone attaches to a FlexConnect CarPlay hub (`0424:4501`/`4504` + `0424
 | `19` | `GPIO1_IO19` | `DI_TV_DET` | `in lo` | Optional Japan digital TV tuner presence detect. |
 | `21` | `GPIO1_IO21` | `DI_CAMERA_SEL` | `in hi` | Backup camera presence / select strap. |
 | **`42`** | `GPIO2_IO10` | `VIP_IRQ` | `in hi` | **Renesas VIP SPI IRQ** (falling-edge). |
-| **`43`** | `GPIO2_IO11` | `DI_VIP_SHIFTR` | `in lo` | **Reverse gear hardware sense (physical `1 = Reverse`, `0 = not Reverse`)** — primary `0 ms` FMVSS 111 sensor. |
+| **`43`** | `GPIO2_IO11` | `DI_VIP_SHIFTR` | `in lo` | **Reverse gear hardware sense (physical `1 = Reverse`, `0 = not Reverse`)**: primary `0 ms` FMVSS 111 sensor. |
 | `44` | `GPIO2_IO12` | `DI_MIC_SENSE` | `in hi` | Cabin microphone presence/fault sense. |
 | `58, 62, 93` | `GPIO2_IO26/30`, `GPIO3_IO29` | `ECSPI_CS` | `out lo` | SPI chip-select lines (`ecspi1` / `ecspi2`). |
 | **`83`** | `GPIO3_IO19` (`EIM_D19`) | `DO_GPS_WAKEUP` | *(rev-dep)* | **SWAPPED BY BOARD REV:** Legacy Teseo II = Power (`1=ON`); **WCP `NEO-M8L` = Reset (`1=ASSERT, 0=RUN`)!** |
@@ -224,7 +224,7 @@ When an iPhone attaches to a FlexConnect CarPlay hub (`0424:4501`/`4504` + `0424
 | `101` | `GPIO4_IO05` | `DO_DEBUG_LED` | `out lo` | On-PCB diagnostic LED. |
 | **`102`** | `GPIO4_IO06` (`KEY_COL0`) | `DO_RS485_BUF_EN` | `out lo` | **UART5 RS-485 direction** (held `LOW` = permanent RX from TAU). |
 | **`103`** | `GPIO4_IO07` | `DO_VIP_RESET` | `out hi` | **Renesas VIP MCU hardware reset** (physical idle `HIGH`; pulse `LOW -> HIGH` for full cold board reset). |
-| **`106`** | `GPIO4_IO10` | `DI_ACC_SENSE` | `in lo` *(ACC ON)* | **Accessory power sense (physical active-LOW: `0 = ACC ON`, `1 = ACC OFF`)** — sole Door-Open Pre-Wake detector. |
+| **`106`** | `GPIO4_IO10` | `DI_ACC_SENSE` | `in lo` *(ACC ON)* | **Accessory power sense (physical active-LOW: `0 = ACC ON`, `1 = ACC OFF`)**: sole Door-Open Pre-Wake detector. |
 | `110` | `GPIO4_IO14` | `USB_OTG_OC` | `in hi` | USB OTG over-current sense (active-LOW, `50 ms` debounce). |
 | `111` | `GPIO4_IO15` (`KEY_ROW4`) | `DO_OTG_PWR` | `out hi` | USB OTG 5 V VBUS enable (active-HIGH). |
 | **`112`** | `GPIO4_IO16` | `DO_BT_EN` | `out hi` | TI `WL1285Q` Bluetooth enable (active-HIGH). |
@@ -242,4 +242,4 @@ When an iPhone attaches to a FlexConnect CarPlay hub (`0424:4501`/`4504` + `0424
 | **`176`** | `GPIO6_IO16` | `ADV7182_IRQ` | `in hi` | Analog Devices `ADV7182` CVBS decoder IRQ (`IRQ_TYPE_LEVEL_LOW`). |
 | `40, 47, 149, 181` | `GPIO2/5/6` | `DO_TP1053/54/27/57` | `out lo` | Board debug test points. |
 
-*(Virtual VIP-bridged GPIOs — such as `0x00C0` power-good/Reverse/CAN-inhibit inputs and `0x0043`/`0x0048`/`0x004A`/`0x004B`/`0x0050`/`0x0051`/`0x020A` host outputs — travel over `ECSPI2` VIP SPI and are documented in [`docs/VIP_SPI_MAP.md` §2](VIP_SPI_MAP.md#2-core-vip-system-power-watchdog-clock--gnss-control-0x00020x00e2-0x0144-0x01d5).)*
+*(Virtual VIP-bridged GPIOs (such as `0x00C0` power-good/Reverse/CAN-inhibit inputs and `0x0043`/`0x0048`/`0x004A`/`0x004B`/`0x0050`/`0x0051`/`0x020A` host outputs) travel over `ECSPI2` VIP SPI and are documented in [`docs/VIP_SPI_MAP.md` §2](VIP_SPI_MAP.md#2-core-vip-system-power-watchdog-clock--gnss-control-0x00020x00e2-0x0144-0x01d5).)*

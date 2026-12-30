@@ -8,7 +8,7 @@ One-command virtual **Gen-1 Mazda Connect** CMU runner with built-in `PROTOCOL_V
 # With native graphical 800x480 simulator (default)
 cargo install mzd-vm
 
-# Headless-only (zero GUI dependencies — ideal for CI / SSH)
+# Headless-only (zero GUI dependencies: ideal for CI / SSH)
 cargo install mzd-vm --no-default-features
 
 # Or install directly from a local mzd-kit checkout:

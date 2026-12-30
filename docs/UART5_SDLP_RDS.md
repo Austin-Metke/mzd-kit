@@ -53,7 +53,7 @@ Implemented in [`mzdd/crates/mzd-hal-mazda-gen1/src/sdlp.rs`](../mzdd/crates/mzd
 | Byte Offset | Size | Field | Endianness / Semantics |
 | --- | ---: | --- | --- |
 | `0` | `1 B` | `msg_id` | Service dispatch ID (`0x01..=0x05`) |
-| `1..3` | `2 B` | `total_len` | **`u16` big-endian** — total unescaped frame length including header (`5 B`), payload, and CRC (`2 B`); must equal `7 + payload.len()` and lie in `7..=1024`. |
+| `1..3` | `2 B` | `total_len` | **`u16` big-endian**: total unescaped frame length including header (`5 B`), payload, and CRC (`2 B`); must equal `7 + payload.len()` and lie in `7..=1024`. |
 | `3` | `1 B` | `reserved / flags` | Reserved/flags byte (`0x00` in standard frames; named `flags` in `sdlp.rs`). |
 | `4` | `1 B` | `sub_info` | Sub-header / frame info byte (currently exposed as `seq` in `sdlp.rs` pending live-car UART5 TAU trace confirmation). |
 | `5 .. total_len-2` | `0..=1017 B` | `payload` | Service-specific binary payload (`payload_len = total_len - 7`). |
@@ -75,7 +75,7 @@ Implemented in [`mzdd/crates/mzd-hal-mazda-gen1/src/sdlp.rs`](../mzdd/crates/mzd
 
 ## 4. SDLP Service Payloads (`msg_id` `0x01..=0x05`)
 
-### 4.1 `0x01` — RDS-TMC Raw 4-Block Groups
+### 4.1 `0x01`: RDS-TMC Raw 4-Block Groups
 
 | Payload Offset | Size | Field | Semantics |
 | --- | ---: | --- | --- |
@@ -100,7 +100,7 @@ Known sub-message layouts inside `data`:
 - **`TuneGetStatus` (`hd_msg_id == 9`):** `mode = data[1]`; `mode == 0` exposes status byte at `data[19]`, `mode == 2` exposes status byte at `data[6]`.
 - **`ServiceInfo` (`hd_msg_id == 6`):** `entry_count = data[1]`, entry stream at `data[2..]`.
 
-### 4.3 `0x04` — Japan FM VICS
+### 4.3 `0x04`: Japan FM VICS
 
 | Payload Offset | Size | Field | Semantics |
 | --- | ---: | --- | --- |
@@ -109,7 +109,7 @@ Known sub-message layouts inside `data`:
 | `2..4` | `2 B` | `declared_len` | **`u16` big-endian** VICS body length field. |
 | `4..` | variable | `body` | VICS frame payload. |
 
-### 4.4 `0x05` — HD Radio DSQM
+### 4.4 `0x05`: HD Radio DSQM
 
 | Payload Offset | Size | Field | Semantics |
 | --- | ---: | --- | --- |

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `cargo xtask docs [--check]` — Single-source-of-truth documentation generator, drift checker & hygiene linter.
+//! `cargo xtask docs [--check]`: Single-source-of-truth documentation generator, drift checker & hygiene linter.
 //!
 //! Reads the compiler-enforced capability and wire-ABI metadata from `mzd_protocol::catalog` plus
 //! the Renesas VIP SPI catalog from `mzd_hal_mazda_gen1::vip_catalog` and:

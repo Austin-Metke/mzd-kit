@@ -1,6 +1,6 @@
-# Direct Hardware via `libmzd` (Model B — Running Without `mzdd`)
+# Direct Hardware via `libmzd` (Model B: Running Without `mzdd`)
 
-> **TL;DR:** Most Guest OSes should keep `mzdd` enabled (**Model A**) and talk to `/run/mzd/*` ([`PROTOCOL_V1.md`](PROTOCOL_V1.md)). If you are a power user who wants **zero daemon hop** and direct ownership of Mazda Connect Gen-1 silicon in your own Rust process (**Model B**), disable `mzdd` cleanly and link `mzd-hal-mazda-gen1` directly — while keeping `mzd-kit`'s unbrickable boot/USB boundary, UART2 recovery shell, and Stock escape intact.
+> **TL;DR:** Most Guest OSes should keep `mzdd` enabled (**Model A**) and talk to `/run/mzd/*` ([`PROTOCOL_V1.md`](PROTOCOL_V1.md)). If you are a power user who wants **zero daemon hop** and direct ownership of Mazda Connect Gen-1 silicon in your own Rust process (**Model B**), disable `mzdd` cleanly and link `mzd-hal-mazda-gen1` directly, while keeping `mzd-kit`'s unbrickable boot/USB boundary, UART2 recovery shell, and Stock escape intact.
 
 A complete, compiler-checked standalone example lives at [`mzdd/crates/mzd-hal-mazda-gen1/examples/libmzd_direct.rs`](../mzdd/crates/mzd-hal-mazda-gen1/examples/libmzd_direct.rs).
 
@@ -8,12 +8,12 @@ A complete, compiler-checked standalone example lives at [`mzdd/crates/mzd-hal-m
 
 ## 1. Choosing Model A (`mzdd`) vs Model B (`libmzd` Direct)
 
-| Aspect | Model A — Default Optional `mzdd` | Model B — Direct `libmzd` (`mzdd` disabled) |
+| Aspect | Model A: Default Optional `mzdd` | Model B: Direct `libmzd` (`mzdd` disabled) |
 |---|---|---|
 | **Interface** | `/run/mzd/{state.shm,input.sock,hal.sock}` (`PROTOCOL_V1`, C/C++/Rust/any language) | Direct Rust crate linkage: `mzd-hal-mazda-gen1` (re-exports `core` + `protocol`) |
 | **Hardware Watchdog (`DO_WDI`) & VIP Keepalive** | Owned automatically by `mzdd` | Owned directly by your process (`WdiKicker` + `VipSpiFramer`) |
 | **Reverse Camera & DRM Handover** | Safe-by-default automatic DRM failover (or true zero-interference opt-out via `CAP_REVERSE_RENDER = 1`) | Fully owned by your process (`LinuxReverseGpio` + `DualSourceReverse` + your DRM/V4L2 stack) |
-| **Boot / Recovery Safety** | Full unbrickable boot boundary (`Hold Back while booting`, UART2 shell, Stock revert) | Identical unbrickable boot boundary — `/init` still owns early boot & recovery |
+| **Boot / Recovery Safety** | Full unbrickable boot boundary (`Hold Back while booting`, UART2 shell, Stock revert) | Identical unbrickable boot boundary: `/init` still owns early boot & recovery |
 | **Best For** | Custom HMIs, multi-process OSes, C/C++/Qt/SDL/Python stacks, fastest time to working car UI | Monolithic Rust OSes, experimental bus research, custom real-time loops with zero IPC hop |
 
 ---
@@ -30,8 +30,8 @@ Never delete `/bin/mzdd` or hack `/init`. Use the supported disable hooks:
    `mzd-pack` writes the protected regular marker `/etc/mzd/mzdd-disabled` into your guest overlay CPIO. At boot, `/init` skips launching `/bin/mzdd` and runs your guest entrypoint directly as full Linux `root`.
 
 2. **Boot-time kernel command-line override (no repack needed):**
-   - `mzd.mzdd=0` — disable `mzdd` for this boot even if the guest image normally enables it.
-   - `mzd.mzdd=1` — force `mzdd` back on even if `/etc/mzd/mzdd-disabled` is present.
+   - `mzd.mzdd=0`: disable `mzdd` for this boot even if the guest image normally enables it.
+   - `mzd.mzdd=1`: force `mzdd` back on even if `/etc/mzd/mzdd-disabled` is present.
 
 ---
 
@@ -115,5 +115,5 @@ On a Mazda Gen-1 CMU booted with `mzd.mzdd=0` (or `[runtime] mzdd = false`), run
 
 - [`PROTOCOL_V1.md`](PROTOCOL_V1.md) (§11: Disabling `mzdd` & Direct Hardware via `libmzd`)
 - [`VIP_SPI_MAP.md`](VIP_SPI_MAP.md) (complete 310-entry Mazda Connect Gen-1 VIP SPI reference map) and [`BOARD_BUS_MAP.md`](BOARD_BUS_MAP.md) (physical UART/I2C/Audio/USB/GPIO bus map)
-- [`UART5_SDLP_RDS.md`](UART5_SDLP_RDS.md) (UART5 RS-485 `jciTds` SDLP wire framing & RDS-TMC)
+- [`UART5_SDLP_RDS.md`](UART5_SDLP_RDS.md) (UART5 RS-485 SDLP wire framing & RDS-TMC)
 - [`HARDWARE_GUIDANCE.md`](HARDWARE_GUIDANCE.md) (Mazda Connect Gen-1 hardware quirk & safety catalog)

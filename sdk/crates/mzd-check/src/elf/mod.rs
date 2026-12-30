@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pure-Rust ELF32 ARMv7 EABI5 / VFPv3-D16 / GLIBC VERNEED / libatomic / hardware-access checker.
 //!
-//! Zero external tools (`readelf` not required) — runs identically on macOS and Linux.
+//! Zero external tools (`readelf` not required): runs identically on macOS and Linux.
 
 #![forbid(unsafe_code)]
 
@@ -90,7 +90,7 @@ pub const ELF_CHECK_RULES: &[ElfRuleDoc] = &[
     ElfRuleDoc {
         rule: "Banned raw hardware paths",
         requirement: "Layer-2 Guests must not embed raw `/dev/spidev*`, `/dev/mtd*`, `/dev/mmcblk*`, `/dev/ffx00`, `/dev/mem`, or hardcoded `/dev/dri/card0` literals (`--layer1` still forbids SPI-NOR bus 0 and `/dev/dri/card0`).",
-        common_pitfall: "Hardcoding `/dev/dri/card0` (on i.MX6Q `etnaviv` probes `card0` and `imx-drm` binds `card1` — always use `mzd-display` or `$MZD_DRM_DEVICE`) or touching raw car buses instead of `/run/mzd/*`.",
+        common_pitfall: "Hardcoding `/dev/dri/card0` (on i.MX6Q `etnaviv` probes `card0` and `imx-drm` binds `card1`; always use `mzd-display` or `$MZD_DRM_DEVICE`) or touching raw car buses instead of `/run/mzd/*`.",
     },
 ];
 

@@ -234,7 +234,7 @@ def synthetic_composed_phases(*, cvbs_locked: bool = True) -> Dict[str, str]:
                 'REV_ON_JSON={"version":1,"reverse":true,"drm_failover":false,"acc_on":true}',
                 "SUP_PID=144",
                 "KILL9_HEALTHY_PRESENT=0",
-                'KILL9_STATUS_JSON={"version":1,"reverse":true,"drm_failover":true,"acc_on":true}',
+                'KILL9_STATUS_JSON={"version":1,"reverse":true,"drm_failover":false,"acc_on":true}',
                 "KILL9_SHM_1= 474c5052 00000001 0000006a 000002d0",
                 "KILL9_SHM_2= 474c5052 00000001 000000cd 000002d0",
                 "=== HIL_PHASE5A_END ===",
@@ -444,7 +444,7 @@ def run_selftest() -> int:
     comp_snaps = {
         "cold_boot_home": {"filename": "kodo.jpg", "mean_luma": 53.69, "frame_dark": False},
         "carplay_live": {"filename": "cp.jpg", "mean_luma": 71.03, "frame_dark": False},
-        "kill9_failover": {"filename": "k9.jpg", "mean_luma": 41.73, "frame_dark": False},
+        "kill9_failover": {"filename": "k9.jpg", "mean_luma": 4.2, "frame_dark": True},
         "reclaimed_reverse": {"filename": "rec.jpg", "mean_luma": 44.63, "frame_dark": False},
     }
     acc_ok = {
@@ -534,6 +534,14 @@ def run_selftest() -> int:
     assert "g3_webcam_luma" in comp_fails(mut_snaps={"cold_boot_home": {"filename": "k.jpg", "mean_luma": 12.0, "frame_dark": False}})
     assert "g3_webcam_luma" in comp_fails(mut_snaps={"carplay_live": {"filename": "c.jpg", "mean_luma": 40.0, "frame_dark": False}})
     assert "g5_reverse_cap1_kill9_reclaim" in comp_fails({"phase5a": ph0["phase5a"].replace("KILL9_HEALTHY_PRESENT=0", "KILL9_HEALTHY_PRESENT=1")})
+    assert "g5_reverse_cap1_kill9_reclaim" in comp_fails(
+        {
+            "phase5a": ph0["phase5a"].replace(
+                'KILL9_STATUS_JSON={"version":1,"reverse":true,"drm_failover":false,"acc_on":true}',
+                'KILL9_STATUS_JSON={"version":1,"reverse":true,"drm_failover":true,"acc_on":true}',
+            )
+        }
+    )
     assert "g5_reverse_cap1_kill9_reclaim" in comp_fails({"phase5b": ph0["phase5b"].replace("RECLAIM_PID_STABLE_3S=1", "RECLAIM_PID_STABLE_3S=0")})
     assert "g6_cvbs_locked_60p" in comp_fails(synthetic_composed_phases(cvbs_locked=False))
     assert "g6_cvbs_locked_60p" in comp_fails({"phase5c": ph0["phase5c"].replace("sig=2", "sig=1")})
@@ -552,5 +560,5 @@ def run_selftest() -> int:
         with ResourceLock("bench-cmu", directory=ldir):
             _expect_error(LockError, lambda: ResourceLock("bench-cmu", directory=ldir).__enter__())
 
-    print("MZD_HIL_SUITE_SELFTEST_OK (11 validators + 3 voltage + overvoltage cut + mock ACC-OFF + HTTP bind/eth0_cold + privacy + UART2 sizing + 21 fail-closed negatives + lock passed)")
+    print("MZD_HIL_SUITE_SELFTEST_OK (11 validators + 3 voltage + overvoltage cut + mock ACC-OFF + HTTP bind/eth0_cold + privacy + UART2 sizing + 22 fail-closed negatives + lock passed)")
     return 0

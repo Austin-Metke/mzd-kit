@@ -9,7 +9,7 @@
 | Dimension | Where It Appears | What It Versions | Compatibility Rule |
 | --- | --- | --- | --- |
 | **`PROTOCOL_V1` Wire ABI** | `mzd-guest.toml` (`[runtime] protocol_version = 1`), `MzdStateShm.version == 1`, `MzdHalHdr.magic_ver == 0x4D01`, `MZD_PROTOCOL_VERSION` | Binary `/run/mzd/*` wire format (`docs/PROTOCOL_V1.md`, `sdk/include/mzd.h`) | **Wire compatibility boundary.** Additive TLVs, capability bits (`EvtHello`), and reserved bytes stay `v1`. Breaking wire changes bump to `v2`. |
-| **`mzd-kit-base` Release & `mzd-kit.lock`** | GitHub Releases (`mzd-kit-base-<X.Y.Z>.tar.zst`), tarball `manifest.json` (`"kit_version"`), and `mzd-kit.lock` (`kit_version = "<X.Y.Z>"`) | Prebuilt ARMv7 Layer-1 target image: Linux kernel, DTB, `mzdd`, `mzd-cam`, `mzd-vpu`, `mzd-persist`, `mzd-boot`, `mzdctl`, `mzd-check` | Moves only when on-car kernel/BSP/daemons change and pass live bench silicon verification. `mzd-kit.lock` `kit_version` **always tracks the `mzd-kit-base` release**, never the Rust crate version. |
+| **`mzd-kit-base` Release & `mzd-kit.lock`** | GitHub Releases (`mzd-kit-base-<X.Y.Z>.tar.zst`), tarball `manifest.json` (`"kit_version"`), and `mzd-kit.lock` (`kit_version = "<X.Y.Z>"`) | Prebuilt ARMv7 Layer-1 target image: Linux kernel, DTB, `mzdd`, `mzd-cam`, `mzd-vpu`, `mzd-persist`, `mzd-boot`, `mzdctl` | Moves only when on-car kernel/BSP/daemons change and pass live bench silicon verification. `mzd-kit.lock` `kit_version` **always tracks the `mzd-kit-base` release**, never the Rust crate version. |
 | **SDK Crates** (`mzd-protocol`, `mzd-dmabuf-egl`, `mzd-display`) | crates.io & Guest `Cargo.toml` / `Cargo.lock` (`0.X.Y`) | Rust client APIs, simulator helpers (`display_shm`), and C-ABI wrappers | Follows Cargo SemVer for Rust API compatibility. While `< 1.0`, minor bumps (`0.x.0`) may change Rust APIs or add host-only features without changing `PROTOCOL_V1` wire compatibility. |
 | **Host CLI Tools** (`mzd-vm`, `mzd-check`, `mzd-pack`) | `mzd-kit` workspace (`0.X.Y`) | Local virtual CMU simulator, static/live conformance checker, and Live-USB / Two-Stage Install packer | Tracks the `mzd-kit` SDK line; verifies compatibility across `mzd-guest.toml`, `mzd-kit.lock`, `mzd-kit-base`, and Guest `Cargo.lock`, emitting `MZD_COMPAT_WARN` on incompatible or drifted pairings. |
 
@@ -31,12 +31,12 @@
 ### Legacy Pairing: Why `mzd-kit-base v0.2.0` + `mzd-protocol 0.3.0` Is 100% Valid
 
 - `mzd-kit-base-0.2.0.tar.zst` runs finalized `PROTOCOL_V1` (`state.shm` `MZDS v1`, 16-byte `input.sock`, 16-byte + TLV `hal.sock`, `SO_PEERCRED`-verified `CmdGuestReady { caps: u32 }`).
-- `mzd-protocol 0.3.0` added simulator-only `$MZD_SIM_DISPLAY_SHM` support for `mzd-vm` (never used on car hardware) and purged legacy 0-byte `CmdGuestReady` decode shims — its on-car wire encoding is **100% compatible** with `mzd-kit-base v0.2.0`.
+- `mzd-protocol 0.3.0` added simulator-only `$MZD_SIM_DISPLAY_SHM` support for `mzd-vm` (never used on car hardware) and purged legacy 0-byte `CmdGuestReady` decode shims: its on-car wire encoding is **100% compatible** with `mzd-kit-base v0.2.0`.
 - Therefore, a Guest repo staying on `mzd-protocol = "0.3"` in `Cargo.toml` SHOULD pin `kit_version = "0.2.0"` in `mzd-kit.lock` when packing onto `mzd-kit-base-0.2.0.tar.zst` (new Guests should start on `0.4.5` across both `mzd-kit-base` and crates.io).
 
 ### Optional Sidecar Layers (`[[layers]]`, e.g., `cprxd`)
 
-Optional sidecars live strictly outside `/run/mzd/*` (for example `cprxd` under `/run/cprxd/*`) and connect only to documented ingress endpoints (`/run/mzd/vpu-stream.sock`). Sidecars carry their own independent SemVer (e.g., `cprxd v0.4.1`, shipping `cprxd-layer-0.4.1.tar.zst` for on-car packing plus prebuilt `cprxd-sim-macos-arm64` / `cprxd-sim-linux-x86_64` host binaries for instant local `--sim` testing alongside `mzd-vm`) and are pinned by exact SHA-256 in `mzd-kit.lock` `[[layers]]`.
+Optional sidecars live strictly outside `/run/mzd/*` (for example `cprxd` under `/run/cprxd/*`) and connect only to documented ingress endpoints (`/run/mzd/vpu-stream.sock`). Sidecars carry their own independent SemVer (e.g., `cprxd v0.4.5`, shipping `cprxd-layer-0.4.5.tar.zst` for on-car packing plus prebuilt `cprxd-sim-macos-arm64` / `cprxd-sim-linux-x86_64` host binaries for instant local `--sim` testing alongside `mzd-vm`) and are pinned by exact SHA-256 in `mzd-kit.lock` `[[layers]]`.
 
 ---
 
@@ -72,4 +72,4 @@ Valid `PROTOCOL_V1` pairings produce **zero warnings**. Incompatible or drifted 
 
 1. **Before `1.0.0`:** `PROTOCOL_V1` wire stability is preserved across `0.2.x`, `0.3.x`, and `0.4.x` releases; any intentional wire-breaking change requires bumping `PROTOCOL_V1` → `PROTOCOL_V2` (`protocol_version = 2`), updating `mzd-check`/`mzd-pack` compatibility rules in the same PR, and cutting a matching `mzd-kit-base` GitHub Release verified on real Mazda Connect Gen-1 silicon.
 2. **Updating this matrix:** Every `mzd-kit-base` release and every crates.io minor bump of `mzd-protocol`, `mzd-dmabuf-egl`, or `mzd-display` must update §2 above and `sdk/crates/mzd-pack/src/compat/` in the same PR.
-3. **Standalone Guest repos:** Do not enforce string equality between `mzd-kit.lock` `kit_version` and `Cargo.toml` `mzd-protocol` version — validate compatibility via `mzd-check package mzd-guest.toml --lock mzd-kit.lock` instead.
+3. **Standalone Guest repos:** Do not enforce string equality between `mzd-kit.lock` `kit_version` and `Cargo.toml` `mzd-protocol` version; validate compatibility via `mzd-check package mzd-guest.toml --lock mzd-kit.lock` instead.

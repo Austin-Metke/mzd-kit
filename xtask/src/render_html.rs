@@ -217,7 +217,7 @@ fn write_cap_hero_and_toolbar(out: &mut String) {
         "        <p class=\"cap-eyebrow\">Mazda Connect Gen-1 &middot; Capability Catalog</p>\n",
     );
     out.push_str("        <h1>What your OS and your Mazda can exchange.</h1>\n");
-    out.push_str("        <p class=\"cap-hero-sub\">A plain-English tour of everything your car shares with a custom OS&mdash;from the 7-inch screen and backup camera to Bose audio, steering controls, and battery safety. Safe defaults run out of the box, with full Linux root freedom and zero-interference opt-outs whenever you want direct control.</p>\n");
+    out.push_str("        <p class=\"cap-hero-sub\">A plain-English tour of everything your car shares with a custom OS, from the 7-inch screen and backup camera to Bose audio, steering controls, and battery safety. Safe defaults run out of the box, with full Linux root freedom and zero-interference opt-outs whenever you want direct control.</p>\n");
     out.push_str("      </header>\n\n");
 
     // Compact Filter + Search Toolbar
@@ -292,7 +292,7 @@ fn write_cap_chapter(out: &mut String, domain: CapabilityDomain) {
         write_cap_subgroup(
             out,
             "stock-gap",
-            "Known in Mazda&rsquo;s factory software &mdash; still decoding",
+            "Known in Mazda&rsquo;s factory software (still decoding)",
             entries
                 .iter()
                 .filter(|e| e.status == VerificationStatus::KnownInStockNotDecoded),
@@ -392,7 +392,7 @@ pub(crate) fn render_site_hal_events_html() -> String {
         }
         let _ = writeln!(
             out,
-            "                <tr><td class=\"num\">0x{:04X}</td><td><code>{}</code> ({}) &mdash; {}</td></tr>",
+            "                <tr><td class=\"num\">0x{:04X}</td><td><code>{}</code> ({}): {}</td></tr>",
             op as u16,
             html_escape(m.wire_name),
             render_inline_html(m.payload_spec),
@@ -411,7 +411,7 @@ pub(crate) fn render_site_hal_commands_html() -> String {
         }
         let _ = writeln!(
             out,
-            "                <tr><td class=\"num\">0x{:04X}</td><td><code>{}</code> &mdash; {}</td></tr>",
+            "                <tr><td class=\"num\">0x{:04X}</td><td><code>{}</code>: {}</td></tr>",
             op as u16,
             html_escape(m.wire_name),
             render_inline_html(m.site_brief),

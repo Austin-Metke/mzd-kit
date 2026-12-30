@@ -333,12 +333,13 @@ def evaluate_image_run(
             shm_ok = bool(k9_s1 and k9_s2 and k9_s1[0] == "474c5052" and k9_s2[0] == "474c5052" and k9_s2[1] > k9_s1[1])
             snap_k9 = snapshots.get("kill9_failover")
             snap_rec = snapshots.get("reclaimed_reverse")
+            # Under CAP_REVERSE_RENDER=1, mzdd keeps drm_failover=False even across Guest
+            # crash/disconnect (true zero DRM interference), so snap_k9 is captured for
+            # diagnostics without requiring a bright failover frame; reclaimed_reverse must be lit.
             snaps_ok = cfg.allow_no_cam or (
                 snap_k9 is not None
                 and snap_rec is not None
-                and not snap_k9.get("frame_dark")
                 and not snap_rec.get("frame_dark")
-                and float(snap_k9["mean_luma"]) >= th.min_reverse_luma
                 and float(snap_rec["mean_luma"]) >= th.min_reverse_luma
             )
             pids_ok = old_pid.isdigit() and new_pid.isdigit() and int(old_pid) > 0 and int(new_pid) > 0 and new_pid != old_pid
@@ -346,7 +347,7 @@ def evaluate_image_run(
                 pre_unch == "1"
                 and bool(rev_on and rev_on.get("reverse") is True and rev_on.get("drm_failover") is False)
                 and k9_healthy == "0"
-                and bool(k9_st and k9_st.get("reverse") is True and k9_st.get("drm_failover") is True)
+                and bool(k9_st and k9_st.get("reverse") is True and k9_st.get("drm_failover") is False)
                 and shm_ok
                 and pids_ok
                 and rec_healthy == "1"

@@ -48,8 +48,8 @@ Measured directly on Mazda Connect Gen-1 `74.00.324A` (`fdisk -lu /dev/mmcblk0`,
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
 | 1 | `/dev/mmcblk0p1` (`/tmp/mnt/resources`) | `1,171,968` | `7,684,095` | `6,512,128` | `3,179.75 MiB` | `0x83` | **2nd (tail of disk)** |
 | 2 | `/dev/mmcblk0p2` (`/tmp/mnt/data_persist`) | `16` | `1,171,967` | `1,171,952` | `572.24 MiB` | `0x83` | **1st (start of disk)** |
-| 3 | *(unused)* | — | — | — | — | `0x00` | — |
-| 4 | *(unused)* | — | — | — | — | `0x00` | — |
+| 3 | *(unused)* | - | - | - | - | `0x00` | - |
+| 4 | *(unused)* | - | - | - | - | `0x00` | - |
 
 Stock `3.0.35` rootfs includes `/sbin/mkfs.relfs` (`507,947 B`), `/sbin/fsck.relfs` (`505,089 B`), `/sbin/mkfs.ext4`, `/sbin/e2fsck`, `/sbin/fdisk` (BusyBox), and `/sbin/losetup` (no `sfdisk` or `parted`), so `mzd-boot-layout::two_stage_mbr` directly patches only MBR entries `p1` (`446..462`), `p3` (`478..494`), and `p4` (`494..510`) while leaving `0..446`, raw 16-byte `p2` (`462..478`), and `0x55AA` (`510..512`) bit-for-bit untouched.
 
@@ -80,7 +80,7 @@ Cross-regional analysis of factory `.up` firmware archives verified that Mazda C
 
 `mtd7` (`fail-safe`) differs across regions and is intentionally excluded from the bootloader allowlist.
 
-On top of the SPI-NOR allowlist, Wave 9A (`0b8e0fc`) enforces **4 Storage-Gracefulness Guards** strictly read-only *before* mounting USB writable or mutating internal storage:
+On top of the SPI-NOR allowlist, the preflight pipeline (`0b8e0fc`) enforces **4 Storage-Gracefulness Guards** strictly read-only *before* mounting USB writable or mutating internal storage:
 
 1. **Guard #1 (`verify_boot1_clean_canvas`):** Refuses unknown non-blank `boot1` (`CMU-B1-01`) or undersized `< 512 KiB` `boot1` (`CMU-B1-02`).
 2. **Guard #2 (`Ffx00Layout::from_factory_toob` + `BLKGETSIZE64`):** Dynamically derives Stock's protected ceiling, 512-sector-aligned `cmdline_sector`, `+16` payload start, and `64`-sector IBC headroom from live `/dev/ffx00` size & parsed `TOOB` (rejecting shifted `type=0 >= 512`).

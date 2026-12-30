@@ -2,7 +2,7 @@
 
 Zero-opinion, zero-copy Vivante GC2000 (i.MX6Q Etnaviv) DMABUF `EGLImageKHR` importer and Fork A `SOCK_SEQPACKET` client for [`mzd-kit`](https://github.com/aeharding/mzd-kit).
 
-Connect any Rust compositor or embedded UI directly to Layer-1 media daemons — `/run/mzd/video.sock` (`mzd-vpu`, CODA960 `NV12`/`YU12`) and `/run/mzd/camera.sock` (`mzd-cam`, IPU2 IC `RG16`) — with zero windowing, zero UI chrome, and zero build-time EGL/GLES link dependencies.
+Connect any Rust compositor or embedded UI directly to Layer-1 media daemons (`/run/mzd/video.sock` (`mzd-vpu`, CODA960 `NV12`/`YU12`) and `/run/mzd/camera.sock` (`mzd-cam`, IPU2 IC `RG16`)) with zero windowing, zero UI chrome, and zero build-time EGL/GLES link dependencies.
 
 ## Features
 

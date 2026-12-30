@@ -131,17 +131,17 @@ pub const SCRIPT_COMMANDS: &[ScriptCommandDoc] = &[
     ScriptCommandDoc {
         command: "keyless",
         syntax: "keyless [--driver 0..5|unknown] [--tx-no N] [--door-lock N] [--key-green|--key-batt-low|--key-not-found on|off] [--reset]",
-        summary: "Merge per VIP source group (0x0105 / 0x0176; or --reset) EvtKeylessAndDriver fields — pass co-grouped flags in one command",
+        summary: "Merge per VIP source group (0x0105 / 0x0176; or --reset) EvtKeylessAndDriver fields (pass co-grouped flags in one command)",
     },
     ScriptCommandDoc {
         command: "body",
         syntax: "body [--door-drv|--door-psngr|--door-rl|--door-rr|--turn-left|--turn-right|--hazard|--high-beam|--front-fog|--rear-fog|--park-lamps|--brake-lamp|--rear-wiper on|off] [--headlight-mode N] [--front-wiper N] [--washer-fluid N] [--brake-fluid N] [--oil-press-warn N] [--reset]",
-        summary: "Merge per VIP source group (0x0122 doors / 0x0101 lights+wipers / 0x0120 stop+hazard / 0x0162 FBCM; or --reset) EvtBodyLightingWipers fields — pass co-grouped flags in one command",
+        summary: "Merge per VIP source group (0x0122 doors / 0x0101 lights+wipers / 0x0120 stop+hazard / 0x0162 FBCM; or --reset) EvtBodyLightingWipers fields (pass co-grouped flags in one command)",
     },
     ScriptCommandDoc {
         command: "safety",
         syntax: "safety [--belt-drv|--belt-psngr|--airbag-warn|--bsm-off|--rcta-off|--tpms-buzz on|off] [--bsm-left N] [--bsm-right N] [--bsm-status N] [--rcta-status N] [--tpms-lamp N] [--tpms-disp N] [--reset]",
-        summary: "Merge per VIP source group (0x010D RCM / 0x0110 BSM+RCTA / 0x0120 TPMS; or --reset) EvtSafetyAndAdas fields — pass co-grouped flags in one command",
+        summary: "Merge per VIP source group (0x010D RCM / 0x0110 BSM+RCTA / 0x0120 TPMS; or --reset) EvtSafetyAndAdas fields (pass co-grouped flags in one command)",
     },
     ScriptCommandDoc {
         command: "capabilities",

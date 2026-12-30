@@ -1,6 +1,6 @@
 # `mzd-protocol`
 
-Zero-dependency binary C-ABI + Netlink-style TLV protocol crate for [`mzd-kit`](https://github.com/aeharding/mzd-kit) — the Layer-1 automotive runtime for Gen-1 Mazda Connect (`i.MX6Q` / 7″ `800×480` LVDS) head units.
+Zero-dependency binary C-ABI + Netlink-style TLV protocol crate for [`mzd-kit`](https://github.com/aeharding/mzd-kit): the Layer-1 automotive runtime for Gen-1 Mazda Connect (`i.MX6Q` / 7″ `800×480` LVDS) head units.
 
 - **Pure binary C-ABI, zero JSON:** Zero `serde`, zero `serde_json`, and zero external dependencies beyond `libc`.
 - **1:1 C11/C++17 wire parity:** Byte-for-byte identical to [`sdk/include/mzd.h`](https://github.com/aeharding/mzd-kit/blob/main/sdk/include/mzd.h) on 32-bit ARMv7 (`armv7-unknown-linux-gnueabihf`), ARM64, and x86_64.

@@ -2,7 +2,7 @@
 
 **License:** `GPL-3.0-or-later` · **Wire Contract:** [`docs/PROTOCOL_V1.md`](PROTOCOL_V1.md) · **Onboarding:** [`docs/BUILD_AN_OS.md`](BUILD_AN_OS.md)
 
-Every API signature below the cookbook is **mechanically extracted from Rust source by `cargo xtask docs`** and drift-checked in CI (`cargo xtask docs --check`) — zero manual transcription, zero guesswork.
+Every API signature below the cookbook is **mechanically extracted from Rust source by `cargo xtask docs`** and drift-checked in CI (`cargo xtask docs --check`): zero manual transcription, zero guesswork.
 
 ---
 
@@ -19,7 +19,7 @@ Every API signature below the cookbook is **mechanically extracted from Rust sou
 
 ### 1.2 Anchoring `TimePolicyTracker` to `state.shm.mono_ms`
 
-Never pass `std::time::Instant` deltas directly into `TimePolicyTracker::select_best(now_mono_ms)` — `EvtTimeObservation::observed_mono_ms` uses Layer 1's `CLOCK_MONOTONIC` milliseconds (identical to `MzdStateShm::mono_ms` on both real hardware and `mzd-vm`!):
+Never pass `std::time::Instant` deltas directly into `TimePolicyTracker::select_best(now_mono_ms)`; `EvtTimeObservation::observed_mono_ms` uses Layer 1's `CLOCK_MONOTONIC` milliseconds (identical to `MzdStateShm::mono_ms` on both real hardware and `mzd-vm`!):
 
 ```rust
 use mzd_protocol::time_helper::{GlobalRealTimeAnchor, TimePolicyTracker};
@@ -45,7 +45,7 @@ if let Some(best) = clock.select_best(snap.mono_ms) {
 
 ### 1.3 Cooperative FMVSS 111 Reverse / BootPrompt DRM Handover (10 Lines)
 
-Use `mzd_display::CooperativeDrmYield::for_startup(&snap, &display)` with either `Display` or `GlDisplay` (both implement `DrmMasterControl` and truthfully probe kernel DRM master on open — automatically handling cold-boot Reverse, startup `BootPrompt`/`CrashLoopBanner`, and mid-run yields!):
+Use `mzd_display::CooperativeDrmYield::for_startup(&snap, &display)` with either `Display` or `GlDisplay` (both implement `DrmMasterControl` and truthfully probe kernel DRM master on open; automatically handling cold-boot Reverse, startup `BootPrompt`/`CrashLoopBanner`, and mid-run yields!):
 
 ```rust
 use mzd_display::{CooperativeDrmYield, DrmMasterControl};
@@ -2104,7 +2104,7 @@ impl MaintenanceAction {
     pub const fn set_oil_change_due() -> Self;
     /// Reset cluster average fuel economy (`0x0131 [DD 4F 01]`).
     pub const fn reset_avg_fuel() -> Self;
-    /// Set PCM oil monitor mode to Fixed (`0x0131 [DD 4A 01]` — disables Flexible oil life).
+    /// Set PCM oil monitor mode to Fixed (`0x0131 [DD 4A 01]`, disabling Flexible oil life).
     pub const fn set_oil_monitor_fixed() -> Self;
     /// Set PCM oil monitor mode to Flexible (`0x0131 [DD 4A 02]`).
     pub const fn set_oil_monitor_flexible() -> Self;
@@ -2219,7 +2219,7 @@ pub enum HalCommand {
     ClaimDrmMaster,
     SetNightTrimStep { step: i8 },
     DrmYielded,
-    /// Transient hardware LVDS backlight PWM multiplier (`0..=100%`) with optional `easeOutCubic`
+    /// Transient hardware LVDS backlight PWM multiplier (`0..=100%`) with optional perceptual gamma-2.0
     SetBacklightScale { scale_pct: u8, ramp_ms: u16 },
     TuneRadio { band: RadioBand, freq_khz: u32 },
     SeekRadio { up: bool },
@@ -4041,9 +4041,9 @@ pub const MAX_DMABUF_EGL_ATTRIBS: usize = 35;
 /// Target GLES 2.0 texture binding required by Vivante GC2000 for a DMABUF pixel format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureTarget {
-    /// `GL_TEXTURE_2D` (`0x0DE1`) — used for 1-plane packed `DRM_FORMAT_RGB565` (`'RG16'`,
+    /// `GL_TEXTURE_2D` (`0x0DE1`): used for 1-plane packed `DRM_FORMAT_RGB565` (`'RG16'`,
     Texture2d,
-    /// `GL_TEXTURE_EXTERNAL_OES` (`0x8D65`) — required for multi-planar `NV12` / `YU12`
+    /// `GL_TEXTURE_EXTERNAL_OES` (`0x8D65`): required for multi-planar `NV12` / `YU12`
     ExternalOes,
 }
 

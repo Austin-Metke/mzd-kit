@@ -32,7 +32,7 @@ fn make_sockaddr_un(path: &Path) -> io::Result<libc::sockaddr_un> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "Unix socket path too long ({} bytes > {} byte sun_path limit): {} — hint: use a shorter path such as `--run-dir /tmp/mzd-vm`",
+                "Unix socket path too long ({} bytes > {} byte sun_path limit): {} (hint: use a shorter path such as `--run-dir /tmp/mzd-vm`)",
                 bytes.len(),
                 max_len,
                 path.display()
@@ -470,7 +470,7 @@ impl HalClient {
     }
 
     /// Request a transient hardware LVDS backlight PWM scale (`0..=100%`) with optional
-    /// `easeOutCubic` ramp (`0..=3000 ms`). Never mutates user Day/Night settings.
+    /// perceptual gamma-2.0 ramp (`0..=3000 ms`). Never mutates user Day/Night settings.
     pub fn set_backlight_scale(
         &self,
         id: u32,

@@ -1,11 +1,11 @@
-# `hello-gles2` — Minimal 60 fps OpenGL ES 2.0 + DMABUF Starter
+# `hello-gles2`: Minimal 60 fps OpenGL ES 2.0 + DMABUF Starter
 
 Minimal copy-pasteable GPU Guest for [`mzd-kit`](../../../README.md) with **zero external GL loader crates** and **zero JSON**, running identically on macOS (`mzd-vm` offscreen OpenGL 2.1 CGL), Linux (`mzd-vm` surfaceless EGL), and physical Mazda Connect Gen-1 hardware (`imx-drm` + GBM + Vivante GC2000 GLES 2.0):
 
-1. **`mzd-display::GlDisplay`** — opens the `800×480` GL surface (`display.default_framebuffer()` + `display.get_proc_address(...)` + `display.swap_buffers()`).
-2. **Cross-platform `#ifdef GL_ES` GLSL ES 1.00 shaders** — compile cleanly on macOS OpenGL 2.1 CGL, pass `mzd-check glsl`, and run at 60 fps on Vivante GC2000.
-3. **`mzd-display::CooperativeDrmYield`** — handles `EvtYieldDrmMaster -> drop_master() -> CmdDrmYielded -> CmdClaimDrmMaster -> reclaim_master()` automatically for FMVSS 111 Reverse and BootPrompt.
-4. **Linux zero-copy `/run/mzd/video.sock` binding (`#[cfg(target_os = "linux")]`)** — wires `mzd-dmabuf-egl` (`EglDmabufImporter::for_display` + `DmabufTextureStream::new_disconnected`) with **strict drop order** (DMABUF stream & GL resources dropped strictly before `GlDisplay`).
+1. **`mzd-display::GlDisplay`**: opens the `800×480` GL surface (`display.default_framebuffer()` + `display.get_proc_address(...)` + `display.swap_buffers()`).
+2. **Cross-platform `#ifdef GL_ES` GLSL ES 1.00 shaders**: compile cleanly on macOS OpenGL 2.1 CGL, pass `mzd-check glsl`, and run at 60 fps on Vivante GC2000.
+3. **`mzd-display::CooperativeDrmYield`**: handles `EvtYieldDrmMaster -> drop_master() -> CmdDrmYielded -> CmdClaimDrmMaster -> reclaim_master()` automatically for FMVSS 111 Reverse and BootPrompt.
+4. **Linux zero-copy `/run/mzd/video.sock` binding (`#[cfg(target_os = "linux")]`)**: wires `mzd-dmabuf-egl` (`EglDmabufImporter::for_display` + `DmabufTextureStream::new_disconnected`) with **strict drop order** (DMABUF stream & GL resources dropped strictly before `GlDisplay`).
 
 ## Build, Verify & Run
 
