@@ -5,7 +5,7 @@
 # Reproducible Stage 1 (#38) minimal `slot-initramfs.cpio.{lz4,zst,gz,}` builder:
 # Supports TWO modes (auto-detected from `--slot-init`):
 #   1. Static ARMv7 ELF (`bsp/mazda-gen1/init/slot-init-c/slot-init.c` compiled freestanding ~8.5 KiB):
-#      omits 1.28 MiB `/bin/busybox` + userspace-only `wl128x-fw-5-sr.bin`, packing ONLY `/init`
+#      omits 1.28 MiB `/bin/busybox` + userspace-only `wl128x-fw-5-{sr,mr}.bin`, packing ONLY `/init`
 #      and the true early-probe `/lib/firmware/**` blobs (SDMA, CODA960 VPU, regulatory.db,
 #      WL1285Q NVS + BT `.bts`) into a ~145 KiB `.cpio.lz4` (~5 ms Stage 1 read, ~2.5 ms unpack).
 #   2. Legacy POSIX shell script (`bsp/mazda-gen1/init/slot-init`):
@@ -291,13 +291,14 @@ init_is_elf = init_bytes[:4] == b"\x7fELF"
 if init_is_elf:
     verify_static_arm32_elf(init_bytes, "init")
     # Static C `/init` requires zero busybox and zero userspace-only Wi-Fi FW
-    # (`wl128x-fw-5-sr.bin` loads from mounted p4 when hostapd opens wlan0).
+    # (`wl128x-fw-5-{sr,mr}.bin` load from mounted p4 when hostapd opens wlan0).
     for k in [k for k in list(files.keys()) if k == "bin/busybox" or k.startswith("bin/")]:
         files.pop(k, None)
     for k in [k for k in list(symlinks.keys()) if k.startswith("bin/")]:
         symlinks.pop(k, None)
-    files.pop("lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin", None)
-    symlinks.pop("lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin", None)
+    for wl_fw in ("lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin", "lib/firmware/ti-connectivity/wl128x-fw-5-mr.bin"):
+        files.pop(wl_fw, None)
+        symlinks.pop(wl_fw, None)
 else:
     if "bin/busybox" not in files or not files["bin/busybox"][1]:
         raise SystemExit("ERROR: slot-initramfs missing static /bin/busybox")

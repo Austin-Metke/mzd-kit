@@ -36,6 +36,7 @@ KERNEL_PATCHES=(
   /gl/bsp/mazda-gen1/patches/0023-usb-chipidea-imx-fast-shutdown.patch
   /gl/bsp/mazda-gen1/patches/0024-clk-imx6q-mazda-cko2-div-reset.patch
   /gl/bsp/mazda-gen1/patches/0025-media-imx-csi-adv7180-fast-bt656-streamon.patch
+  /gl/bsp/mazda-gen1/patches/0026-wifi-wlcore-wl12xx-wl128x-multi-role-support.patch
 )
 for pf in /gl/bsp/mazda-gen1/patches/*.patch; do
   [ -e "$pf" ] || continue
@@ -85,6 +86,7 @@ grep -Fq "no TX DMA channel, using PIO" drivers/spi/spi-imx.c || { echo "PATCH_G
 grep -Fq "USBCMD_RS | CMD_PSE | CMD_ASE" drivers/usb/chipidea/ci_hdrc_imx.c && grep -Fq "system_state == SYSTEM_RESTART" drivers/usb/chipidea/ci_hdrc_imx.c || { echo "PATCH_GATE_VIOLATION: 0023 ci_hdrc_imx fast-shutdown EHCI quiesce marker missing!" >&2; exit 1; }
 grep -Fq "mazda,cmu-gen1: failed to reset/enable CKO2 12MHz" drivers/clk/imx/clk-imx6q.c && grep -Fq "clk_set_rate(cko2_podf, 24000000);" drivers/clk/imx/clk-imx6q.c && grep -Fq "clk_prepare_enable(cko2)" drivers/clk/imx/clk-imx6q.c || { echo "PATCH_GATE_VIOLATION: 0024 clk-imx6q Mazda CKO2 divider-reset marker missing!" >&2; exit 1; }
 grep -Fq "csi_get_upstream_sd(priv, &remote_sd, NULL)" drivers/staging/media/imx/imx-media-csi.c && grep -Fq "v4l2_subdev_call(remote_sd, sensor, g_skip_frames," drivers/staging/media/imx/imx-media-csi.c && grep -Fq "adv7180_keep_warm_bt656(state)" drivers/media/i2c/adv7180.c && grep -Fq "state->fast_streamon_warm" drivers/media/i2c/adv7180.c || { echo "PATCH_GATE_VIOLATION: 0025 imx-media-csi/adv7180 fast BT.656 STREAMON marker missing!" >&2; exit 1; }
+grep -Fq "wl128x MR DRAM budget: num_tx_desc=%u fwlog_blocks=%u" drivers/net/wireless/ti/wl12xx/main.c && grep -Fq "use_split_scan = wl->conf.scan.split_scan_timeout && !wl->ap_count;" drivers/net/wireless/ti/wl12xx/scan.c && grep -Fq "wlvif->bss_type != BSS_TYPE_STA_BSS" drivers/net/wireless/ti/wlcore/main.c && grep -Fq "module_param(prefer_mr, bool, 0644);" drivers/net/wireless/ti/wlcore/main.c && grep -Fq "wlcore_apply_fwlog_conf(wl);" drivers/net/wireless/ti/wlcore/main.c && grep -Fq "WL1271_FLAG_MR_FW_FALLBACK" drivers/net/wireless/ti/wlcore/wlcore_i.h || { echo "PATCH_GATE_VIOLATION: 0026 wlcore/wl12xx WL128x multi-role marker missing!" >&2; exit 1; }
 
 if [ -f /gl/bsp/mazda-gen1/init/slot-init-c/slot-init.c ]; then
   arm-linux-gnueabihf-gcc -DMZD_SLOT_INIT_FREESTANDING -static -no-pie -nostdlib -ffreestanding -fno-builtin -Os \

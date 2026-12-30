@@ -25,6 +25,7 @@ from verify_stick.report import (
     MESA_PROFILE_PATHS,
     MESA_PROFILE_PATH_SET,
     WL128X_FW,
+    WL128X_FW_MR,
     WL128X_NVS,
 )
 from verify_stick.two_stage import verify_radio_nvs
@@ -252,7 +253,7 @@ def inspect_rootfs_tar(
                 else:
                     wanted = (
                         norm in CPRXD_CANONICAL_PATHS
-                        or norm in (WL128X_NVS, WL128X_FW)
+                        or norm in (WL128X_NVS, WL128X_FW, WL128X_FW_MR)
                         or norm == CPRXD_HOOK_PATH
                         or norm in MESA_PROFILE_PATH_SET
                         or posixpath.basename(norm) == "cprxd"

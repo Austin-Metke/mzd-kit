@@ -231,11 +231,17 @@ group: files
 hosts: files dns
 EOF
 
-# Runtime firmware (WL1285Q SR single-VIF AP/STA Wi-Fi + 2017 automotive BT, CODA960 v3.1.1 VPU, SDMA, regdb)
-# Note: Linux wlcore/main.c selects wl128x-fw-5-sr.bin for all single-VIF (last_vif_count <= 1) AP & STA modes;
-# multi-role (-mr) firmware is only requested for concurrent multi-VIF (> 1) and is omitted to save 361 KiB.
-cp -f /scratch/wl128x-fw5/wl128x-fw-5-sr.bin "$STAGE/lib/firmware/ti-connectivity/"
+# Runtime firmware (WL1285Q MR+SR Wi-Fi + 2017 automotive BT, CODA960 v3.1.1 VPU, SDMA, regdb)
+# Note: Patch 0026 boots WL1285Q on wl128x-fw-5-mr.bin (Rev 7.5.7.0.50) by default (prefer_mr=1)
+# for zero-restart concurrent AP+scan and AP+STA, keeping wl128x-fw-5-sr.bin for prefer_mr=0 fallback.
 ti_fw="$STAGE/lib/firmware/ti-connectivity"
+cp -f /scratch/wl128x-fw5/wl128x-fw-5-sr.bin "$ti_fw/wl128x-fw-5-sr.bin"
+cp -f /scratch/wl128x-fw5/wl128x-fw-5-mr.bin "$ti_fw/wl128x-fw-5-mr.bin"
+mr_fw_sha=$(sha256sum "$ti_fw/wl128x-fw-5-mr.bin" | cut -d " " -f1)
+if [ "$mr_fw_sha" != "13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9" ]; then
+  echo "ERROR: wl128x-fw-5-mr.bin SHA-256 is $mr_fw_sha, expected Rev 7.5.7.0.50 (13de44b5...ebe9). Rebuild the Bookworm sysroot." >&2
+  exit 1
+fi
 cp --remove-destination /scratch/cmu-bins/lib/firmware/ti-connectivity/wl1271-nvs.bin "$ti_fw/wl1271-nvs.bin"
 cp --remove-destination /scratch/cmu-bins/lib/firmware/ti-connectivity/wl128x-nvs.bin "$ti_fw/wl128x-nvs.bin"
 ln -sf wl1271-nvs.bin "$ti_fw/wl127x-nvs.bin"

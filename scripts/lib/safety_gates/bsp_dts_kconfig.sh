@@ -310,6 +310,21 @@ gate_08_dts_and_kernel_patches() {
         fail "Fast-Boot head.S patch 0009 missing required ATAG_INITRD2 0x10800000 -> 0x1C000000 markers"
       fi
     fi
+
+    local p_mr="${BSP_BOARD_DIR}/patches/0026-wifi-wlcore-wl12xx-wl128x-multi-role-support.patch"
+    if [[ ! -f "${p_mr}" ]]; then
+      fail "Missing WL128x multi-role kernel patch: ${p_mr}"
+    elif grep -Eq '^\+.*wl128x MR DRAM budget: num_tx_desc=%u fwlog_blocks=%u' "${p_mr}" \
+      && grep -Eq '^\+.*wlvif->bss_type != BSS_TYPE_STA_BSS' "${p_mr}" \
+      && grep -Eq '^\+.*module_param\(prefer_mr, bool, 0644\);' "${p_mr}" \
+      && grep -Eq '^\+.*WL1271_FLAG_MR_FW_FALLBACK' "${p_mr}" \
+      && grep -Eq '^\+.*use_split_scan = wl->conf\.scan\.split_scan_timeout && !wl->ap_count;' "${p_mr}" \
+      && grep -Fq '13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9' "${ROOT_DIR}/bsp/scripts/lib/base-image-container-pack.sh" \
+      && grep -Fq 'wl128x-fw5/wl128x-fw-5-mr.bin' "${ROOT_DIR}/bsp/scripts/lib/base-image-deps.sh"; then
+      pass "WL128x multi-role kernel patch 0026 (all 4 fixes) + wl128x-fw-5-mr.bin SHA-256 staging verified"
+    else
+      fail "WL128x multi-role kernel patch 0026 or wl128x-fw-5-mr.bin staging markers incomplete"
+    fi
   fi
 }
 

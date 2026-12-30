@@ -24,6 +24,7 @@ from verify_stick.report import (
     MZD1_ZIMAGE_MAGIC,
     SLOT_INITRAMFS_REQUIRED_FIRMWARE,
     WL128X_FW,
+    WL128X_FW_MR,
     WL128X_NVS,
     WL128X_NVS_BYTES,
 )
@@ -236,7 +237,7 @@ def verify_slot_initramfs_file(report, path, label, zstd_cmd, allow_missing_zstd
 def verify_radio_nvs(report, files_map, symlinks_map, label):
     """Fail closed when WL128x radio firmware/NVS is present without a valid 1,113-byte NVS."""
     # Minimal guests without Wi-Fi are valid. Check layout length, not RF calibration.
-    if any(p in files_map or p in symlinks_map for p in (WL128X_NVS, WL128X_FW)):
+    if any(p in files_map or p in symlinks_map for p in (WL128X_NVS, WL128X_FW, WL128X_FW_MR)):
         for error in firmware_errors(files_map, symlinks_map, (WL128X_NVS,)):
             report.fail(f"{label}: {error}")
 

@@ -329,8 +329,8 @@ for kp in "${REPO_DIR}"/bsp/mazda-gen1/patches/*.patch; do
         KPATCH_MISSING="${KPATCH_MISSING} ${kp_base}"
     fi
 done
-if [ "$KPATCH_COUNT" -eq 24 ] && [ -z "$KPATCH_MISSING" ]; then
-    pass "Reproducible kernel patch series: all 24 patches (0001..0006, 0008..0025) wired into build-base-image.sh preflight, apply loop & PATCH_GATE_VIOLATION"
+if [ "$KPATCH_COUNT" -eq 25 ] && [ -z "$KPATCH_MISSING" ]; then
+    pass "Reproducible kernel patch series: all 25 patches (0001..0006, 0008..0026) wired into build-base-image.sh preflight, apply loop & PATCH_GATE_VIOLATION"
 else
     fail "Reproducible kernel patch series mismatch (count=${KPATCH_COUNT}, unwired=${KPATCH_MISSING:-none})"
 fi

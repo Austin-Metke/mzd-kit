@@ -224,6 +224,7 @@ A2_ELF_PYEOF
     "bsp/mazda-gen1/patches/0023-usb-chipidea-imx-fast-shutdown.patch" \
     "bsp/mazda-gen1/patches/0024-clk-imx6q-mazda-cko2-div-reset.patch" \
     "bsp/mazda-gen1/patches/0025-media-imx-csi-adv7180-fast-bt656-streamon.patch" \
+    "bsp/mazda-gen1/patches/0026-wifi-wlcore-wl12xx-wl128x-multi-role-support.patch" \
     "bsp/mazda-gen1/init/init" \
     "bsp/mazda-gen1/init/slot-init-c/slot-init.c" \
     "bsp/mazda-gen1/init/lib-boot-fast.sh" \
@@ -289,7 +290,8 @@ A2_ELF_PYEOF
       0022-spi-imx-silence-expected-pio-enodev-dma.patch|\
       0023-usb-chipidea-imx-fast-shutdown.patch|\
       0024-clk-imx6q-mazda-cko2-div-reset.patch|\
-      0025-media-imx-csi-adv7180-fast-bt656-streamon.patch) ;;
+      0025-media-imx-csi-adv7180-fast-bt656-streamon.patch|\
+      0026-wifi-wlcore-wl12xx-wl128x-multi-role-support.patch) ;;
       *) report_miss "unregistered kernel patch in bsp/mazda-gen1/patches/: $pbase" ;;
     esac
   done
@@ -320,6 +322,7 @@ A2_ELF_PYEOF
     "arm-tools/rootfs/usr/sbin/hostapd"
     "initramfs.cpio.gz"
     "wl128x-fw5/wl128x-fw-5-sr.bin"
+    "wl128x-fw5/wl128x-fw-5-mr.bin"
     "cmu-bins/lib/firmware/ti-connectivity/wl1271-nvs.bin"
     "cmu-bins/lib/firmware/ti-connectivity/wl128x-nvs.bin"
     "sdma-imx6q.bin"

@@ -19,6 +19,7 @@ from verify_stick.report import (
     MAX_MESA_PROFILE_BYTES,
     MESA_PROFILE_PATH_SET,
     WL128X_FW,
+    WL128X_FW_MR,
     WL128X_NVS,
 )
 
@@ -171,7 +172,7 @@ def parse_newc_cpio_member(
         else:
             wanted = (
                 norm in CPRXD_CANONICAL_PATHS
-                or norm in (WL128X_NVS, WL128X_FW)
+                or norm in (WL128X_NVS, WL128X_FW, WL128X_FW_MR)
                 or norm == CPRXD_HOOK_PATH
                 or norm in MESA_PROFILE_PATH_SET
                 or posixpath.basename(norm) == "cprxd"

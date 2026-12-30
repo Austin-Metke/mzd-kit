@@ -91,6 +91,7 @@ CPRXD_CANONICAL_PATHS = frozenset((
 
 WL128X_NVS = "lib/firmware/ti-connectivity/wl128x-nvs.bin"
 WL128X_FW = "lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin"
+WL128X_FW_MR = "lib/firmware/ti-connectivity/wl128x-fw-5-mr.bin"
 WL128X_NVS_BYTES = 1113
 
 SLOT_INITRAMFS_REQUIRED_FIRMWARE = (

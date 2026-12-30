@@ -1,0 +1,284 @@
+From: mzd-kit <dev@mzd-kit.org>
+Subject: [PATCH] wifi: wlcore/wl12xx: enable stable TI WL128x multi-role firmware support
+
+TI WL128x multi-role firmware (wl128x-fw-5-mr.bin, Rev 7.5.7.0.50) has four
+upstream driver incompatibilities on Linux 7.3.7 that prevented concurrent AP
+plus scan or AP plus STA operation:
+
+1. Cortex-M3 48 KiB DRAM overflow in ACX_MEM_CFG (-110 ETIMEDOUT):
+   wl128x-fw-5-mr.bin uses 796 B more static DRAM than single-role firmware
+   (freeDramStart=0x2000a810, freeDramEnd=0x2000c000, leaving 6,128 B).
+   Under default WL12XX_NUM_TX_DESCRIPTORS (16), ConfigMemoryResources
+   overflows by 208 B (fwlog=2) or 64 B (fwlog=0) and traps on bkpt 0x0001
+   at MemInitDRAMAlloc (0x16e42). Wire the existing fwlog_mem_blocks param
+   (0644), default multi-role firmware to 0 fwlog blocks when neither fwlog=
+   nor fwlog_mem_blocks= is explicitly set, and size wl->num_tx_desc inside
+   wl12xx_hw_init() for CHIP_ID_128X_PG20 && WL12XX_FW_TYPE_MULTI to 14
+   (fwlog=0, +116 B margin), 13 (fwlog<=2, +60 B margin), or 12 (fwlog<=4),
+   while keeping single-role firmware at 16 TX descriptors.
+
+2. Unconditional ACX_ROAMING_STATISTICS_TBL on AP VIFs (MR crash pc 0x6a30):
+   wlcore_op_sta_statistics() called wlcore_acx_average_rssi() even on AP
+   VIFs; wl128x-fw-5-mr.bin ACX[26] passes Roles_FindFirstStaRole() (0xff
+   when no STA role exists) directly to Roles_ExtractRoleContext() and
+   asserts bkpt 0x0001 at 0x6a30. Guard wlcore_op_sta_statistics() under
+   wl->mutex so it only queries firmware on associated STA VIFs.
+
+3. Always-on multi-role firmware selection and stale last_vif_count fix:
+   Add runtime-writable wlcore.prefer_mr (bool, 0644, default true) so
+   wl128x stays on wl128x-fw-5-mr.bin from initial boot with zero hardware
+   restart when adding or removing a secondary scan or STA VIF, while
+   falling back gracefully to single-role firmware if wl128x-fw-5-mr.bin is
+   absent on disk and syncing wl->last_vif_count before WLCORE_STATE_OFF
+   firmware initialization.
+
+4. AP-active split-scan starvation (30 s scan watchdog timeout):
+   wl12xx_scan_send() unconditionally set WL1271_SCAN_OPT_SPLIT_SCAN (0x2),
+   causing firmware TriggeredScanConfigureParam (0x1ed8a) to wait for a STA
+   TX trigger that never fires while an AP VIF is active. Clear SPLIT_SCAN
+   and set trigger->timeout to 0 whenever wl->ap_count > 0 so concurrent
+   AP plus scan and AP plus STA scans take the normal-scan path cleanly.
+---
+--- a/drivers/net/wireless/ti/wl12xx/main.c
++++ b/drivers/net/wireless/ti/wl12xx/main.c
+@@ -1372,6 +1372,37 @@
+ {
+ 	int ret;
+ 
++	if (wl->chip.id == CHIP_ID_128X_PG20 &&
++	    wl->fw_type == WL12XX_FW_TYPE_MULTI) {
++		u8 fwlog_blks = wl->conf.fwlog.mem_blocks;
++
++		/*
++		 * wl128x-fw-5-mr.bin (Rev 7.5.7.0.50) has 6,128 B free in
++		 * 48 KiB Cortex-M3 DRAM (0x2000a810..0x2000c000). Fixed
++		 * allocations take 4,768 B; each TX descriptor costs 89 B
++		 * and each fwlog block costs 72 B. Default 16 TX descriptors
++		 * overflows by 208 B (fwlog=2) or 64 B (fwlog=0) and traps
++		 * on MemInitDRAMAlloc bkpt 0x0001. Size num_tx_desc cleanly
++		 * to fit (14 when fwlog=0, 13 when fwlog<=2).
++		 */
++		if (fwlog_blks > 4) {
++			wl1271_warning("wl128x MR clamping fwlog_blocks %u -> 2",
++				       fwlog_blks);
++			fwlog_blks = 2;
++			wl->conf.fwlog.mem_blocks = 2;
++		}
++		if (fwlog_blks == 0)
++			wl->num_tx_desc = 14;
++		else if (fwlog_blks <= 2)
++			wl->num_tx_desc = 13;
++		else
++			wl->num_tx_desc = 12;
++		wl1271_info("wl128x MR DRAM budget: num_tx_desc=%u fwlog_blocks=%u",
++			    wl->num_tx_desc, fwlog_blks);
++	} else {
++		wl->num_tx_desc = WL12XX_NUM_TX_DESCRIPTORS;
++	}
++
+ 	if (wl->chip.id == CHIP_ID_128X_PG20) {
+ 		u32 host_cfg_bitmap = HOST_IF_CFG_RX_FIFO_ENABLE;
+ 
+--- a/drivers/net/wireless/ti/wl12xx/scan.c
++++ b/drivers/net/wireless/ti/wl12xx/scan.c
+@@ -86,6 +86,7 @@
+ 	struct wl1271_cmd_trigger_scan_to *trigger;
+ 	int ret;
+ 	u16 scan_options = 0;
++	bool use_split_scan;
+ 
+ 	/* skip active scans if we don't have SSIDs */
+ 	if (!passive && wl->scan.req->n_ssids == 0)
+@@ -98,7 +99,9 @@
+ 		goto out;
+ 	}
+ 
+-	if (wl->conf.scan.split_scan_timeout)
++	use_split_scan = wl->conf.scan.split_scan_timeout && !wl->ap_count;
++
++	if (use_split_scan)
+ 		scan_options |= WL1271_SCAN_OPT_SPLIT_SCAN;
+ 
+ 	if (passive)
+@@ -152,7 +155,8 @@
+ 		goto out;
+ 	}
+ 
+-	trigger->timeout = cpu_to_le32(wl->conf.scan.split_scan_timeout);
++	trigger->timeout = use_split_scan ?
++		cpu_to_le32(wl->conf.scan.split_scan_timeout) : 0;
+ 	ret = wl1271_cmd_send(wl, CMD_TRIGGER_SCAN_TO, trigger,
+ 			      sizeof(*trigger), 0);
+ 	if (ret < 0) {
+--- a/drivers/net/wireless/ti/wlcore/main.c
++++ b/drivers/net/wireless/ti/wlcore/main.c
+@@ -45,6 +45,7 @@
+ static int fwlog_mem_blocks = -1;
+ static int bug_on_recovery = -1;
+ static int no_recovery     = -1;
++static bool prefer_mr      = true;
+ 
+ static void __wl1271_op_remove_interface(struct wl1271 *wl,
+ 					 struct ieee80211_vif *vif,
+@@ -308,6 +309,32 @@
+ 	mutex_unlock(&wl->mutex);
+ }
+ 
++static void wlcore_apply_fwlog_conf(struct wl1271 *wl)
++{
++	int blocks = READ_ONCE(fwlog_mem_blocks);
++
++	if (blocks >= 0) {
++		if (blocks > 255)
++			blocks = 255;
++		wl->conf.fwlog.mem_blocks = (u8)blocks;
++		if (blocks == 0)
++			wl->conf.fwlog.output = WL12XX_FWLOG_OUTPUT_NONE;
++		else if (wl->conf.fwlog.output == WL12XX_FWLOG_OUTPUT_NONE)
++			wl->conf.fwlog.output = WL12XX_FWLOG_OUTPUT_DBG_PINS;
++		return;
++	}
++
++	if (!fwlog_param && wl->mr_fw_name) {
++		if (wl->fw_type == WL12XX_FW_TYPE_MULTI) {
++			wl->conf.fwlog.mem_blocks = 0;
++			wl->conf.fwlog.output = WL12XX_FWLOG_OUTPUT_NONE;
++		} else {
++			wl->conf.fwlog.mem_blocks = 2;
++			wl->conf.fwlog.output = WL12XX_FWLOG_OUTPUT_DBG_PINS;
++		}
++	}
++}
++
+ static void wlcore_adjust_conf(struct wl1271 *wl)
+ {
+ 
+@@ -329,6 +356,8 @@
+ 	if (bug_on_recovery != -1)
+ 		wl->conf.recovery.bug_on_recovery = (u8) bug_on_recovery;
+ 
++	wlcore_apply_fwlog_conf(wl);
++
+ 	if (no_recovery != -1)
+ 		wl->conf.recovery.no_recovery = (u8) no_recovery;
+ }
+@@ -821,11 +850,15 @@
+ 		fw_type = WL12XX_FW_TYPE_PLT;
+ 		fw_name = wl->plt_fw_name;
+ 	} else {
++		bool want_mr = (wl->last_vif_count > 1) ||
++			       (READ_ONCE(prefer_mr) &&
++				!test_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags));
++
+ 		/*
+ 		 * we can't call wl12xx_get_vif_count() here because
+ 		 * wl->mutex is taken, so use the cached last_vif_count value
+ 		 */
+-		if (wl->last_vif_count > 1 && wl->mr_fw_name) {
++		if (want_mr && wl->mr_fw_name) {
+ 			fw_type = WL12XX_FW_TYPE_MULTI;
+ 			fw_name = wl->mr_fw_name;
+ 		} else {
+@@ -841,11 +874,26 @@
+ 
+ 	ret = request_firmware(&fw, fw_name, wl->dev);
+ 
++	if (ret < 0 && !plt && fw_type == WL12XX_FW_TYPE_MULTI &&
++	    wl->last_vif_count <= 1 && wl->sr_fw_name) {
++		wl1271_warning("multi-role firmware %s unavailable (%d), falling back to %s",
++			       fw_name, ret, wl->sr_fw_name);
++		set_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags);
++		fw_type = WL12XX_FW_TYPE_NORMAL;
++		fw_name = wl->sr_fw_name;
++		if (wl->fw_type == fw_type)
++			return 0;
++		ret = request_firmware(&fw, fw_name, wl->dev);
++	}
++
+ 	if (ret < 0) {
+ 		wl1271_error("could not get firmware %s: %d", fw_name, ret);
+ 		return ret;
+ 	}
+ 
++	if (fw_type == WL12XX_FW_TYPE_MULTI)
++		clear_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags);
++
+ 	if (fw->size % 4) {
+ 		wl1271_error("firmware size is not multiple of 32 bits: %zu",
+ 			     fw->size);
+@@ -2388,6 +2436,8 @@
+ 		if (ret < 0)
+ 			goto power_off;
+ 
++		wlcore_apply_fwlog_conf(wl);
++
+ 		ret = wl->ops->boot(wl);
+ 		if (ret < 0)
+ 			goto power_off;
+@@ -2486,10 +2536,16 @@
+ 	if (!wl->mr_fw_name)
+ 		return false;
+ 
+-	if (vif_count > 1 && current_fw == WL12XX_FW_TYPE_NORMAL)
+-		return true;
+-	if (vif_count <= 1 && current_fw == WL12XX_FW_TYPE_MULTI)
+-		return true;
++	{
++		bool want_multi = (vif_count > 1) ||
++			(READ_ONCE(prefer_mr) &&
++			 !test_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags));
++
++		if (want_multi && current_fw == WL12XX_FW_TYPE_NORMAL)
++			return true;
++		if (!want_multi && current_fw == WL12XX_FW_TYPE_MULTI)
++			return true;
++	}
+ 
+ 	return false;
+ }
+@@ -2645,6 +2701,10 @@
+ 	 * to start(), and make sure here the driver is ON.
+ 	 */
+ 	if (wl->state == WLCORE_STATE_OFF) {
++		clear_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags);
++		wl->last_vif_count = vif_count.counter +
++			(vif_count.cur_vif_running ? 0 : 1);
++
+ 		/*
+ 		 * we still need this in order to configure the fw
+ 		 * while uploading the nvs
+@@ -5810,6 +5870,10 @@
+ 	if (unlikely(wl->state != WLCORE_STATE_ON))
+ 		goto out;
+ 
++	if (wlvif->bss_type != BSS_TYPE_STA_BSS ||
++	    !test_bit(WLVIF_FLAG_STA_ASSOCIATED, &wlvif->flags))
++		goto out;
++
+ 	ret = pm_runtime_resume_and_get(wl->dev);
+ 	if (ret < 0)
+ 		goto out_sleep;
+@@ -6845,9 +6909,12 @@
+ MODULE_PARM_DESC(fwlog,
+ 		 "FW logger options: continuous, dbgpins or disable");
+ 
+-module_param(fwlog_mem_blocks, int, 0600);
++module_param(fwlog_mem_blocks, int, 0644);
+ MODULE_PARM_DESC(fwlog_mem_blocks, "fwlog mem_blocks");
+ 
++module_param(prefer_mr, bool, 0644);
++MODULE_PARM_DESC(prefer_mr, "Prefer multi-role firmware even with a single VIF");
++
+ module_param(bug_on_recovery, int, 0600);
+ MODULE_PARM_DESC(bug_on_recovery, "BUG() on fw recovery");
+ 
+--- a/drivers/net/wireless/ti/wlcore/wlcore_i.h
++++ b/drivers/net/wireless/ti/wlcore/wlcore_i.h
+@@ -234,6 +234,7 @@
+ 	WL1271_FLAG_INTENDED_FW_RECOVERY,
+ 	WL1271_FLAG_IO_FAILED,
+ 	WL1271_FLAG_REINIT_TX_WDOG,
++	WL1271_FLAG_MR_FW_FALLBACK,
+ };
+ 
+ enum wl12xx_vif_flags {

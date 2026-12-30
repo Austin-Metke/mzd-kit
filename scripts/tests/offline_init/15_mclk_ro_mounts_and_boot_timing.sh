@@ -107,6 +107,24 @@ else
     fail "Wave 20A fast BT.656 VIDIOC_STREAMON (21p-1): patch 0025 (${p25_hits} refs) or mzd-cam markers missing!"
 fi
 
+P0026="${REPO_DIR}/bsp/mazda-gen1/patches/0026-wifi-wlcore-wl12xx-wl128x-multi-role-support.patch"
+p26_hits="$(cat "${BUILD_ALL[@]}" | grep -Fc '0026-wifi-wlcore-wl12xx-wl128x-multi-role-support.patch' || true)"
+if [ -f "$P0026" ] \
+    && [ "$p26_hits" -ge 3 ] \
+    && grep -Fq 'wl128x MR DRAM budget: num_tx_desc=%u fwlog_blocks=%u' "$P0026" \
+    && grep -Fq 'wlvif->bss_type != BSS_TYPE_STA_BSS' "$P0026" \
+    && grep -Fq 'static bool prefer_mr      = true;' "$P0026" \
+    && grep -Fq 'WL1271_FLAG_MR_FW_FALLBACK' "$P0026" \
+    && grep -Fq 'use_split_scan = wl->conf.scan.split_scan_timeout && !wl->ap_count;' "$P0026" \
+    && grep -Fq 'PATCH_GATE_VIOLATION: 0026' "${BUILD_ALL[@]}" \
+    && grep -Fq '13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9' "${REPO_DIR}/bsp/scripts/build-bookworm-sysroot.sh" \
+    && grep -Fq '13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9' "${REPO_DIR}/bsp/scripts/lib/base-image-container-pack.sh" \
+    && grep -Fq 'wl128x-fw5/wl128x-fw-5-mr.bin' "${REPO_DIR}/bsp/scripts/lib/base-image-deps.sh"; then
+    pass "WL128x Multi-Role Wi-Fi (21p-2): kernel 0026 (DRAM budget, AP sta_statistics guard, prefer_mr+fallback, AP split-scan) + wl128x-fw-5-mr.bin SHA-256 staging verified"
+else
+    fail "WL128x Multi-Role Wi-Fi (21p-2): patch 0026 (${p26_hits} refs) or wl128x-fw-5-mr.bin staging markers missing!"
+fi
+
 # ---------------------------------------------------------------------------
 # 21q (Wave 21A): drive-diag.sh RO-mount dmesg-spam elimination, single ms
 #                 timebase derivation, dead read_reverse_state removal, and
