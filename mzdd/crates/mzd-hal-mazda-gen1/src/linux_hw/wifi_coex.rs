@@ -324,16 +324,6 @@ pub fn hostapd_deauth_sta(ctrl_sock: &Path, mac: &str) -> io::Result<()> {
     }
 }
 
-pub(super) fn iw_del_wifi_sta(iface: &str, mac: &str) -> bool {
-    if !is_valid_wifi_sta_mac(mac) {
-        return false;
-    }
-    Command::new("/usr/bin/iw")
-        .args(["dev", iface, "station", "del", &mac.to_ascii_lowercase()])
-        .status()
-        .is_ok_and(|st| st.success())
-}
-
 pub(super) fn dump_wifi_stations(iface: &str) -> Vec<WifiStationInfo> {
     let Ok(out) = Command::new("/usr/bin/iw")
         .args(["dev", iface, "station", "dump"])

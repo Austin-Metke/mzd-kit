@@ -45,21 +45,40 @@ fn proc_tcp_line(
     )
 }
 
-fn spawn_mock_hostapd(sock_path: PathBuf, expected_cmds: usize) -> thread::JoinHandle<Vec<String>> {
+fn gw_tcp_line(sl: usize, port: u16, host: u8, st: u8) -> String {
+    proc_tcp_line(
+        sl,
+        WIFI_AP_GATEWAY_IPV4,
+        port,
+        [192, 168, 100, host],
+        50000 + sl as u16,
+        st,
+    )
+}
+
+fn spawn_mock_hostapd_replies(
+    sock_path: PathBuf,
+    replies: &'static [&'static [u8]],
+) -> thread::JoinHandle<Vec<String>> {
     let srv = UnixDatagram::bind(&sock_path).expect("bind mock hostapd");
     srv.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     thread::spawn(move || {
-        let mut received = Vec::with_capacity(expected_cmds);
+        let mut received = Vec::with_capacity(replies.len());
         let mut buf = [0u8; 128];
-        for _ in 0..expected_cmds {
+        for reply in replies {
             let (n, peer) = srv.recv_from(&mut buf).expect("recv hostapd cmd");
             let cmd = String::from_utf8_lossy(&buf[..n]).to_string();
             let peer_path = peer.as_pathname().expect("peer pathname");
-            srv.send_to(b"OK\n", peer_path).expect("send OK");
+            srv.send_to(reply, peer_path).expect("send reply");
             received.push(cmd);
         }
         received
     })
+}
+
+fn spawn_mock_hostapd(sock_path: PathBuf, expected_cmds: usize) -> thread::JoinHandle<Vec<String>> {
+    const OK_REPLIES: [&[u8]; 4] = [b"OK\n"; 4];
+    spawn_mock_hostapd_replies(sock_path, &OK_REPLIES[..expected_cmds])
 }
 
 struct FixturePaths {
@@ -281,104 +300,20 @@ fn proc_net_tcp_protects_stateless_http_states_http_listen_and_ssh_handshake() {
     let tcp_sample = [
         "  sl  local_address rem_address   st tx_queue rx_queue".to_string(),
         proc_tcp_line(0, WIFI_AP_GATEWAY_IPV4, 80, [0, 0, 0, 0], 0, 0x0A),
-        proc_tcp_line(
-            1,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 101],
-            50001,
-            0x01,
-        ),
-        proc_tcp_line(
-            2,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 102],
-            50002,
-            0x03,
-        ),
-        proc_tcp_line(
-            3,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 103],
-            50003,
-            0x04,
-        ),
-        proc_tcp_line(
-            4,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 104],
-            50004,
-            0x05,
-        ),
-        proc_tcp_line(
-            5,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 105],
-            50005,
-            0x06,
-        ),
-        proc_tcp_line(
-            6,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 106],
-            50006,
-            0x08,
-        ),
-        proc_tcp_line(
-            7,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 107],
-            50007,
-            0x09,
-        ),
-        proc_tcp_line(
-            8,
-            WIFI_AP_GATEWAY_IPV4,
-            22,
-            [192, 168, 100, 108],
-            50008,
-            0x01,
-        ),
-        proc_tcp_line(
-            9,
-            WIFI_AP_GATEWAY_IPV4,
-            22,
-            [192, 168, 100, 109],
-            50009,
-            0x03,
-        ),
-        proc_tcp_line(
-            10,
-            WIFI_AP_GATEWAY_IPV4,
-            22,
-            [192, 168, 100, 110],
-            50010,
-            0x06,
-        ),
+        gw_tcp_line(1, 80, 101, 0x01),
+        gw_tcp_line(2, 80, 102, 0x03),
+        gw_tcp_line(3, 80, 103, 0x04),
+        gw_tcp_line(4, 80, 104, 0x05),
+        gw_tcp_line(5, 80, 105, 0x06),
+        gw_tcp_line(6, 80, 106, 0x08),
+        gw_tcp_line(7, 80, 107, 0x09),
+        gw_tcp_line(8, 22, 108, 0x01),
+        gw_tcp_line(9, 22, 109, 0x03),
+        gw_tcp_line(10, 22, 110, 0x06),
         proc_tcp_line(11, [0, 0, 0, 0], 22, [0, 0, 0, 0], 0, 0x0A),
-        proc_tcp_line(
-            12,
-            WIFI_AP_GATEWAY_IPV4,
-            7000,
-            [192, 168, 100, 111],
-            50011,
-            0x01,
-        ),
+        gw_tcp_line(12, 7000, 111, 0x01),
         proc_tcp_line(13, [10, 94, 70, 12], 22, [192, 168, 100, 112], 50012, 0x01),
-        proc_tcp_line(
-            14,
-            WIFI_AP_GATEWAY_IPV4,
-            80,
-            [192, 168, 100, 50],
-            50013,
-            0x01,
-        ),
+        gw_tcp_line(14, 80, 50, 0x01),
     ]
     .join("\n");
 
@@ -504,7 +439,7 @@ IP address       HW type     Flags       HW address            Mask     Device
     let fx = FixturePaths::new("protected", &tcp_no_listen, arp_body, "");
     let stations = sample_four_stations();
 
-    // Missing hostapd control socket (AP paused in STA mode) returns empty/None with 0 iw fallback.
+    // Missing hostapd control socket (AP paused in STA mode) fails closed with empty/None.
     let missing_sock = fx.dir.join("absent-hostapd-sock");
     assert!(!is_live_hostapd_ctrl_sock(&missing_sock));
     assert!(fx
@@ -562,5 +497,62 @@ IP address       HW type     Flags       HW address            Mask     Device
             "DEAUTHENTICATE 58:e2:8f:45:90:a8 reason=4",
         ]
     );
+    let _ = fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn hostapd_error_replies_and_stale_socket_fail_closed_across_all_eviction_paths() {
+    let arp_body = "\
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.100.103  0x1         0x2         de:a0:20:bc:52:4f     *        wlan0
+192.168.100.104  0x1         0x2         58:e2:8f:45:90:a8     *        wlan0
+";
+    let fx = FixturePaths::new(
+        "hostapd-fail",
+        "  sl  local_address rem_address   st\n",
+        arp_body,
+        "",
+    );
+    let stations = &sample_four_stations()[..2];
+
+    let srv = spawn_mock_hostapd_replies(
+        fx.ctrl_sock.clone(),
+        &[b"FAIL\n", b"UNKNOWN COMMAND\n", b"FAIL\n", b"OK\n"],
+    );
+
+    // Targeted eviction fails closed on hostapd FAIL (no fallback invocation).
+    assert_eq!(fx.evict_ip([192, 168, 100, 103]), None);
+    // Passive dual-STA sweep fails closed on non-OK hostapd reply.
+    assert!(fx
+        .evict_idle_with(&fx.ctrl_sock, stations, &fx.tcp)
+        .is_empty());
+    // Clear-all reports only STAs confirmed OK by hostapd; rejected STAs fail closed.
+    assert_eq!(
+        fx.evict_all_with(&fx.ctrl_sock, stations, &fx.tcp),
+        vec!["58:e2:8f:45:90:a8".to_string()]
+    );
+    assert_eq!(
+        srv.join().unwrap(),
+        vec![
+            "DEAUTHENTICATE de:a0:20:bc:52:4f reason=4",
+            "DEAUTHENTICATE 58:e2:8f:45:90:a8 reason=4",
+            "DEAUTHENTICATE de:a0:20:bc:52:4f reason=4",
+            "DEAUTHENTICATE 58:e2:8f:45:90:a8 reason=4",
+        ]
+    );
+
+    // Stale UNIX socket file on disk (listener exited -> ECONNREFUSED) fails closed everywhere.
+    let stale_sock = fx.dir.join("stale-hostapd");
+    drop(UnixDatagram::bind(&stale_sock).expect("bind stale socket"));
+    assert!(is_live_hostapd_ctrl_sock(&stale_sock));
+    assert_eq!(
+        fx.evict_ip_with(&stale_sock, [192, 168, 100, 103], &fx.tcp),
+        None
+    );
+    assert!(fx
+        .evict_idle_with(&stale_sock, stations, &fx.tcp)
+        .is_empty());
+    assert!(fx.evict_all_with(&stale_sock, stations, &fx.tcp).is_empty());
+
     let _ = fs::remove_dir_all(&fx.dir);
 }

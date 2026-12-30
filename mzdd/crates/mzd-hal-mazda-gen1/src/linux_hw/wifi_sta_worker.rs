@@ -3,7 +3,7 @@
 //! worker serving both explicit `CmdEvictWifiSta` requests and periodic dual-STA PS sweeps.
 
 use super::wifi_coex::{
-    dump_wifi_stations, hostapd_deauth_sta, is_live_hostapd_ctrl_sock, iw_del_wifi_sta,
+    dump_wifi_stations, hostapd_deauth_sta, is_live_hostapd_ctrl_sock,
     select_all_non_service_wifi_stas_to_evict, select_idle_wifi_stas_to_evict_excluding,
     WifiStationInfo, ACTIVE_STA_CEILING_MS, HOSTAPD_WLAN0_CTRL_SOCK, IDLE_STA_EVICT_THRESHOLD_MS,
     WIFI_AP_IFACE,
@@ -19,23 +19,29 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-fn deauth_single_sta(iface: &str, ctrl_sock: &Path, mac: &str) -> bool {
-    // Require a live non-symlink hostapd control socket before touching `iw`: when AP mode is
-    // stopped or paused in STA mode (`ENOENT`), `iw dev wlan0 station del` could otherwise target
-    // an upstream router BSSID.
+fn deauth_single_sta(ctrl_sock: &Path, mac: &str) -> bool {
+    // Evict strictly via hostapd's UNIX control socket so an 802.11 Deauthentication frame is
+    // transmitted and hostapd + mac80211 stay in sync. Fail closed on absent sockets or hostapd
+    // errors rather than mutating mac80211 directly behind hostapd.
     if !is_live_hostapd_ctrl_sock(ctrl_sock) {
         return false;
     }
-    hostapd_deauth_sta(ctrl_sock, mac).is_ok() || iw_del_wifi_sta(iface, mac)
+    match hostapd_deauth_sta(ctrl_sock, mac) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("mzd-wifi-sta: hostapd DEAUTHENTICATE {mac} failed: {e}");
+            false
+        }
+    }
 }
 
-fn deauth_targets(iface: &str, ctrl_sock: &Path, targets: Vec<String>) -> Vec<String> {
+fn deauth_targets(ctrl_sock: &Path, targets: Vec<String>) -> Vec<String> {
     if !is_live_hostapd_ctrl_sock(ctrl_sock) {
         return Vec::new();
     }
     let mut evicted = Vec::new();
     for mac in targets {
-        if deauth_single_sta(iface, ctrl_sock, &mac) {
+        if deauth_single_sta(ctrl_sock, &mac) {
             evicted.push(mac);
         }
     }
@@ -82,7 +88,7 @@ pub fn evict_idle_wifi_stas_with(
         ACTIVE_STA_CEILING_MS,
         &protected_macs,
     );
-    deauth_targets(iface, ctrl_sock, targets)
+    deauth_targets(ctrl_sock, targets)
 }
 
 /// Inspect `wlan0` STAs and evict any displaced idle peer(s) while an active peer is streaming,
@@ -135,7 +141,7 @@ pub fn evict_all_non_service_wifi_stas_with(
         return Vec::new();
     };
     let targets = select_all_non_service_wifi_stas_to_evict(stations, &protected_macs);
-    deauth_targets(iface, ctrl_sock, targets)
+    deauth_targets(ctrl_sock, targets)
 }
 
 /// Evict every associated STA on `iface` except peers protected by `:80` HTTP or `:22` SSH sockets
@@ -190,7 +196,7 @@ pub fn evict_wifi_sta_by_ipv4_with(
     if protected_macs.contains(&mac) {
         return None;
     }
-    deauth_single_sta(iface, ctrl_sock, &mac).then_some(mac)
+    deauth_single_sta(ctrl_sock, &mac).then_some(mac)
 }
 
 /// Evict a single local AP client STA by IPv4 (`192.168.100.100..=200`) via `hostapd` `DEAUTHENTICATE`.
