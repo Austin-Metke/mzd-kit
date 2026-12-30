@@ -117,7 +117,7 @@ mzd-vm screenshot --run-dir "$MZD_RUN_DIR" --out frame.png
 
 # 6. Optional local Wireless CarPlay testing alongside mzd-vm (zero Rust builds of cprxd required):
 #    Download prebuilt `cprxd-sim-macos-arm64` or `cprxd-sim-linux-x86_64` from
-#    https://github.com/aeharding/cprxd/releases/latest (v0.4.6+) and launch it in its own
+#    https://github.com/aeharding/cprxd/releases/latest (v0.4.7+) and launch it in its own
 #    quarantined `--run-dir` (separate from `$MZD_RUN_DIR`), then point your Guest's CarPlay
 #    IPC client at `/tmp/cprxd-sim/{control,hid}.sock` (optionally pass `--vpu-sock <path>`
 #    if testing a custom H.264 video sink; `mzd-vm` does not host `vpu-stream.sock`):
@@ -218,7 +218,7 @@ If the binary is missing, both tools fail closed, list every exact path tried, a
 
 Zero Linux kernel compiles required: download the latest prebuilt `mzd-kit-base-*.tar.zst` from [GitHub Releases](https://github.com/aeharding/mzd-kit/releases/latest) (and optional `cprxd-layer-*.tar.zst` from [`aeharding/cprxd` Releases](https://github.com/aeharding/cprxd/releases/latest)) and pack in under a second.
 
-> **Versioning note ([`docs/VERSIONING.md`](VERSIONING.md)):** `mzd-kit.lock`'s `kit_version` always tracks the **`mzd-kit-base` GitHub Release** (currently `0.4.6`), independently of the crates.io `mzd-protocol` crate version (`0.4.x`). `mzd-kit-base-0.4.6.tar.zst` bundles Two-Stage Stage 1 (`mzd-stage1.bin`), `stage2-overlay`, and `slot-initramfs` so a single `mzd-pack pack --format live-usb` bundle automatically carries both USB **Try** and on-car **Two-Stage Install** without manual `--stage1-bin` / `--stage2-overlay` / `--slot-initramfs` overrides. Check [`docs/VERSIONING.md`](VERSIONING.md) for the exact `mzd-kit-base` ↔ SDK crate compatibility matrix (`mzd-pack` and `mzd-check` warn automatically on incompatible or drifted pairings).
+> **Versioning note ([`docs/VERSIONING.md`](VERSIONING.md)):** `mzd-kit.lock`'s `kit_version` always tracks the **`mzd-kit-base` GitHub Release** (currently `0.4.7`), independently of the crates.io `mzd-protocol` crate version (`0.4.x`). `mzd-kit-base-0.4.7.tar.zst` bundles Two-Stage Stage 1 (`mzd-stage1.bin`), `stage2-overlay`, and `slot-initramfs` so a single `mzd-pack pack --format live-usb` bundle automatically carries both USB **Try** and on-car **Two-Stage Install** without manual `--stage1-bin` / `--stage2-overlay` / `--slot-initramfs` overrides. Check [`docs/VERSIONING.md`](VERSIONING.md) for the exact `mzd-kit-base` ↔ SDK crate compatibility matrix (`mzd-pack` and `mzd-check` warn automatically on incompatible or drifted pairings).
 
 ```bash
 # 1. (First time or when updating base/sidecars) Pin mzd-kit-base & optional layers in mzd-kit.lock
@@ -226,17 +226,17 @@ Zero Linux kernel compiles required: download the latest prebuilt `mzd-kit-base-
 #    or --profile sd-only (for custom SD-only base builds).
 #    If mzd-guest.toml declares `[[layers]]` (e.g. `cprxd`), pass `--layer <id>=<PATH>` to BOTH `lock` and `pack`!
 mzd-pack lock \
-  --base mzd-kit-base-0.4.6.tar.zst --kit-version 0.4.6 --profile fastboot-emmc-boot1 \
+  --base mzd-kit-base-0.4.7.tar.zst --kit-version 0.4.7 --profile fastboot-emmc-boot1 \
   --out mzd-kit.lock
-# Example with Wireless CarPlay sidecar layer (cprxd v0.4.6+):
-# mzd-pack lock --base mzd-kit-base-0.4.6.tar.zst --kit-version 0.4.6 \
-#   --layer cprxd=cprxd-layer-0.4.6.tar.zst --out mzd-kit.lock
+# Example with Wireless CarPlay sidecar layer (cprxd v0.4.7+):
+# mzd-pack lock --base mzd-kit-base-0.4.7.tar.zst --kit-version 0.4.7 \
+#   --layer cprxd=cprxd-layer-0.4.7.tar.zst --out mzd-kit.lock
 
 # 2. Pack your ARMv7 Guest binary onto a FAT32 Live-USB / Two-Stage Install folder (< 1 s; requires host `zstd`)
 #    Omit --binary if `[guest] binary = "..."` is already set in mzd-guest.toml.
-#    Add `--layer cprxd=cprxd-layer-0.4.6.tar.zst` when `mzd-guest.toml` declares `[[layers]] id = "cprxd"`.
+#    Add `--layer cprxd=cprxd-layer-0.4.7.tar.zst` when `mzd-guest.toml` declares `[[layers]] id = "cprxd"`.
 mzd-pack pack \
-  --guest mzd-guest.toml --lock mzd-kit.lock --base mzd-kit-base-0.4.6.tar.zst \
+  --guest mzd-guest.toml --lock mzd-kit.lock --base mzd-kit-base-0.4.7.tar.zst \
   --binary target/armv7-unknown-linux-gnueabihf/release/<your-guest> \
   --format live-usb --out dist/live-usb
 
