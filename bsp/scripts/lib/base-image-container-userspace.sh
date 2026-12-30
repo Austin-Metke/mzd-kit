@@ -5,7 +5,7 @@
 # --- A. Intermediate ARMv7 userspace staging ($OVL -> copied into single-stage RAM initramfs) ---
 OVL=/tmp/ovl-stage
 rm -rf "$OVL"
-mkdir -p "$OVL"/{usr/bin,usr/sbin,usr/libexec/bluetooth,usr/share,lib/arm-linux-gnueabihf,usr/lib/arm-linux-gnueabihf,etc/dbus-1/system.d}
+mkdir -p "$OVL"/{usr/bin,usr/sbin,usr/libexec/bluetooth,usr/share,usr/libexec/openssh,lib/arm-linux-gnueabihf,usr/lib/arm-linux-gnueabihf,etc/dbus-1/system.d}
 
 for b in usr/bin/amixer usr/bin/aplay \
          usr/bin/media-ctl usr/bin/v4l2-ctl usr/bin/dbus-daemon usr/bin/iw \
@@ -13,28 +13,16 @@ for b in usr/bin/amixer usr/bin/aplay \
   [ -f "$ROOT/$b" ] && cp -L "$ROOT/$b" "$OVL/$b" && chmod 755 "$OVL/$b"
 done
 
-# Overlay slim cross-built dbus-daemon, libdbus-1, bluetoothd, and CONFIG_TLS=internal hostapd (#50)
-# so the RAM initramfs never pulls libsystemd/libgcrypt/libzstd/liblz4/libdw/libnl-route!
-if [ "${INCLUDE_SLIM_RADIO:-1}" = "1" ]; then
-  for sb in usr/bin/dbus-daemon usr/libexec/bluetooth/bluetoothd usr/sbin/hostapd lib/arm-linux-gnueabihf/libdbus-1.so.3; do
-    if [ ! -f "/slim-radio/$sb" ]; then
-      echo "ERROR: INCLUDE_SLIM_RADIO=1 but /slim-radio/$sb is missing!" >&2
-      exit 1
-    fi
-    cp -f "/slim-radio/$sb" "$OVL/$sb"
-    chmod 755 "$OVL/$sb"
-  done
-  echo "Applied slim radio/dbus overlay to sysroot stage (zero systemd/gcrypt/dw/OpenSSL in dbus/bluez/hostapd)"
-fi
-
-# Optional Post-1.0 (#4) STA Firewall + HTTPS OTA userspace staging (strictly opt-in; default OFF!)
+# Lean production Post-Drive STA + opt-in OpenSSH staging (default ON).
+# Runs BEFORE the /slim-radio overlay so slim hostapd, wpa_supplicant, and OpenSSH
+# binaries are never clobbered by Debian sysroot binaries!
 # Uses jailed sysroot symlink resolution in Python so absolute symlinks inside $ROOT
-# (e.g. Debian /etc/alternatives/iptables -> /usr/sbin/iptables-nft) NEVER escape to the host OS!
-if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-0}" = "1" ]; then
-  python3 - "$OVL" "$ROOT" << "STA_PYEOF"
+# NEVER escape to the host OS.
+if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}" = "1" ]; then
+  python3 - "$OVL" "$ROOT" "${INCLUDE_SLIM_RADIO:-1}" << "STA_PYEOF"
 import os, shutil, sys
 
-stage, root = sys.argv[1], sys.argv[2]
+stage, root, slim_radio = sys.argv[1], sys.argv[2], sys.argv[3]
 root_real = os.path.realpath(root)
 
 def resolve_jailed(rel_path):
@@ -66,59 +54,64 @@ def stage_file(rel_src, rel_dst, mode):
     os.chmod(dst, mode)
     return True
 
-# 1. Required wpa_supplicant, curl, iw, & hostapd binaries
-if not stage_file("usr/sbin/wpa_supplicant", "usr/sbin/wpa_supplicant", 0o755):
-    raise SystemExit(f"ERROR: --with-postdrive-sta requires usr/sbin/wpa_supplicant in {root}")
-if not stage_file("usr/bin/curl", "usr/bin/curl", 0o755):
-    raise SystemExit(f"ERROR: --with-postdrive-sta requires usr/bin/curl in {root}")
+# 1. Base iw + non-slim fallback wpa_supplicant/hostapd (overlaid by /slim-radio when INCLUDE_SLIM_RADIO=1)
 if not (stage_file("usr/bin/iw", "usr/bin/iw", 0o755) or stage_file("usr/sbin/iw", "usr/bin/iw", 0o755)):
-    raise SystemExit(f"ERROR: --with-postdrive-sta requires usr/bin/iw (or usr/sbin/iw) in {root}")
-if not stage_file("usr/sbin/hostapd", "usr/sbin/hostapd", 0o755):
-    raise SystemExit(f"ERROR: --with-postdrive-sta requires usr/sbin/hostapd in {root}")
+    raise SystemExit(f"ERROR: postdrive-sta requires usr/bin/iw (or usr/sbin/iw) in {root}")
+if slim_radio != "1":
+    if not stage_file("usr/sbin/wpa_supplicant", "usr/sbin/wpa_supplicant", 0o755):
+        raise SystemExit(f"ERROR: postdrive-sta (non-slim) requires usr/sbin/wpa_supplicant in {root}")
+    if not stage_file("usr/sbin/hostapd", "usr/sbin/hostapd", 0o755):
+        raise SystemExit(f"ERROR: postdrive-sta (non-slim) requires usr/sbin/hostapd in {root}")
+    for ssh_rel in (
+        "usr/sbin/sshd",
+        "usr/libexec/openssh/sshd-session",
+        "usr/libexec/openssh/sshd-auth",
+        "usr/libexec/openssh/sftp-server",
+        "usr/bin/ssh-keygen",
+        "usr/bin/scp",
+    ):
+        stage_file(ssh_rel, ssh_rel, 0o755)
 
-# 2. iptables / xtables multi-call binaries (strictly jailed to ARMv7 sysroot)
-have_nft = stage_file("usr/sbin/xtables-nft-multi", "usr/sbin/xtables-nft-multi", 0o755)
-have_leg = stage_file("usr/sbin/xtables-legacy-multi", "usr/sbin/xtables-legacy-multi", 0o755)
+# 2. iptables-legacy ONLY (xtables-legacy-multi + symlinks iptables-legacy / iptables; zero nftables bloat)
+have_leg = (
+    stage_file("usr/sbin/xtables-legacy-multi", "usr/sbin/xtables-legacy-multi", 0o755)
+    or stage_file("sbin/xtables-legacy-multi", "usr/sbin/xtables-legacy-multi", 0o755)
+)
+if not have_leg:
+    raise SystemExit(f"ERROR: postdrive-sta requires usr/sbin/xtables-legacy-multi in {root}")
 sbin_dir = os.path.join(stage, "usr/sbin")
 os.makedirs(sbin_dir, exist_ok=True)
-if have_nft:
-    for link_name in ("iptables-nft",):
-        lp = os.path.join(sbin_dir, link_name)
-        if os.path.lexists(lp): os.unlink(lp)
-        os.symlink("xtables-nft-multi", lp)
-if have_leg:
-    for link_name in ("iptables-legacy",):
-        lp = os.path.join(sbin_dir, link_name)
-        if os.path.lexists(lp): os.unlink(lp)
-        os.symlink("xtables-legacy-multi", lp)
-ipt_link = os.path.join(sbin_dir, "iptables")
-if have_nft or have_leg:
-    if os.path.lexists(ipt_link): os.unlink(ipt_link)
-    os.symlink("xtables-nft-multi" if have_nft else "xtables-legacy-multi", ipt_link)
-elif not (stage_file("usr/sbin/iptables", "usr/sbin/iptables", 0o755) or stage_file("sbin/iptables", "usr/sbin/iptables", 0o755)):
-    raise SystemExit(f"ERROR: --with-postdrive-sta requires iptables/xtables binaries in {root}")
+for link_name in ("iptables-legacy", "iptables"):
+    lp = os.path.join(sbin_dir, link_name)
+    if os.path.lexists(lp):
+        os.unlink(lp)
+    os.symlink("xtables-legacy-multi", lp)
 
-# 3. xtables match plugins (conntrack, state, udp, tcp, standard, etc.)
+# 3. Strictly the 5 xtables match plugins required by STA firewall rules
+required_xt = (
+    "libxt_standard.so",
+    "libxt_conntrack.so",
+    "libxt_state.so",
+    "libxt_udp.so",
+    "libxt_tcp.so",
+)
 xt_dst_dir = os.path.join(stage, "usr/lib/arm-linux-gnueabihf/xtables")
 os.makedirs(xt_dst_dir, exist_ok=True)
-seen_xt = set()
-for xt_rel_dir in ("usr/lib/arm-linux-gnueabihf/xtables", "lib/arm-linux-gnueabihf/xtables"):
-    xt_src_dir = os.path.join(root_real, xt_rel_dir)
-    if not os.path.isdir(xt_src_dir):
-        continue
-    for fname in sorted(os.listdir(xt_src_dir)):
-        if fname in seen_xt:
-            continue
-        if (fname.startswith("libxt_") or fname.startswith("libipt_")) and fname.endswith(".so"):
-            if stage_file(os.path.join(xt_rel_dir, fname), os.path.join("usr/lib/arm-linux-gnueabihf/xtables", fname), 0o755):
-                seen_xt.add(fname)
-if not seen_xt:
-    raise SystemExit(f"ERROR: --with-postdrive-sta requires xtables match plugins (libxt_*.so/libipt_*.so) in {root}")
+staged_xt = []
+for fname in required_xt:
+    ok = False
+    for xt_rel_dir in ("usr/lib/arm-linux-gnueabihf/xtables", "lib/arm-linux-gnueabihf/xtables"):
+        if stage_file(os.path.join(xt_rel_dir, fname), os.path.join("usr/lib/arm-linux-gnueabihf/xtables", fname), 0o755):
+            ok = True
+            break
+    if not ok:
+        raise SystemExit(f"ERROR: postdrive-sta requires xtables plugin {fname} in {root}")
+    staged_xt.append(fname)
 
 # 4. /etc/ssl/certs/ca-certificates.crt staged as a non-empty regular file (O_NOFOLLOW compatible)
 ca_resolved = resolve_jailed("etc/ssl/certs/ca-certificates.crt")
 if not ca_resolved or os.path.getsize(ca_resolved) == 0:
-    raise SystemExit(f"ERROR: --with-postdrive-sta requires non-empty etc/ssl/certs/ca-certificates.crt in {root}")
+    raise SystemExit(f"ERROR: postdrive-sta requires non-empty etc/ssl/certs/ca-certificates.crt in {root}")
 stage_file("etc/ssl/certs/ca-certificates.crt", "etc/ssl/certs/ca-certificates.crt", 0o644)
 
 # 5. Optional fallback standalone ARMv7 udhcpc binary (if initramfs busybox omits udhcpc applet)
@@ -128,18 +121,28 @@ for udh_rel in ("usr/sbin/udhcpc", "sbin/udhcpc", "usr/bin/udhcpc", "bin/udhcpc"
         have_sysroot_udhcpc = True
         break
 
-print(f"Staged opt-in #4 Post-Drive STA/OTA tools (nft={have_nft} legacy={have_leg} xtables_plugins={len(seen_xt)} sysroot_udhcpc={have_sysroot_udhcpc})")
+print(f"Staged lean Post-Drive STA tools (iptables_legacy={have_leg} xtables_plugins={len(staged_xt)} sysroot_udhcpc={have_sysroot_udhcpc})")
 STA_PYEOF
 
   mkdir -p "$OVL/usr/share/udhcpc"
   cat > "$OVL/usr/share/udhcpc/default.script" << "UDHCPC_SCRIPT_EOF"
 #!/bin/sh
-# Minimal hardened POSIX BusyBox udhcpc hook for Greenlight OS post-drive STA (#4).
+# Minimal hardened POSIX BusyBox udhcpc hook for post-drive STA.
+# Writes DNS config atomically to /run/mzd-init/resolv.conf (writable tmpfs on read-only Path A rootfs).
 set -u
 [ -n "${1:-}" ] && [ -n "${interface:-}" ] || exit 0
 case "$interface" in
   *[!A-Za-z0-9_.-]*) exit 1 ;;
 esac
+
+rc_path="${MZD_UDHCPC_RESOLV_CONF:-/run/mzd-init/resolv.conf}"
+rc_dir="$(dirname "$rc_path")"
+
+clear_resolv_conf() {
+  if [ -e "$rc_path" ] && [ ! -L "$rc_path" ]; then
+    rm -f "$rc_path" 2>/dev/null || true
+  fi
+}
 
 case "$1" in
   deconfig)
@@ -149,6 +152,7 @@ case "$1" in
     done
     ip -4 addr flush dev "$interface" 2>/dev/null || true
     ip link set dev "$interface" up 2>/dev/null || true
+    clear_resolv_conf
     ;;
   bound|renew)
     [ -n "${ip:-}" ] || exit 1
@@ -197,34 +201,62 @@ case "$1" in
       done
     fi
     if [ -n "${dns:-}" ]; then
-      tmp_rc="/etc/resolv.conf.udhcpc.$$"
-      : > "$tmp_rc"
-      cnt=0
-      for ns in $dns; do
-        case "$ns" in
-          *[!0-9.]*) continue ;;
-        esac
-        printf "nameserver %s\n" "$ns" >> "$tmp_rc"
-        cnt=$((cnt + 1))
-        [ "$cnt" -ge 3 ] && break
-      done
-      if [ "$cnt" -gt 0 ]; then
-        chmod 644 "$tmp_rc" 2>/dev/null || true
-        mv -f "$tmp_rc" /etc/resolv.conf
-      else
-        rm -f "$tmp_rc"
+      mkdir -p "$rc_dir" 2>/dev/null || true
+      if [ -d "$rc_dir" ] && [ ! -L "$rc_dir" ] && [ ! -L "$rc_path" ]; then
+        tmp_rc="${rc_path}.udhcpc.$$"
+        rm -f "$tmp_rc" 2>/dev/null || true
+        : > "$tmp_rc"
+        cnt=0
+        for ns in $dns; do
+          case "$ns" in
+            *[!0-9.]*) continue ;;
+          esac
+          printf "nameserver %s\n" "$ns" >> "$tmp_rc"
+          cnt=$((cnt + 1))
+          [ "$cnt" -ge 3 ] && break
+        done
+        if [ "$cnt" -gt 0 ]; then
+          chmod 644 "$tmp_rc" 2>/dev/null || true
+          mv -f "$tmp_rc" "$rc_path"
+        else
+          rm -f "$tmp_rc"
+          clear_resolv_conf
+        fi
       fi
+    else
+      clear_resolv_conf
     fi
     ;;
 esac
 exit 0
 UDHCPC_SCRIPT_EOF
   chmod 755 "$OVL/usr/share/udhcpc/default.script"
+fi
 
-  for post_bin in greenlight-sync greenlight-mazda-atod; do
-    cp -f "/preview/$post_bin" "$OVL/usr/bin/$post_bin"
-    chmod 755 "$OVL/usr/bin/$post_bin"
+# Overlay slim cross-built dbus-daemon, libdbus-1, bluetoothd, hostapd, wpa_supplicant, and OpenSSH (#50)
+# AFTER sysroot staging so slim binaries are NEVER clobbered and initramfs pulls zero OpenSSL/PAM/systemd bloat!
+if [ "${INCLUDE_SLIM_RADIO:-1}" = "1" ]; then
+  slim_bins=(usr/bin/dbus-daemon usr/libexec/bluetooth/bluetoothd usr/sbin/hostapd lib/arm-linux-gnueabihf/libdbus-1.so.3)
+  if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}" = "1" ]; then
+    slim_bins+=(
+      usr/sbin/wpa_supplicant
+      usr/sbin/sshd
+      usr/libexec/openssh/sshd-session
+      usr/libexec/openssh/sshd-auth
+      usr/libexec/openssh/sftp-server
+      usr/bin/ssh-keygen
+      usr/bin/scp
+    )
+  fi
+  for sb in "${slim_bins[@]}"; do
+    if [ ! -f "/slim-radio/$sb" ] || [ -L "/slim-radio/$sb" ]; then
+      echo "ERROR: INCLUDE_SLIM_RADIO=1 but /slim-radio/$sb is missing or symlinked!" >&2
+      exit 1
+    fi
+    cp -f "/slim-radio/$sb" "$OVL/$sb"
+    chmod 755 "$OVL/$sb"
   done
+  echo "Applied slim radio/STA/OpenSSH overlay to sysroot stage (zero systemd/gcrypt/dw/OpenSSL/PAM/zlib)"
 fi
 ln -sf ../libexec/bluetooth/bluetoothd "$OVL/usr/sbin/bluetoothd"
 LD_LINUX=""
@@ -286,7 +318,7 @@ stage, root, profile = sys.argv[1], sys.argv[2], sys.argv[3]
 root_real = os.path.realpath(root)
 search_dirs = [os.path.join(root, "lib/arm-linux-gnueabihf"), os.path.join(root, "usr/lib/arm-linux-gnueabihf")]
 bins = []
-for rel_dir in ("usr/bin", "usr/sbin", "usr/libexec/bluetooth", "usr/lib/arm-linux-gnueabihf/xtables"):
+for rel_dir in ("usr/bin", "usr/sbin", "usr/libexec/bluetooth", "usr/libexec/openssh", "usr/lib/arm-linux-gnueabihf/xtables"):
     d = os.path.join(stage, rel_dir)
     if not os.path.isdir(d):
         continue

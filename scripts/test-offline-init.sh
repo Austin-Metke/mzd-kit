@@ -54,6 +54,7 @@ OFFLINE_INIT_MODULES=(
     "16_reveal_stall_and_wifi_telemetry.sh"
     "17_wifi_1hz_and_driver_state.sh"
     "18_busybox_lint_gnss_diag_and_ipc.sh"
+    "19_postdrive_sta_wifi_ap_and_diag_queue.sh"
 )
 
 if [ ! -d "${OFFLINE_INIT_TESTS_DIR}" ] || [ -L "${OFFLINE_INIT_TESTS_DIR}" ]; then
@@ -156,6 +157,8 @@ source "${OFFLINE_INIT_TESTS_DIR}/16_reveal_stall_and_wifi_telemetry.sh"
 source "${OFFLINE_INIT_TESTS_DIR}/17_wifi_1hz_and_driver_state.sh"
 # shellcheck source=scripts/tests/offline_init/18_busybox_lint_gnss_diag_and_ipc.sh
 source "${OFFLINE_INIT_TESTS_DIR}/18_busybox_lint_gnss_diag_and_ipc.sh"
+# shellcheck source=scripts/tests/offline_init/19_postdrive_sta_wifi_ap_and_diag_queue.sh
+source "${OFFLINE_INIT_TESTS_DIR}/19_postdrive_sta_wifi_ap_and_diag_queue.sh"
 
 echo ""
 echo "=== Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed ==="

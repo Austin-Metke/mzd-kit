@@ -21,6 +21,13 @@ pub(crate) const BUSYBOX_BIN_PATH: &str = "/bin/busybox";
 pub(crate) const IW_BIN_PATH: &str = "/usr/bin/iw";
 pub(crate) const WIFI_AP_IP_CIDR: &str = "192.168.100.1/24";
 pub(crate) const WLAN0_DISABLE_IPV6_PATH: &str = "/proc/sys/net/ipv6/conf/wlan0/disable_ipv6";
+pub(crate) const WIFI_AP_STA_PAUSED_PATH: &str = "/run/mzd-init/wifi-ap-sta-paused";
+
+/// Returns `true` when `/usr/sbin/mzd-wifi-ap pause` has stamped its regular non-symlink pause
+/// marker, signaling that post-drive STA owns `wlan0` and `mzdd` must not relaunch `hostapd`.
+pub(crate) fn is_wifi_ap_sta_paused_at(path: &Path) -> bool {
+    is_regular_non_symlink_file(path)
+}
 
 /// Enforce IPv4-only mode strictly on `wlan0` by writing `1` to `disable_ipv6` (symlink-safe).
 /// Keeping the isolated CarPlay SoftAP IPv4-only guarantees iOS preserves WMM AC_VO (`0xC0`)
@@ -123,6 +130,9 @@ pub(crate) fn spawn_wifi_ap_recovery_after_cancelled_acc_off(
     recover_gen: Arc<AtomicU64>,
     expected_gen: u64,
 ) -> bool {
+    if is_wifi_ap_sta_paused_at(Path::new(WIFI_AP_STA_PAUSED_PATH)) {
+        return false;
+    }
     if !is_regular_non_symlink_file(Path::new(HOSTAPD_BIN_PATH))
         || !is_regular_non_symlink_file(Path::new(HOSTAPD_CONF_PATH))
     {
@@ -164,7 +174,9 @@ fn recover_wifi_ap_blocking(
             }
         }
     }
-    if recover_gen.load(Ordering::Acquire) != expected_gen {
+    if recover_gen.load(Ordering::Acquire) != expected_gen
+        || is_wifi_ap_sta_paused_at(Path::new(WIFI_AP_STA_PAUSED_PATH))
+    {
         return;
     }
     if !is_regular_non_symlink_file(Path::new(HOSTAPD_BIN_PATH))
@@ -173,9 +185,21 @@ fn recover_wifi_ap_blocking(
         return;
     }
 
-    // 2. Clean stale PID/control socket files (non-symlink only) and re-assert IPv4-only wlan0 + IFF_UP.
+    // 2. Clean stale PID/control socket files (non-symlink only), restore `__ap` mode while
+    //    down (in case STA exited abruptly), and re-assert IPv4-only wlan0 + IFF_UP.
     remove_non_symlink_if_exists(Path::new(HOSTAPD_PID_PATH));
     remove_non_symlink_if_exists(Path::new(HOSTAPD_CTRL_SOCK_PATH));
+    let _ = bring_wlan0_down_ioctl();
+    if is_regular_non_symlink_file(Path::new(IW_BIN_PATH)) {
+        let ap_mode_args = [
+            "dev".to_owned(),
+            "wlan0".to_owned(),
+            "set".to_owned(),
+            "type".to_owned(),
+            "__ap".to_owned(),
+        ];
+        let _ = spawn_and_wait_logged(IW_BIN_PATH, &ap_mode_args);
+    }
     let _ = enforce_wlan0_ipv4_only_at(Path::new(WLAN0_DISABLE_IPV6_PATH));
     if let Err(e) = bring_wlan0_up_ioctl() {
         eprintln!("mzdd: WARNING: AP recovery failed to raise wlan0 IFF_UP: {e}");
@@ -243,9 +267,11 @@ fn recover_wifi_ap_blocking(
         }
     }
 
-    // 5. Double-bounce race guard: if ACC dropped OFF *again* while `hostapd -B` was booting,
-    //    immediately tear the AP back down so RF stays off!
-    if recover_gen.load(Ordering::Acquire) != expected_gen {
+    // 5. Double-bounce / STA-pause race guard: if ACC dropped OFF again or `mzd-wifi-ap pause`
+    //    claimed `wlan0` while `hostapd -B` was starting, immediately tear the AP back down.
+    if recover_gen.load(Ordering::Acquire) != expected_gen
+        || is_wifi_ap_sta_paused_at(Path::new(WIFI_AP_STA_PAUSED_PATH))
+    {
         let _ = stop_hostapd_for_acc_off();
         if let Err(e) = bring_wlan0_down_ioctl() {
             eprintln!("mzdd: WARNING: AP double-bounce teardown wlan0 down failed: {e}");
@@ -296,6 +322,27 @@ mod tests {
         );
 
         assert!(!enforce_wlan0_ipv4_only_at(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wifi_ap_sta_paused_marker_requires_regular_non_symlink_file() {
+        assert_eq!(WIFI_AP_STA_PAUSED_PATH, "/run/mzd-init/wifi-ap-sta-paused");
+        let dir = unique_tmp_dir("sta-paused");
+        let marker = dir.join("wifi-ap-sta-paused");
+        assert!(!is_wifi_ap_sta_paused_at(&marker));
+
+        std::fs::write(&marker, b"iface=wlan0\n").expect("write marker");
+        assert!(is_wifi_ap_sta_paused_at(&marker));
+
+        let sym = dir.join("wifi-ap-sta-paused-link");
+        symlink(&marker, &sym).expect("symlink marker");
+        assert!(!is_wifi_ap_sta_paused_at(&sym));
+
+        let sub = dir.join("dir-marker");
+        std::fs::create_dir(&sub).expect("create dir");
+        assert!(!is_wifi_ap_sta_paused_at(&sub));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

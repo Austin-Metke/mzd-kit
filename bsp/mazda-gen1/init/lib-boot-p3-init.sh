@@ -9,7 +9,7 @@
 # Preserves `/` strictly `MNT_READONLY` while bind-mounting:
 #   - `p4:/mzd-boot/persist/bluetooth` -> `/var/lib/bluetooth`
 #   - `p4:/mzd-boot/persist/carplay`   -> `/var/lib/greenlight/carplay`
-#   - `p4:/mzd-boot/persist/mzd`       -> `/var/lib/mzd` (covers `system/hw-prefs.cfg` & `guest/`)
+#   - `p4:/mzd-boot/persist/mzd`       -> `/var/lib/mzd` (covers `system/hw-prefs.cfg`, `guest/`, & `diag-queue/`)
 #   - `p4:/mzd-boot/persist/shaders`   -> `/var/cache/mesa-shader-cache`
 # Pins a stable per-car CSPRNG Wi-Fi PSK + timezone under `p4:/mzd-boot/persist/init/`.
 # Usage: init_path_a_p3_persistence [p4_dev] [p3_mnt] [run_boot_dir] [run_init_dir] [bt_dir] [cp_dir] [mzd_dir] [shader_dir]
@@ -147,6 +147,7 @@ init_path_a_p3_persistence() {
     p3p_mzd_src="${p3p_root}/mzd"
     p3p_mzd_sys="${p3p_mzd_src}/system"
     p3p_mzd_guest="${p3p_mzd_src}/guest"
+    p3p_mzd_diag="${p3p_mzd_src}/diag-queue"
     p3p_sh_src="${p3p_root}/shaders"
     p3p_init_src="${p3p_root}/init"
     p3p_psk_persist="${p3p_init_src}/wifi-psk"
@@ -157,7 +158,7 @@ init_path_a_p3_persistence() {
     # Boot #1 creating persist dirs or generating permanent Wi-Fi PSK).
     # Steady-state Boot #2+ needs ZERO writes on `p4` before `mzdd` + `mzd-guest` spawn!
     p3p_need_early_rw=0
-    for _p3p_d in "$p3p_root" "$p3p_bt_src" "$p3p_cp_src" "$p3p_mzd_src" "$p3p_mzd_sys" "$p3p_mzd_guest" "$p3p_sh_src" "$p3p_init_src"; do
+    for _p3p_d in "$p3p_root" "$p3p_bt_src" "$p3p_cp_src" "$p3p_mzd_src" "$p3p_mzd_sys" "$p3p_mzd_guest" "$p3p_mzd_diag" "$p3p_sh_src" "$p3p_init_src"; do
         if [ -L "$_p3p_d" ] || { [ -e "$_p3p_d" ] && [ ! -d "$_p3p_d" ]; }; then
             echo "MZD_P3_PERSIST_FAIL: refusing symlink or non-directory $_p3p_d" >&2
             _p3_persist_unwind "$p3p_mnt" "$p3p_mounted" "$p3p_bt_dst" 0 "$p3p_cp_dst" 0 "$p3p_mzd_dst" 0 "$p3p_sh_dst" 0
@@ -206,7 +207,7 @@ init_path_a_p3_persistence() {
     fi
 
     if [ "$p3p_is_rw" -eq 1 ]; then
-        for _p3p_d in "$p3p_root" "$p3p_bt_src" "$p3p_cp_src" "$p3p_mzd_src" "$p3p_mzd_sys" "$p3p_mzd_guest" "$p3p_sh_src" "$p3p_init_src"; do
+        for _p3p_d in "$p3p_root" "$p3p_bt_src" "$p3p_cp_src" "$p3p_mzd_src" "$p3p_mzd_sys" "$p3p_mzd_guest" "$p3p_mzd_diag" "$p3p_sh_src" "$p3p_init_src"; do
             if ! _p3_ensure_dir "$_p3p_d" 0700; then
                 _p3_persist_unwind "$p3p_mnt" "$p3p_mounted" "$p3p_bt_dst" 0 "$p3p_cp_dst" 0 "$p3p_mzd_dst" 0 "$p3p_sh_dst" 0
                 return 1

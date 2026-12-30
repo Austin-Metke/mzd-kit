@@ -150,6 +150,8 @@ PROC_INTERRUPTS_FILE="${MZD_DIAG_PROC_INTERRUPTS:-/proc/interrupts}"
 PROC_MOUNTS_FILE="${MZD_DIAG_PROC_MOUNTS:-/proc/mounts}"
 PID_FILE="${MZD_DIAG_PID_FILE:-${RUN_DIR}/drive-diag.pid}"
 FLUSHED_MARKER="${MZD_DIAG_FLUSHED_MARKER:-${RUN_DIR}/drive-diag-flushed}"
+DEV_DIAG_RAM_SYS_MARKER="${MZD_DIAG_DEV_RAM_SYS_MARKER:-/var/lib/mzd/system/dev-diag-ram}"
+DEV_DIAG_RAM_RUN_MARKER="${MZD_DIAG_DEV_RAM_RUN_MARKER:-${RUN_DIR}/dev-diag-ram}"
 STARTUP_HEAVY_MIN_UPTIME_S="${MZD_DIAG_STARTUP_HEAVY_MIN_UPTIME_S:-15}"
 case "$STARTUP_HEAVY_MIN_UPTIME_S" in
     ''|*[!0-9]*) STARTUP_HEAVY_MIN_UPTIME_S=15 ;;
@@ -302,6 +304,7 @@ LOCK_HELD=0
 MOUNTED_BY_US=0
 MOUNTED_RW=0
 DIAG_ATTACHED=0
+DIAG_RAM_ACTIVE=0
 BOOT_SESSION_DIR=""
 CUR_CRASH_CNT=0
 CUR_CPRXD_AUDIO_CNT=0
@@ -349,12 +352,8 @@ init_armed_diag_session() {
     flush_if_attached || true
 }
 
-# 1. Fail-closed marker check:
-#    - Fixed-target mode (AUTO_SCAN=0): strictly RO once; exits 0 with ZERO writes if absent!
-#    - Hotplug mode (AUTO_SCAN=1, Path A): stays 100% DORMANT in a pure-shell `sleep 5` watch
-#      (ZERO `dd|od|awk`, ZERO `iw`/`wlcore` debugfs, ZERO `mzdctl bt info`/`i2cdump`, ZERO storage
-#      writes!) until a removable FAT32 USB/SD carrying regular non-symlink `MZD_DRIVE_DIAG` is
-#      plugged in at boot OR mid-drive!
+# 1. Fail-closed marker check (fixed USB mode or Path A --auto-scan dormant watch for
+#    FAT32 MZD_DRIVE_DIAG and/or RAM-only dev-diag-ram marker).
 prev_rev="0"
 audio_heavy_done=0
 rev_exit_heavy_done=0
@@ -383,21 +382,15 @@ if [ "$AUTO_SCAN" -eq 0 ]; then
     echo "DRIVE_DIAG_ARMED: target=${USB_DIR:-$BOOT_DEV} poll_us=$POLL_INTERVAL_US telem_ticks=$TELEM_TICKS flush_ticks=$FLUSH_TICKS active_flush_ticks=$ACTIVE_FLUSH_TICKS cprxd_check_ticks=$CPRXD_CHECK_TICKS rev_exit_delay_ticks=$REV_EXIT_HEAVY_DELAY_TICKS max_boots=$MAX_BOOT_DIRS wifi_1hz_ticks=$WIFI_1HZ_TICKS"
 else
     echo "DRIVE_DIAG_AUTOSCAN_START: mode=dormant dormant_sleep_s=$DORMANT_SLEEP_S poll_us=$POLL_INTERVAL_US telem_ticks=$TELEM_TICKS flush_ticks=$FLUSH_TICKS active_flush_ticks=$ACTIVE_FLUSH_TICKS cprxd_check_ticks=$CPRXD_CHECK_TICKS rev_exit_delay_ticks=$REV_EXIT_HEAVY_DELAY_TICKS max_boots=$MAX_BOOT_DIRS wifi_1hz_ticks=$WIFI_1HZ_TICKS"
-    if ! is_reverse_fast_active && try_attach_diag_target; then
-        DIAG_ATTACHED=1
-        echo "DRIVE_DIAG_ARMED: target=${USB_DIR:-$BOOT_DEV} mode=auto-scan"
-    fi
+    try_arm_autoscan_targets "startup" || true
 fi
 
 write_pid_file_atomic
 
-# 2. Startup ADV7180 + heavy hardware snapshot + initial RAM telemetry row + flush
-#    (STRICTLY ONLY when DIAG_ATTACHED=1 — zero probes & zero forks when dormant!
-#    Heavy hardware probe is deferred until uptime >= STARTUP_HEAVY_MIN_UPTIME_S so
-#    it never collides with cold Home boot or initial CarPlay connect!).
+# 2. Startup probes & initial RAM telemetry (only when USB attached or dev-diag-ram armed).
 startup_heavy_pending=0
 startup_heavy_reason="startup"
-if [ "$DIAG_ATTACHED" -eq 1 ]; then
+if is_diag_collecting; then
     init_armed_diag_session "startup"
 fi
 if [ "$RUN_ONCE" = "1" ]; then
@@ -405,16 +398,8 @@ if [ "$RUN_ONCE" = "1" ]; then
     exit 0
 fi
 
-# 3. Main loop:
-#    - Dormant mode (AUTO_SCAN=1 & DIAG_ATTACHED=0): pure-shell `sleep 5` watch (0.2 Hz;
-#      zero `dd|od|awk`, zero `iw`/`wlcore`, zero `mzdctl bt info`/`i2cdump`) until `MZD_DRIVE_DIAG`
-#      attaches mid-drive, then arms immediately with an `attach` snapshot & flush!
-#    - Active armed mode (DIAG_ATTACHED=1): 500 ms interruptible zero-fork Reverse watcher
-#      (flag file + GPIO43 only; zero `dd|od|awk` in steady state!), 1 Hz Wi-Fi spike telemetry
-#      (paused during Reverse), 10 s RAM telemetry, 30 s targeted USB flush (deferred while
-#      Reverse active, zero periodic global `sync`), 1-shot post-90 s calm `wlcore-post90.txt`,
-#      1-shot deferred (~2 s) post-Reverse heavy snapshot (ZERO `i2cdump` on Reverse edges!),
-#      non-exiting `SIGUSR1` fast flush, final `SIGTERM` flush, and clean detach on unplug!
+# 3. Main loop (dormant watch when AUTO_SCAN=1 and neither USB nor dev-diag-ram is armed;
+#    active RAM telemetry + deferred heavy snapshots + USB flush strictly when DIAG_ATTACHED=1).
 telem_ticks=0
 flush_ticks=0
 cprxd_ticks=0
@@ -426,16 +411,14 @@ while [ "$STOP_REQ" -eq 0 ]; do
         flush_ticks=0
         [ "$STOP_REQ" -eq 0 ] || break
     fi
-    if [ "$AUTO_SCAN" -eq 1 ] && [ "$DIAG_ATTACHED" -eq 0 ]; then
+    if [ "$AUTO_SCAN" -eq 1 ] && ! is_diag_collecting; then
         dormant_sleep
         [ "$STOP_REQ" -eq 0 ] || break
         if [ "$FLUSH_REQ" -eq 1 ]; then
             handle_usr1_flush
             continue
         fi
-        if ! is_reverse_fast_active && try_attach_diag_target; then
-            DIAG_ATTACHED=1
-            echo "DRIVE_DIAG_HOTPLUG_ARMED: target=${USB_DIR:-$BOOT_DEV}"
+        if try_arm_autoscan_targets "hotplug"; then
             init_armed_diag_session "attach"
             telem_ticks=0
             flush_ticks=0
@@ -454,9 +437,8 @@ while [ "$STOP_REQ" -eq 0 ]; do
         continue
     fi
 
-    # Mid-drive unplug handling (AUTO_SCAN=1): detach & drop straight back to dormant mode!
-    if [ "$AUTO_SCAN" -eq 1 ] && ! is_diag_target_present; then
-        detach_diag_target "unplugged"
+    # Mid-drive detach handling (AUTO_SCAN=1): drop back to dormant only when both USB and dev-diag-ram are gone.
+    if [ "$AUTO_SCAN" -eq 1 ] && ! sync_autoscan_active_targets; then
         startup_heavy_pending=0
         rev_exit_heavy_done=0
         rev_exit_heavy_countdown=0
@@ -575,19 +557,22 @@ while [ "$STOP_REQ" -eq 0 ]; do
     if [ "$audio_running" -eq 1 ] && [ "$ACTIVE_FLUSH_TICKS" -gt "$eff_flush_ticks" ]; then
         eff_flush_ticks="$ACTIVE_FLUSH_TICKS"
     fi
-    if [ "$DIAG_ATTACHED" -eq 1 ] && [ "$cur_rev" -eq 0 ] && [ "$flush_ticks" -ge "$eff_flush_ticks" ]; then
-        append_telemetry_sample
-        flush_if_attached || true
-        telem_ticks=0
+    if [ "$cur_rev" -eq 0 ] && [ "$flush_ticks" -ge "$eff_flush_ticks" ]; then
+        if [ "$DIAG_ATTACHED" -eq 0 ] && [ "$AUTO_SCAN" -eq 1 ] && try_attach_diag_target; then
+            DIAG_ATTACHED=1
+            echo "DRIVE_DIAG_HOTPLUG_ARMED: target=${USB_DIR:-$BOOT_DEV}"
+        fi
+        if [ "$DIAG_ATTACHED" -eq 1 ]; then
+            append_telemetry_sample
+            flush_if_attached || true
+            telem_ticks=0
+        fi
         flush_ticks=0
     fi
 done
 
-# Fast SIGTERM shutdown flush (ACC OFF or pre-reboot): skip slow i2cdump/bt-info heavy
-# probes and live mzdctl IPC (use pre-dumped `/tmp/mzdd-flight-recorder.txt` instead) so
-# attached flush finishes in ~150-250 ms (< 10 ms when dormant) with zero mzdd wait deadlock,
-# and stamp `${RUN_DIR}/drive-diag-flushed` before exiting cleanly!
-if [ "$DIAG_ATTACHED" -eq 1 ]; then
+# Fast SIGTERM shutdown flush: skip slow probes and flush to USB strictly when attached.
+if is_diag_collecting; then
     FAST_SHUTDOWN=1
     append_telemetry_sample
     flush_if_attached || true

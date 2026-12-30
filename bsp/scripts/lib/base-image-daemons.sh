@@ -125,11 +125,18 @@ if [ "$INCLUDE_SLIM_RADIO" = "1" ]; then
   if [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/bin/dbus-daemon" ] || \
      [ ! -f "$SLIM_RADIO_OVERLAY_DIR/lib/arm-linux-gnueabihf/libdbus-1.so.3" ] || \
      [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/libexec/bluetooth/bluetoothd" ] || \
-     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/sbin/hostapd" ]; then
-    echo "=== [0b/3] Building slim dbus/bluetoothd/hostapd userspace overlay at $SLIM_RADIO_OVERLAY_DIR ==="
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/sbin/hostapd" ] || \
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/sbin/wpa_supplicant" ] || \
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/sbin/sshd" ] || \
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/libexec/openssh/sshd-session" ] || \
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/libexec/openssh/sshd-auth" ] || \
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/libexec/openssh/sftp-server" ] || \
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/bin/ssh-keygen" ] || \
+     [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/bin/scp" ]; then
+    echo "=== [0b/3] Building slim dbus/bluetoothd/hostapd/wpa_supplicant/openssh overlay at $SLIM_RADIO_OVERLAY_DIR ==="
     "$REPO_DIR/bsp/scripts/build-slim-radio-userspace.sh" --out "$SLIM_RADIO_OVERLAY_DIR"
   else
-    echo "=== [0b/3] Reusing cached slim dbus/bluetoothd/hostapd overlay at $SLIM_RADIO_OVERLAY_DIR ==="
+    echo "=== [0b/3] Reusing cached slim radio/STA/OpenSSH overlay at $SLIM_RADIO_OVERLAY_DIR ==="
   fi
   DOCKER_EXTRA_ARGS+=(-v "$SLIM_RADIO_OVERLAY_DIR:/slim-radio:ro")
 fi

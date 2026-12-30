@@ -27,7 +27,7 @@ def is_elf(path):
 
 def collect_stage_elfs():
     found = []
-    for rel_dir in ("bin", "sbin", "usr/bin", "usr/sbin", "usr/libexec/bluetooth"):
+    for rel_dir in ("bin", "sbin", "usr/bin", "usr/sbin", "usr/libexec/bluetooth", "usr/libexec/openssh"):
         d = os.path.join(stage, rel_dir)
         if not os.path.isdir(d):
             continue
@@ -166,7 +166,7 @@ if missing_libs:
     raise SystemExit("ERROR: Unresolved DT_NEEDED in single-stage initramfs: " + " ".join(sorted(set(missing_libs))))
 if missing_vers:
     raise SystemExit("ERROR: Unresolved ELF VERNEED symbol versions in single-stage initramfs: " + " ".join(sorted(set(missing_vers))))
-if os.environ.get("INCLUDE_SLIM_RADIO", "1") == "1" and os.environ.get("GREENLIGHT_STAGE_POSTDRIVE_STA", "0") != "1":
+if os.environ.get("INCLUDE_SLIM_RADIO", "1") == "1":
     forbidden_slim = (
         "libsystemd",
         "libgcrypt",
@@ -176,6 +176,21 @@ if os.environ.get("INCLUDE_SLIM_RADIO", "1") == "1" and os.environ.get("GREENLIG
         "libdw",
         "libelf",
         "libnl-route",
+        "libcrypto",
+        "libssl",
+        "libcurl",
+        "libgnutls",
+        "libkrb5",
+        "libunistring",
+        "libtomcrypt",
+        "libtommath",
+        "libgmp",
+        "libpam",
+        "libnftnl",
+        "libmnl",
+        "xtables-nft-multi",
+        "curl",
+        "dropbear",
     )
     leaked = [
         os.path.basename(e) for e in elfs
@@ -201,25 +216,19 @@ PYEOF
 cat > "$STAGE/etc/passwd" << "EOF"
 root:x:0:0:root:/:/bin/sh
 messagebus:x:100:101:D-Bus:/var/run/dbus:/bin/false
+sshd:x:103:103:OpenSSH:/run/sshd:/bin/false
 EOF
 cat > "$STAGE/etc/group" << "EOF"
 root:x:0:
 messagebus:x:101:
 bluetooth:x:102:root
+sshd:x:103:
 EOF
-if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-0}" = "1" ]; then
 cat > "$STAGE/etc/nsswitch.conf" << "EOF"
 passwd: files
 group: files
 hosts: files dns
 EOF
-else
-cat > "$STAGE/etc/nsswitch.conf" << "EOF"
-passwd: files
-group: files
-hosts: files
-EOF
-fi
 
 # Runtime firmware (WL1285Q SR single-VIF AP/STA Wi-Fi + 2017 automotive BT, CODA960 v3.1.1 VPU, SDMA, regdb)
 # Note: Linux wlcore/main.c selects wl128x-fw-5-sr.bin for all single-VIF (last_vif_count <= 1) AP & STA modes;
@@ -271,7 +280,7 @@ touch "$STAGE/var/lib/misc/udhcpd.leases"
 # Install modular offline /init and runtime supervision/settle/fast-connect helpers
 cp -f /gl/bsp/mazda-gen1/init/init "$STAGE/init"
 chmod 755 "$STAGE/init"
-for helper in lib-boot-fast.sh lib-runtime.sh udhcpd-lease-sync.sh supervise.sh settle-boot.sh drive-diag.sh lib-boot-core.sh lib-boot-hw.sh lib-boot-p3-init.sh lib-boot-p3-mount.sh lib-boot-radio.sh lib-boot-stage.sh lib-diag-flush.sh lib-diag-mount.sh lib-diag-probes.sh lib-diag-stage.sh lib-diag-telemetry.sh lib-identity.sh lib-init-postboot.sh lib-init-radio.sh lib-init-subsystems.sh lib-runtime-boot.sh lib-runtime-persist.sh lib-runtime-storage.sh lib-runtime-wifi.sh; do
+for helper in lib-boot-fast.sh lib-runtime.sh udhcpd-lease-sync.sh supervise.sh settle-boot.sh drive-diag.sh lib-boot-core.sh lib-boot-hw.sh lib-boot-p3-init.sh lib-boot-p3-mount.sh lib-boot-radio.sh lib-boot-stage.sh lib-diag-flush.sh lib-diag-mount.sh lib-diag-probes.sh lib-diag-stage.sh lib-diag-telemetry.sh lib-identity.sh lib-init-postboot.sh lib-init-radio.sh lib-init-subsystems.sh lib-runtime-boot.sh lib-runtime-persist.sh lib-runtime-storage.sh lib-runtime-wifi.sh mzd-wifi-ap.sh; do
   if [ ! -f "/gl/bsp/mazda-gen1/init/$helper" ] || [ -L "/gl/bsp/mazda-gen1/init/$helper" ]; then
     echo "ERROR: missing or symlinked init helper: /gl/bsp/mazda-gen1/init/$helper" >&2
     exit 1
@@ -279,6 +288,7 @@ for helper in lib-boot-fast.sh lib-runtime.sh udhcpd-lease-sync.sh supervise.sh 
   cp -f "/gl/bsp/mazda-gen1/init/$helper" "$STAGE/etc/mzd/init/$helper"
   chmod 755 "$STAGE/etc/mzd/init/$helper"
 done
+ln -sf ../../etc/mzd/init/mzd-wifi-ap.sh "$STAGE/usr/sbin/mzd-wifi-ap"
 for _src_sh in /gl/bsp/mazda-gen1/init/*.sh; do
   _bn="$(basename "$_src_sh")"
   if [ ! -f "$STAGE/etc/mzd/init/$_bn" ]; then

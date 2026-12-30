@@ -5,11 +5,13 @@
 # --- B. Single-stage RAM-resident initramfs (100% self-contained, CarPlay-free mzd-kit-base!) ---
 STAGE=/tmp/initramfs-stage
 rm -rf "$STAGE"
-mkdir -p "$STAGE"/{bin,sbin,usr/bin,usr/sbin,usr/libexec/bluetooth,etc/dbus-1,etc/mzd/init,etc/mzd/services.d,lib/arm-linux-gnueabihf,lib/stock,usr/lib/arm-linux-gnueabihf,run/dbus,run/mzd,run/mzd-init,var/run/hostapd,var/lib/bluetooth,var/lib/mzd/guest,var/lib/misc,dev/shm,proc,sys/kernel/debug,tmp,mnt/cmuboot,mnt/liveusb,mnt/usb,lib/firmware/ti-connectivity,lib/firmware/vpu,lib/firmware/imx/sdma}
+mkdir -p "$STAGE"/{bin,sbin,usr/bin,usr/sbin,usr/libexec/bluetooth,usr/libexec/openssh,etc/dbus-1,etc/mzd/init,etc/mzd/services.d,lib/arm-linux-gnueabihf,lib/stock,usr/lib/arm-linux-gnueabihf,run/dbus,run/mzd,run/mzd-init,run/sshd,var/run/hostapd,var/lib/bluetooth,var/lib/mzd/guest,var/lib/mzd/diag-queue,var/lib/misc,dev/shm,proc,sys/kernel/debug,tmp,mnt/cmuboot,mnt/liveusb,mnt/usb,lib/firmware/ti-connectivity,lib/firmware/vpu,lib/firmware/imx/sdma}
 chmod 750 "$STAGE/run/mzd"
-chmod 700 "$STAGE/run/mzd-init" "$STAGE/var/lib/mzd" "$STAGE/var/lib/mzd/guest"
+chmod 755 "$STAGE/run/sshd"
+chmod 700 "$STAGE/run/mzd-init" "$STAGE/var/lib/mzd" "$STAGE/var/lib/mzd/guest" "$STAGE/var/lib/mzd/diag-queue"
 ln -sf ../../run/dbus "$STAGE/var/run/dbus"
 ln -sf ../run/mzd-init/timezone "$STAGE/etc/TZ"
+ln -sf ../run/mzd-init/resolv.conf "$STAGE/etc/resolv.conf"
 
 mkdir -p /tmp/base-ir
 gzip -dc /scratch/initramfs.cpio.gz | (cd /tmp/base-ir && cpio -id >/dev/null 2>&1)
@@ -41,8 +43,8 @@ sys.exit(0 if b"\x00udhcpc\x00" in data else 1)
 UDHCPC_PYEOF
 then
   ln -sf busybox "$STAGE/bin/udhcpc"
-elif [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-0}" = "1" ] && [ ! -x "$OVL/usr/sbin/udhcpc" ]; then
-  echo "ERROR: --with-postdrive-sta requires udhcpc (absent from initramfs busybox and ARMv7 sysroot)" >&2
+elif [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}" = "1" ] && [ ! -x "$OVL/usr/sbin/udhcpc" ]; then
+  echo "ERROR: postdrive-sta requires udhcpc (absent from initramfs busybox and ARMv7 sysroot)" >&2
   exit 1
 fi
 # Link BusyBox nice/renice strictly from the real BusyBox applet_names table (never raw
@@ -300,12 +302,20 @@ if [ "${INCLUDE_ETNAVIV:-1}" = "1" ]; then
   echo "Staged lean Mesa etnaviv+kmsro GLES2 userspace (layout=$MESA_LAYOUT, profile=${GREENLIGHT_SYSROOT_PROFILE:-bookworm})"
 fi
 
-# Opt-in Post-1.0 (#4) STA/OTA tools: stage directly into RAM initramfs ($STAGE) before the
-# DT_NEEDED/VERNEED closure pass so ACC-OFF USB rail drops never SIGBUS demand-paged files!
-if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-0}" = "1" ]; then
-  for sta_bin in usr/sbin/wpa_supplicant usr/bin/curl usr/bin/greenlight-sync usr/bin/greenlight-mazda-atod; do
+# Lean production Post-Drive STA + opt-in OpenSSH server tools (default ON):
+# staged directly into RAM initramfs ($STAGE) before the DT_NEEDED/VERNEED closure pass so
+# ACC-OFF USB rail drops never SIGBUS demand-paged files. OpenSSH sshd is NEVER auto-started at boot.
+if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}" = "1" ]; then
+  for sta_bin in \
+    usr/sbin/wpa_supplicant \
+    usr/sbin/sshd \
+    usr/libexec/openssh/sshd-session \
+    usr/libexec/openssh/sshd-auth \
+    usr/libexec/openssh/sftp-server \
+    usr/bin/ssh-keygen \
+    usr/bin/scp; do
     if [ ! -f "$OVL/$sta_bin" ] || [ -L "$OVL/$sta_bin" ]; then
-      echo "ERROR: --with-postdrive-sta missing required binary $sta_bin in userspace stage!" >&2
+      echo "ERROR: postdrive-sta missing required binary $sta_bin in userspace stage!" >&2
       exit 1
     fi
     cp -f "$OVL/$sta_bin" "$STAGE/$sta_bin"
@@ -315,49 +325,39 @@ if [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-0}" = "1" ]; then
     cp -f "$OVL/usr/sbin/udhcpc" "$STAGE/usr/sbin/udhcpc"
     chmod 755 "$STAGE/usr/sbin/udhcpc"
   fi
-  sta_xt_bins=0
-  for xt_bin in usr/sbin/xtables-nft-multi usr/sbin/xtables-legacy-multi usr/sbin/iptables; do
-    if [ -f "$OVL/$xt_bin" ] && [ ! -L "$OVL/$xt_bin" ]; then
-      cp -f "$OVL/$xt_bin" "$STAGE/$xt_bin"
-      chmod 755 "$STAGE/$xt_bin"
-      sta_xt_bins=$((sta_xt_bins + 1))
-    fi
-  done
-  if [ "$sta_xt_bins" -eq 0 ]; then
-    echo "ERROR: --with-postdrive-sta missing iptables/xtables binary in userspace stage!" >&2
+  if [ ! -f "$OVL/usr/sbin/xtables-legacy-multi" ] || [ -L "$OVL/usr/sbin/xtables-legacy-multi" ]; then
+    echo "ERROR: postdrive-sta missing usr/sbin/xtables-legacy-multi in userspace stage!" >&2
     exit 1
   fi
-  for xt_link in iptables iptables-nft iptables-legacy; do
-    if [ -L "$OVL/usr/sbin/$xt_link" ]; then
-      cp -a "$OVL/usr/sbin/$xt_link" "$STAGE/usr/sbin/$xt_link"
-    fi
-  done
+  cp -f "$OVL/usr/sbin/xtables-legacy-multi" "$STAGE/usr/sbin/xtables-legacy-multi"
+  chmod 755 "$STAGE/usr/sbin/xtables-legacy-multi"
+  ln -sf xtables-legacy-multi "$STAGE/usr/sbin/iptables-legacy"
+  ln -sf xtables-legacy-multi "$STAGE/usr/sbin/iptables"
   mkdir -p "$STAGE/usr/lib/arm-linux-gnueabihf/xtables"
   sta_xt_mods=0
-  for xt_so in "$OVL"/usr/lib/arm-linux-gnueabihf/xtables/libxt_*.so "$OVL"/usr/lib/arm-linux-gnueabihf/xtables/libipt_*.so; do
-    if [ -f "$xt_so" ] && [ ! -L "$xt_so" ]; then
-      cp -f "$xt_so" "$STAGE/usr/lib/arm-linux-gnueabihf/xtables/"
-      chmod 755 "$STAGE/usr/lib/arm-linux-gnueabihf/xtables/$(basename "$xt_so")"
-      sta_xt_mods=$((sta_xt_mods + 1))
+  for xt_name in libxt_standard.so libxt_conntrack.so libxt_state.so libxt_udp.so libxt_tcp.so; do
+    xt_so="$OVL/usr/lib/arm-linux-gnueabihf/xtables/$xt_name"
+    if [ ! -f "$xt_so" ] || [ -L "$xt_so" ]; then
+      echo "ERROR: postdrive-sta missing required xtables plugin $xt_name in userspace stage!" >&2
+      exit 1
     fi
+    cp -f "$xt_so" "$STAGE/usr/lib/arm-linux-gnueabihf/xtables/$xt_name"
+    chmod 755 "$STAGE/usr/lib/arm-linux-gnueabihf/xtables/$xt_name"
+    sta_xt_mods=$((sta_xt_mods + 1))
   done
-  if [ "$sta_xt_mods" -eq 0 ]; then
-    echo "ERROR: --with-postdrive-sta missing xtables match plugins in userspace stage!" >&2
-    exit 1
-  fi
   if [ ! -s "$OVL/etc/ssl/certs/ca-certificates.crt" ] || [ -L "$OVL/etc/ssl/certs/ca-certificates.crt" ]; then
-    echo "ERROR: --with-postdrive-sta missing regular etc/ssl/certs/ca-certificates.crt!" >&2
+    echo "ERROR: postdrive-sta missing regular etc/ssl/certs/ca-certificates.crt!" >&2
     exit 1
   fi
   mkdir -p "$STAGE/etc/ssl/certs" "$STAGE/usr/share/udhcpc"
   cp -f "$OVL/etc/ssl/certs/ca-certificates.crt" "$STAGE/etc/ssl/certs/ca-certificates.crt"
   chmod 644 "$STAGE/etc/ssl/certs/ca-certificates.crt"
   if [ ! -f "$OVL/usr/share/udhcpc/default.script" ] || [ -L "$OVL/usr/share/udhcpc/default.script" ]; then
-    echo "ERROR: --with-postdrive-sta missing regular usr/share/udhcpc/default.script!" >&2
+    echo "ERROR: postdrive-sta missing regular usr/share/udhcpc/default.script!" >&2
     exit 1
   fi
   cp -f "$OVL/usr/share/udhcpc/default.script" "$STAGE/usr/share/udhcpc/default.script"
   chmod 755 "$STAGE/usr/share/udhcpc/default.script"
-  echo "Staged opt-in #4 Post-Drive STA/OTA tools directly into RAM initramfs (xt_bins=$sta_xt_bins, xt_mods=$sta_xt_mods)"
+  echo "Staged lean Post-Drive STA + opt-in OpenSSH tools directly into RAM initramfs (xt_mods=$sta_xt_mods)"
 fi
 

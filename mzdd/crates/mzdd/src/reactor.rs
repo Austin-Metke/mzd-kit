@@ -223,12 +223,11 @@ impl ReactorCtx {
         // Dispatch HW/tick outputs once (dead clients evicted here also update DRM failover state).
         self.server.dispatch_outputs(&mut agg);
 
-        // Re-sync post-DRM-gated PWM, `stealth_dark || quiescing` sleep state, and `lvds_wake_gen`
-        // strictly AFTER `dispatch_outputs` so Guests receive `EvtPower` / `EvtDisplay` ahead of
-        // backlight wake and `Quiescing` never gets clobbered back to `stealth_dark = false`!
+        // Re-sync post-DRM-gated PWM, display sleep-dark state (`PreWake`/`PowerHold`/`Quiescing`),
+        // and `lvds_wake_gen` strictly AFTER `dispatch_outputs` so Guests receive `EvtPower` /
+        // `EvtDisplay` ahead of backlight wake and sleep-dark never gets clobbered back to `false`.
         let post_lvds_sleep_dark = compute_lvds_sleep_dark(
-            self.server.engine.power.is_stealth_dark(),
-            self.server.engine.power.is_quiescing(),
+            self.server.engine.power.display_power_mode(),
             self.server.engine.dual_rev.is_effective_reverse(),
         );
         post_dispatch_lvds_sync(

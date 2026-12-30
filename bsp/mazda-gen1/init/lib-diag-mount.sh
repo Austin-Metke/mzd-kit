@@ -32,6 +32,52 @@ has_diag_marker() {
     [ -f "$dm_dir/MZD_DRIVE_DIAG" ] && [ ! -L "$dm_dir/MZD_DRIVE_DIAG" ]
 }
 
+has_dev_diag_ram_marker() {
+    { [ -n "${DEV_DIAG_RAM_SYS_MARKER:-}" ] && [ -f "$DEV_DIAG_RAM_SYS_MARKER" ] && [ ! -L "$DEV_DIAG_RAM_SYS_MARKER" ]; } \
+        || { [ -n "${DEV_DIAG_RAM_RUN_MARKER:-}" ] && [ -f "$DEV_DIAG_RAM_RUN_MARKER" ] && [ ! -L "$DEV_DIAG_RAM_RUN_MARKER" ]; }
+}
+
+is_diag_collecting() {
+    [ "$DIAG_ATTACHED" -eq 1 ] || [ "$DIAG_RAM_ACTIVE" -eq 1 ]
+}
+
+# Attempt to arm USB MZD_DRIVE_DIAG and/or RAM-only dev-diag-ram from dormant/startup state.
+try_arm_autoscan_targets() {
+    _ta_mode="${1:-startup}"
+    _ta_armed=0
+    if ! is_reverse_fast_active && try_attach_diag_target; then
+        DIAG_ATTACHED=1
+        _ta_armed=1
+        if [ "$_ta_mode" = "hotplug" ]; then
+            echo "DRIVE_DIAG_HOTPLUG_ARMED: target=${USB_DIR:-$BOOT_DEV}"
+        else
+            echo "DRIVE_DIAG_ARMED: target=${USB_DIR:-$BOOT_DEV} mode=auto-scan"
+        fi
+    fi
+    if has_dev_diag_ram_marker; then
+        if [ "$DIAG_RAM_ACTIVE" -eq 0 ]; then
+            DIAG_RAM_ACTIVE=1
+            echo "DRIVE_DIAG_RAM_ARMED: mode=${_ta_mode}"
+        fi
+        _ta_armed=1
+    fi
+    [ "$_ta_armed" -eq 1 ]
+}
+
+# Reconcile USB attach + dev-diag-ram marker while active; returns 1 when both are absent.
+sync_autoscan_active_targets() {
+    if [ "$DIAG_ATTACHED" -eq 1 ] && ! is_diag_target_present; then
+        detach_diag_target "unplugged"
+    fi
+    if has_dev_diag_ram_marker; then
+        DIAG_RAM_ACTIVE=1
+    elif [ "$DIAG_RAM_ACTIVE" -eq 1 ]; then
+        DIAG_RAM_ACTIVE=0
+        echo "DRIVE_DIAG_RAM_DETACHED: reason=marker_removed"
+    fi
+    is_diag_collecting
+}
+
 cleanup_stage_dir() {
     case "$STAGE_DIR" in
         ''|'/') ;;
@@ -217,7 +263,7 @@ stamp_flushed_marker() {
 handle_usr1_flush() {
     while [ "$FLUSH_REQ" -eq 1 ] && [ "$STOP_REQ" -eq 0 ]; do
         FLUSH_REQ=0
-        if [ "$DIAG_ATTACHED" -eq 1 ]; then
+        if is_diag_collecting; then
             FAST_SHUTDOWN=1
             append_telemetry_sample
             flush_if_attached || true

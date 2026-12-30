@@ -614,13 +614,15 @@ fn assert_post_drive_power_hold_and_reverse_defer(
     assert_eq!(eng.snapshot(80_000).power_phase, PowerPhase::Running as u8);
 
     let _ = eng.on_gpio106_acc(false, 85_000);
+    assert_eq!(eng.power.power_phase(), PowerPhase::AccOffDebounce);
+    let _ = eng.tick(88_000);
     assert_eq!(eng.power.power_phase(), PowerPhase::PowerHold);
     assert_eq!(
-        eng.snapshot(85_000).power_phase,
+        eng.snapshot(88_000).power_phase,
         PowerPhase::PowerHold as u8
     );
 
-    for (ts, raw) in [(86_000u64, 634u16), (87_000, 0xffff), (88_000, 643)] {
+    for (ts, raw) in [(89_000u64, 634u16), (90_000, 0xffff), (91_000, 643)] {
         let _ = eng.on_bus_events(
             &link.handle_rx(
                 roundtrip_msg(VipMessage::new(MSG_ATOD_RESPONSE_1, &raw.to_le_bytes())),
@@ -630,36 +632,36 @@ fn assert_post_drive_power_hold_and_reverse_defer(
         );
     }
     assert_eq!(eng.power.power_phase(), PowerPhase::PowerHold);
-    assert!(eng.snapshot(86_000).is_battery_fresh());
+    assert!(eng.snapshot(89_000).is_battery_fresh());
     assert_eq!(eng.power.low_voltage_streak(), 1);
 
     let _ = eng.on_bus_events(
         &link.handle_rx(
             roundtrip_msg(VipMessage::new(MSG_GPIO_STATUS, &[0, 1, 0, 1])),
-            88_500,
+            91_500,
         ),
-        88_500,
+        91_500,
     );
-    let _ = eng.tick(88_680);
-    assert!(eng.snapshot(88_680).is_reverse());
+    let _ = eng.tick(91_680);
+    assert!(eng.snapshot(91_680).is_reverse());
 
     let ss_out = eng.on_bus_events(
-        &link.handle_rx(roundtrip_msg(VipMessage::empty(MSG_SAFE_SHUTDOWN)), 88_800),
-        88_800,
+        &link.handle_rx(roundtrip_msg(VipMessage::empty(MSG_SAFE_SHUTDOWN)), 91_800),
+        91_800,
     );
     assert!(ss_out
         .hal_events
         .iter()
         .all(|e| !matches!(e, HalEvent::ShutdownRequested { .. })));
-    let (ack_deny, _) = eng.handle_command(HalCommand::PowerHold { hold: false }, 88_850);
+    let (ack_deny, _) = eng.handle_command(HalCommand::PowerHold { hold: false }, 91_850);
     assert_eq!(ack_deny.status, AckStatus::InhibitedByReverse);
 
     let rev_exit = eng.on_bus_events(
         &link.handle_rx(
             roundtrip_msg(VipMessage::new(MSG_GPIO_STATUS, &[0, 1, 0, 0])),
-            89_000,
+            92_000,
         ),
-        89_000,
+        92_000,
     );
     assert!(rev_exit.hal_events.iter().any(|e| matches!(
         e,
@@ -670,11 +672,11 @@ fn assert_post_drive_power_hold_and_reverse_defer(
     )));
     assert_eq!(eng.power.power_phase(), PowerPhase::Quiescing);
     assert_eq!(
-        eng.snapshot(89_000).power_phase,
+        eng.snapshot(92_000).power_phase,
         PowerPhase::Quiescing as u8
     );
 
-    let (ack_pd, pd_out) = eng.handle_command(HalCommand::PowerdownReady, 89_050);
+    let (ack_pd, pd_out) = eng.handle_command(HalCommand::PowerdownReady, 92_050);
     assert_eq!(ack_pd.status, AckStatus::Ok);
     let pd_frames: Vec<VipMessage> = pd_out
         .bus_tx
@@ -685,10 +687,10 @@ fn assert_post_drive_power_hold_and_reverse_defer(
     assert!(pd_frames.contains(&VipMessage::ascii_bool(MSG_POWER_HOLD, false)));
     assert_eq!(eng.power.power_phase(), PowerPhase::PoweringDown);
     assert_eq!(
-        eng.snapshot(89_050).power_phase,
+        eng.snapshot(92_050).power_phase,
         PowerPhase::PoweringDown as u8
     );
-    assert!(!eng.snapshot(89_050).is_power_hold_active());
+    assert!(!eng.snapshot(92_050).is_power_hold_active());
 }
 
 #[test]

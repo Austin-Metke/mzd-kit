@@ -256,8 +256,22 @@ impl PowerSupervisor {
         }
         let mut acts = self.on_acc_changed_with_reverse(false, now_ms, reverse_active);
         self.ignition = ignition;
-        if instant_acc_off && !self.client_hold_requested && !self.lifecycle.is_quiescing() {
-            if reverse_active {
+        if instant_acc_off && !self.lifecycle.is_quiescing() {
+            if self.client_hold_requested {
+                if reverse_active {
+                    if self.safe_shutdown.confirm_if_pending()
+                        || self.battery.is_fresh_critical(now_ms)
+                    {
+                        self.deferred_shutdown_reason = Some(ShutdownReason::LowVoltage);
+                    }
+                    if !self.hw_power_hold {
+                        self.hw_power_hold = true;
+                        acts.push(PowerAction::SetPowerHold(true));
+                    }
+                } else {
+                    acts.extend(self.enter_power_hold_or_quiesce(now_ms, now_ms));
+                }
+            } else if reverse_active {
                 self.deferred_shutdown_reason = Some(ShutdownReason::AccOff);
                 if !self.hw_power_hold {
                     self.hw_power_hold = true;
@@ -407,25 +421,13 @@ impl PowerSupervisor {
             started_ms,
             stealth_dark: was_stealth,
         };
-        if self.client_hold_requested {
-            if self.battery.is_fresh_critical(now_ms) || self.safe_shutdown.is_pending() {
-                self.safe_shutdown.confirm_if_pending();
-                if reverse_active {
-                    self.deferred_shutdown_reason = Some(ShutdownReason::LowVoltage);
-                } else {
-                    self.release_client_hold_state();
-                    actions.extend(self.begin_quiesce(ShutdownReason::LowVoltage, now_ms));
-                }
-            } else if !reverse_active {
-                self.lifecycle = PowerLifecycle::PowerHold {
-                    started_ms: now_ms,
-                    battery_anchor_ms: now_ms,
-                };
-                if !self.hw_power_hold {
-                    self.hw_power_hold = true;
-                    actions.push(PowerAction::SetPowerHold(true));
-                }
-            }
+        let _ = reverse_active;
+        // Preserve the full `ACC_OFF_DEBOUNCE_MS` (3 s) starter-crank ride-through even when
+        // `CmdPowerHold(true)` is pre-armed, keeping hardware power hold asserted so VIP does
+        // not drop power while waiting to enter `PowerHold` (anchored to `started_ms`).
+        if self.client_hold_requested && !self.hw_power_hold {
+            self.hw_power_hold = true;
+            actions.push(PowerAction::SetPowerHold(true));
         }
         actions
     }

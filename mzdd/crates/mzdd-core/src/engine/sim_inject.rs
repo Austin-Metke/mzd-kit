@@ -27,7 +27,7 @@ impl MzdCoreEngine {
         out: &mut EngineStepOutput,
     ) {
         let was_acc = self.power.acc_on();
-        let was_stealth_dark = self.power.is_stealth_dark();
+        let prev_display_mode = self.power.display_power_mode();
         let was_quiescing = self.power.is_quiescing();
         let rev = self.dual_rev.is_effective_reverse();
         let acts =
@@ -36,7 +36,7 @@ impl MzdCoreEngine {
         self.apply_power_actions(acts, now_ms, out);
         self.sync_audio_and_display_on_acc_transition(
             was_acc,
-            was_stealth_dark,
+            prev_display_mode,
             was_quiescing,
             now_ms,
             out,

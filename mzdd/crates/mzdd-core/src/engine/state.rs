@@ -385,13 +385,14 @@ impl MzdCoreEngine {
     }
 
     /// Effective hardware LVDS PWM gated strictly on post-DRM modeset (`0` until `CmdGuestReady`
-    /// or `DRM_FAILOVER`, and `0` immediately once ACC-OFF / LowVoltage quiesce begins unless
-    /// FMVSS 111 Reverse is engaged).
+    /// or `DRM_FAILOVER`, and `0` whenever `display_power_mode()` is not `Awake` (i.e. `PreWake`,
+    /// post-drive `PowerHold`, `Quiescing`, or `PoweringDown`) unless FMVSS 111 Reverse is
+    /// engaged).
     pub fn effective_lvds_pwm(&self) -> u16 {
         if !self.is_display_modeset_ready() {
             return 0;
         }
-        if self.power.is_quiescing() && !self.dual_rev.is_effective_reverse() {
+        if !self.power.display_power_mode().is_awake() && !self.dual_rev.is_effective_reverse() {
             return 0;
         }
         self.backlight.hardware_pwm()

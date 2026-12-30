@@ -171,6 +171,9 @@ SEED_PKGS=(
   hostapd:armhf
   wpasupplicant:armhf
   iw:armhf
+  iptables:armhf
+  ca-certificates
+  libcrypt1:armhf
   alsa-utils:armhf
   libasound2-data
   v4l-utils:armhf
@@ -184,7 +187,7 @@ seeds = list(sys.argv[1:])
 skip_prefixes = (
     "debconf", "dpkg", "perl", "init-system-helpers", "sysvinit", "systemd",
     "udev", "kmod", "adduser", "passwd", "base-passwd", "media-types",
-    "ca-certificates", "sensible-utils", "whiptail", "dialog", "lsof",
+    "openssl", "sensible-utils", "whiptail", "dialog", "lsof",
     "procps", "psmisc", "netbase", "lsb-base",
 )
 seen = set()
@@ -262,6 +265,42 @@ if [ ! -e /tmp/stage-root/usr/sbin/wpa_supplicant ] && [ -f /tmp/stage-root/sbin
   cp -f /tmp/stage-root/sbin/wpa_supplicant /tmp/stage-root/usr/sbin/wpa_supplicant
   chmod 755 /tmp/stage-root/usr/sbin/wpa_supplicant
 fi
+if [ ! -e /tmp/stage-root/usr/sbin/xtables-legacy-multi ] && [ -f /tmp/stage-root/sbin/xtables-legacy-multi ]; then
+  mkdir -p /tmp/stage-root/usr/sbin
+  cp -f /tmp/stage-root/sbin/xtables-legacy-multi /tmp/stage-root/usr/sbin/xtables-legacy-multi
+  chmod 755 /tmp/stage-root/usr/sbin/xtables-legacy-multi
+fi
+# Assemble deterministic Mozilla root CA bundle without running postinst update-ca-certificates.
+python3 - /tmp/stage-root << "CA_PYEOF"
+import os, sys
+
+root = sys.argv[1]
+moz_dir = os.path.join(root, "usr/share/ca-certificates/mozilla")
+if not os.path.isdir(moz_dir):
+    raise SystemExit(f"FAIL: missing ca-certificates mozilla dir: {moz_dir}")
+parts = []
+for fn in sorted(os.listdir(moz_dir)):
+    if not fn.endswith(".crt"):
+        continue
+    p = os.path.join(moz_dir, fn)
+    if os.path.islink(p) or not os.path.isfile(p):
+        continue
+    txt = open(p, "r", encoding="ascii", errors="strict").read().replace("\r\n", "\n").strip()
+    if "-----BEGIN CERTIFICATE-----" not in txt or "-----END CERTIFICATE-----" not in txt:
+        raise SystemExit(f"FAIL: malformed PEM certificate in {p}")
+    parts.append(txt)
+if len(parts) < 50:
+    raise SystemExit(f"FAIL: expected >= 50 Mozilla root CAs, found {len(parts)}")
+out_dir = os.path.join(root, "etc/ssl/certs")
+os.makedirs(out_dir, exist_ok=True)
+out_path = os.path.join(out_dir, "ca-certificates.crt")
+if os.path.lexists(out_path):
+    os.unlink(out_path)
+with open(out_path, "w", encoding="ascii", newline="\n") as fh:
+    fh.write("\n".join(parts) + "\n")
+os.chmod(out_path, 0o644)
+print(f"OK: assembled deterministic etc/ssl/certs/ca-certificates.crt ({len(parts)} certs, {os.path.getsize(out_path)} bytes)")
+CA_PYEOF
 
 echo "[3/4] Building deterministic BusyBox armhf initramfs.cpio.gz & staging public Debian firmware..."
 mkdir -p /tmp/bb-debs /tmp/bb-extract /tmp/bb-stage/bin
@@ -358,13 +397,22 @@ req_bins = [
     "usr/bin/iw",
     "usr/sbin/hostapd",
     "usr/sbin/wpa_supplicant",
+    "usr/sbin/xtables-legacy-multi",
     "usr/libexec/bluetooth/bluetoothd",
 ]
 req_config_groups = [
     ("usr/share/dbus-1/system.conf", "etc/dbus-1/system.conf"),
     ("etc/dbus-1/system.d/bluetooth.conf", "usr/share/dbus-1/system.d/bluetooth.conf"),
     ("usr/share/alsa/alsa.conf",),
+    ("etc/ssl/certs/ca-certificates.crt",),
 ]
+for xt_mod in ("libxt_standard.so", "libxt_conntrack.so", "libxt_state.so", "libxt_udp.so", "libxt_tcp.so"):
+    xt_found = any(
+        os.path.isfile(os.path.join(root, d, xt_mod))
+        for d in ("usr/lib/arm-linux-gnueabihf/xtables", "lib/arm-linux-gnueabihf/xtables")
+    )
+    if not xt_found:
+        raise SystemExit(f"FAIL: required Bookworm xtables plugin missing: {xt_mod}")
 for group in req_config_groups:
     if not any(os.path.isfile(os.path.join(root, rel)) for rel in group):
         raise SystemExit(f"FAIL: required Bookworm runtime config missing (tried {group})")
@@ -435,8 +483,9 @@ def verdefs(lib_path):
 
 libc_path = resolve_lib("libc.so.6")
 libstdcxx_path = resolve_lib("libstdc++.so.6")
-if not libc_path or not libstdcxx_path:
-    raise SystemExit("FAIL: missing libc.so.6 or libstdc++.so.6 in Bookworm armhf sysroot!")
+libcrypt_path = resolve_lib("libcrypt.so.1")
+if not libc_path or not libstdcxx_path or not libcrypt_path:
+    raise SystemExit("FAIL: missing libc.so.6, libstdc++.so.6, or libcrypt.so.1 in Bookworm armhf sysroot!")
 avail_vers = verdefs(libc_path) | verdefs(libstdcxx_path)
 
 visited = set()

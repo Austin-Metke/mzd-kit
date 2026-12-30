@@ -47,10 +47,10 @@ if [ ! -w /tmp ] || [ ! -w /var ] || [ -f /run/mzd-boot/p3-booted ]; then
     _is_mounted /var || mount -t tmpfs -o size=64M,mode=0755 tmpfs /var 2>/dev/null || true
     _is_mounted /mnt || mount -t tmpfs -o size=4M,mode=0755 tmpfs /mnt 2>/dev/null || true
 fi
-mkdir -p /dev/pts /dev/shm /run/mzd /run/mzd-init /run/mzd-boot /run/dbus /var/run/hostapd /var/lib/bluetooth /var/lib/greenlight/carplay /var/lib/mzd/guest /var/lib/misc /var/cache/mesa-shader-cache /tmp/mesa-shader-cache /mnt/cmuboot /mnt/liveusb /mnt/usb /mnt/p3-persist
+mkdir -p /dev/pts /dev/shm /run/mzd /run/mzd-init /run/mzd-boot /run/dbus /run/sshd /var/run/hostapd /var/lib/bluetooth /var/lib/greenlight/carplay /var/lib/mzd/guest /var/lib/mzd/diag-queue /var/lib/misc /var/cache/mesa-shader-cache /tmp/mesa-shader-cache /mnt/cmuboot /mnt/liveusb /mnt/usb /mnt/p3-persist
 chmod 750 /run/mzd 2>/dev/null || true
-chmod 700 /run/mzd-init /var/lib/bluetooth /var/lib/greenlight /var/lib/greenlight/carplay /var/lib/mzd /var/lib/mzd/guest /var/cache/mesa-shader-cache /tmp/mesa-shader-cache /mnt/p3-persist 2>/dev/null || true
-chmod 755 /mnt/cmuboot /mnt/liveusb /mnt/usb 2>/dev/null || true
+chmod 700 /run/mzd-init /var/lib/bluetooth /var/lib/greenlight /var/lib/greenlight/carplay /var/lib/mzd /var/lib/mzd/guest /var/lib/mzd/diag-queue /var/cache/mesa-shader-cache /tmp/mesa-shader-cache /mnt/p3-persist 2>/dev/null || true
+chmod 755 /run/sshd /mnt/cmuboot /mnt/liveusb /mnt/usb 2>/dev/null || true
 if [ ! -L /tmp/mzd-guest-logs ]; then
     mkdir -p /tmp/mzd-guest-logs 2>/dev/null || true
     chmod 755 /tmp/mzd-guest-logs 2>/dev/null || true

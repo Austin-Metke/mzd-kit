@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! LVDS Display MCU sleep-dark synchronization & atomic `/run/mzd/*` readiness markers.
 
+use mzdd_core::power::DisplayPowerMode;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
@@ -9,15 +10,15 @@ pub(crate) const GUEST_READY_MARKER_NAME: &str = "guest-ready";
 pub(crate) const REVERSE_EARLY_MARKER_NAME: &str = "reverse-early";
 
 /// Compute whether the LVDS Display MCU should be held in Stock SleepMode (mode 6, `PWM=0`):
-/// dark during BOTH Door-Open Stealth Pre-Wake (`stealth_dark`) and ACC-OFF / LowVoltage
-/// `quiescing`, overridden immediately whenever hardware/VIP Reverse is engaged (`FMVSS 111`).
+/// dark whenever `display_power_mode` is not `Awake` (Door-Open Stealth Pre-Wake, post-drive
+/// `PowerHold`, and ACC-OFF / LowVoltage `Quiescing`), overridden immediately whenever
+/// hardware/VIP Reverse is engaged (`FMVSS 111`).
 #[inline]
 pub(crate) fn compute_lvds_sleep_dark(
-    stealth_dark: bool,
-    quiescing: bool,
+    display_power_mode: DisplayPowerMode,
     eff_reverse: bool,
 ) -> bool {
-    (stealth_dark || quiescing) && !eff_reverse
+    !display_power_mode.is_awake() && !eff_reverse
 }
 
 /// Apply immediate LVDS blanking BEFORE `power_teardown` (`enter_quiesce` / `prepare_powerdown_diag`)

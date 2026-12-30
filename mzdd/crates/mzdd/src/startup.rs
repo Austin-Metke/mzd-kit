@@ -2,6 +2,7 @@
 //! Synchronous early hardware probing, `EngineConfig` assembly, and LVDS atomic handles for `mzdd`.
 
 use crate::cli::{resolve_guest_storage_config, resolve_two_stage_lifecycle_caps, CliArgs};
+use crate::lvds_sync::compute_lvds_sleep_dark;
 use crate::path_a::{
     cmdline_has_live_usb, cmdline_requests_skip_menu, is_p3_persist_active, path_a_p4_has_os_meta,
     query_p3_persist_avail_bytes, BOOT_MENU_RAN_MARKER, PATH_A_PERSIST_MNT,
@@ -40,7 +41,10 @@ impl LvdsAtomics {
     pub(crate) fn from_engine(engine: &MzdCoreEngine) -> Self {
         Self {
             desired_pwm: Arc::new(AtomicU16::new(engine.effective_lvds_pwm())),
-            stealth_dark: Arc::new(AtomicBool::new(engine.power.is_stealth_dark())),
+            stealth_dark: Arc::new(AtomicBool::new(compute_lvds_sleep_dark(
+                engine.power.display_power_mode(),
+                engine.dual_rev.is_effective_reverse(),
+            ))),
             wake_gen: Arc::new(AtomicU32::new(0)),
             sleep_on_stop: Arc::new(AtomicBool::new(false)),
         }

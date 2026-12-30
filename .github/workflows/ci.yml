@@ -75,6 +75,7 @@ jobs:
           for f in \
             bsp/mazda-gen1/init/init \
             bsp/mazda-gen1/init/drive-diag.sh \
+            bsp/mazda-gen1/init/mzd-wifi-ap.sh \
             bsp/mazda-gen1/layers/cprxd/etc/mzd/services.d/cprxd.sh; do
             shellcheck -S warning -x -P . -s sh "$f"
           done

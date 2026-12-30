@@ -434,14 +434,16 @@ fn genuine_safe_shutdown_and_park_fire_in_all_phases() {
         }]
     );
 
-    // 0x00E1 during post-drive PowerHold -> immediate LowVoltage.
+    // 0x00E1 during post-drive PowerHold (after 3 s AccOffDebounce) -> immediate LowVoltage.
     let mut p6 = PowerSupervisor::new(PowerConfig::default());
     let _ = p6.set_client_power_hold(true, 100);
     let _ = p6.on_battery_sample(12_600, 200, false);
     assert!(p6.on_gpio106_acc(false, 1_000, false).is_empty());
+    assert_eq!(p6.power_phase(), PowerPhase::AccOffDebounce);
+    assert!(p6.tick(1_000 + ACC_OFF_DEBOUNCE_MS, false).is_empty());
     assert_eq!(p6.power_phase(), PowerPhase::PowerHold);
     assert_eq!(
-        p6.on_safe_shutdown(1_500),
+        p6.on_safe_shutdown(4_500),
         vec![PowerAction::EmitShutdown {
             reason: ShutdownReason::LowVoltage,
             deadline_ms: GUEST_QUIESCE_BUDGET_MS,
@@ -614,7 +616,7 @@ fn door_unlock_blocked_in_prewake_power_hold_quiescing_powering_down_and_safe_sh
     assert!(pw.on_door_unlock(45_300).is_empty());
     assert_eq!(pw.power_phase(), PowerPhase::PoweringDown);
 
-    // 3. Post-drive PowerHold: door unlock cannot supersede PowerHold or enter StealthDark.
+    // 3. Post-drive PowerHold: door unlock cannot supersede AccOffDebounce (when armed) or PowerHold.
     let mut ph = PowerSupervisor::new(PowerConfig {
         prewake_enabled: true,
         prewake_timeout_ms: PREWAKE_DEFAULT_HOLD_MS,
@@ -622,8 +624,11 @@ fn door_unlock_blocked_in_prewake_power_hold_quiescing_powering_down_and_safe_sh
     });
     let _ = ph.set_client_power_hold(true, 1_000);
     let _ = ph.on_gpio106_acc(false, 2_000, false);
+    assert_eq!(ph.power_phase(), PowerPhase::AccOffDebounce);
+    assert!(ph.on_door_unlock(2_500).is_empty());
+    assert!(ph.tick(2_000 + ACC_OFF_DEBOUNCE_MS, false).is_empty());
     assert_eq!(ph.power_phase(), PowerPhase::PowerHold);
-    assert!(ph.on_door_unlock(3_000).is_empty());
+    assert!(ph.on_door_unlock(6_000).is_empty());
     assert_eq!(ph.power_phase(), PowerPhase::PowerHold);
     assert!(!ph.is_stealth_dark());
 
@@ -812,4 +817,93 @@ fn sim_door_unlock_rejects_power_hold_low_voltage_safe_shutdown_and_deferred_rev
     let _ = lv_reason.on_battery_sample(12_600, 450, false);
     assert!(!lv_reason.is_safe_shutdown_seen());
     assert!(lv_reason.on_sim_door_unlock(500).is_empty());
+}
+
+#[test]
+fn power_hold_rides_through_starter_crank_and_anchors_deadline_to_acc_off() {
+    // 1. Pre-armed CmdPowerHold(true) MUST still ride through a < 3 s starter-crank ACC drop
+    //    (including transient 0x00E1 + crank voltage dip) without entering PowerHold or blanking!
+    let mut crank = PowerSupervisor::new(PowerConfig::default());
+    let _ = crank.set_client_power_hold(true, 100);
+    let _ = crank.on_battery_sample(12_500, 200, false);
+    assert!(crank.on_gpio106_acc(false, 1_000, false).is_empty());
+    assert_eq!(crank.power_phase(), PowerPhase::AccOffDebounce);
+    assert_eq!(crank.display_power_mode(), DisplayPowerMode::Awake);
+    assert!(!crank.is_post_drive_hold_active());
+    assert!(crank.on_safe_shutdown(1_200).is_empty());
+    assert!(crank.on_battery_sample(11_400, 1_300, false).1.is_empty());
+    assert_eq!(crank.power_phase(), PowerPhase::AccOffDebounce);
+    assert!(crank.tick(2_100, false).is_empty());
+    let _ = crank.on_gpio106_acc(true, 2_200, false);
+    let _ = crank.on_battery_sample(14_100, 2_300, false);
+    assert_eq!(crank.power_phase(), PowerPhase::Running);
+    assert_eq!(crank.display_power_mode(), DisplayPowerMode::Awake);
+    assert_eq!(crank.safe_shutdown(), SafeShutdownLatch::None);
+
+    // 2. Genuine ACC OFF: transitions AccOffDebounce -> PowerHold at +3 s, with deadline anchored
+    //    strictly to acc_off_since_ms (t=10_000 -> expires at 60_000, NEVER 63_000!).
+    let mut p = PowerSupervisor::new(PowerConfig::default());
+    let _ = p.set_client_power_hold(true, 500);
+    let _ = p.on_battery_sample(12_600, 9_500, false);
+    assert!(p.on_gpio106_acc(false, 10_000, false).is_empty());
+    assert_eq!(p.power_phase(), PowerPhase::AccOffDebounce);
+    assert!(p.tick(10_000 + ACC_OFF_DEBOUNCE_MS - 1, false).is_empty());
+    assert_eq!(p.power_phase(), PowerPhase::AccOffDebounce);
+    assert!(p.tick(10_000 + ACC_OFF_DEBOUNCE_MS, false).is_empty());
+    assert_eq!(p.power_phase(), PowerPhase::PowerHold);
+    assert_eq!(p.display_power_mode(), DisplayPowerMode::Quiescing);
+    assert_eq!(p.acc_off_since_ms(), Some(10_000));
+    for t in [20_000u64, 30_000, 40_000, 50_000, 59_999] {
+        let _ = p.on_battery_sample(12_600, t, false);
+        assert!(p.tick(t, false).is_empty());
+        assert_eq!(p.power_phase(), PowerPhase::PowerHold);
+    }
+    assert_eq!(
+        p.tick(10_000 + u64::from(MAX_POWER_HOLD_MS), false),
+        vec![PowerAction::EmitShutdown {
+            reason: ShutdownReason::AccOff,
+            deadline_ms: GUEST_QUIESCE_BUDGET_MS,
+        }]
+    );
+    assert_eq!(p.power_phase(), PowerPhase::Quiescing);
+}
+
+#[test]
+fn power_hold_after_reverse_release_stays_anchored_to_acc_off_deadline() {
+    // Reverse held across ACC OFF for 15 s still anchors PowerHold deadline to acc_off_since_ms,
+    // and Reverse held >= 50 s exits straight to Quiescing(AccOff) on Reverse release.
+    let mut rev_mid = PowerSupervisor::new(PowerConfig::default());
+    let _ = rev_mid.set_client_power_hold(true, 100);
+    let _ = rev_mid.on_battery_sample(12_600, 9_500, true);
+    let _ = rev_mid.on_gpio106_acc(false, 10_000, true);
+    let _ = rev_mid.on_battery_sample(12_600, 24_500, true);
+    assert!(rev_mid.on_reverse_changed(false, 25_000).is_empty());
+    assert_eq!(rev_mid.power_phase(), PowerPhase::PowerHold);
+    assert_eq!(rev_mid.acc_off_since_ms(), Some(10_000));
+    for t in [35_000u64, 45_000, 55_000, 59_999] {
+        let _ = rev_mid.on_battery_sample(12_600, t, false);
+        assert!(rev_mid.tick(t, false).is_empty());
+        assert_eq!(rev_mid.power_phase(), PowerPhase::PowerHold);
+    }
+    assert_eq!(
+        rev_mid.tick(10_000 + u64::from(MAX_POWER_HOLD_MS), false),
+        vec![PowerAction::EmitShutdown {
+            reason: ShutdownReason::AccOff,
+            deadline_ms: GUEST_QUIESCE_BUDGET_MS,
+        }]
+    );
+
+    let mut rev_over = PowerSupervisor::new(PowerConfig::default());
+    let _ = rev_over.set_client_power_hold(true, 100);
+    let _ = rev_over.on_battery_sample(12_600, 9_500, true);
+    let _ = rev_over.on_gpio106_acc(false, 10_000, true);
+    let _ = rev_over.on_battery_sample(12_600, 64_500, true);
+    assert_eq!(
+        rev_over.on_reverse_changed(false, 65_000),
+        vec![PowerAction::EmitShutdown {
+            reason: ShutdownReason::AccOff,
+            deadline_ms: GUEST_QUIESCE_BUDGET_MS,
+        }]
+    );
+    assert_eq!(rev_over.power_phase(), PowerPhase::Quiescing);
 }

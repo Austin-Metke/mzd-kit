@@ -100,7 +100,7 @@ GREENLIGHT_KEXEC_MODE="${GREENLIGHT_KEXEC_MODE:-staged}"
 GREENLIGHT_INITRAMFS_COMPRESS="${GREENLIGHT_INITRAMFS_COMPRESS:-none}"
 GREENLIGHT_KEXEC_MAX_BYTES="${GREENLIGHT_KEXEC_MAX_BYTES:-12435456}"
 GREENLIGHT_SYSROOT_PROFILE="${GREENLIGHT_SYSROOT_PROFILE:-bookworm}"
-GREENLIGHT_STAGE_POSTDRIVE_STA="${GREENLIGHT_STAGE_POSTDRIVE_STA:-0}"
+GREENLIGHT_STAGE_POSTDRIVE_STA="${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}"
 GREENLIGHT_FASTBOOT_PROFILE="${GREENLIGHT_FASTBOOT_PROFILE:-0}"
 GREENLIGHT_KERNEL_COMP="${GREENLIGHT_KERNEL_COMP:-lz4}"
 INCLUDE_ETNAVIV="${INCLUDE_ETNAVIV:-1}"
@@ -147,6 +147,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --with-postdrive-sta) GREENLIGHT_STAGE_POSTDRIVE_STA=1 ;;
+    --no-postdrive-sta) GREENLIGHT_STAGE_POSTDRIVE_STA=0 ;;
     --fastboot-emmc-boot1) GREENLIGHT_FASTBOOT_PROFILE=1 ;;
     --allow-no-proprietary-firmware) MZD_ALLOW_NO_PROPRIETARY_FIRMWARE=1 ;;
     --option-a2-bin)
@@ -352,7 +353,7 @@ while [ $# -gt 0 ]; do
       ;;
     -h|--help)
       cat <<EOF
-Usage: $(basename "$0") [--check-deps] [--bench] [--fastboot-emmc-boot1] [--kernel-comp lz4|gzip] [--sysroot-profile bookworm|trixie] [--with-postdrive-sta] [--boot-cmdline-extra <STR>]
+Usage: $(basename "$0") [--check-deps] [--bench] [--fastboot-emmc-boot1] [--kernel-comp lz4|gzip] [--sysroot-profile bookworm|trixie] [--with-postdrive-sta|--no-postdrive-sta] [--boot-cmdline-extra <STR>]
 
 Options:
   --check-deps                 Verify all required Docker images, volumes, and host blobs without building.
@@ -387,9 +388,11 @@ Options:
   --sysroot-profile <PROFILE>  Userspace sysroot & Mesa profile: 'bookworm' (default, v1.0 baseline:
                                Debian 12 + Mesa 22.3.6) or 'trixie' (opt-in Post-1.0 evergreen:
                                Debian 13 armhf + lean Mesa 26.x/25.x direct-Gallium; Issue #34).
-  --with-postdrive-sta         Opt-in Post-1.0 (#4) STA/OTA overlay staging: stages wpa_supplicant,
-                               iptables (+ xtables conntrack/state plugins), curl, ca-certificates.crt,
-                               greenlight-sync, and greenlight-mazda-atod (default OFF for v1.0 baseline).
+  --with-postdrive-sta         Stage lean post-drive STA and OpenSSH server tools (default ON):
+                               slim wpa_supplicant, iptables-legacy + 5 xtables plugins, ca-certificates.crt,
+                               and opt-in --without-openssl OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen,
+                               sftp-server, scp; User CA cert capable, never auto-started at boot).
+  --no-postdrive-sta           Omit post-drive STA and OpenSSH server tools from initramfs.
   --boot-cmdline-extra <STR>   Append extra validated tokens to built DTB /chosen/bootargs (e.g. greenlight.tz=...).
   -h, --help                   Show this help message.
 

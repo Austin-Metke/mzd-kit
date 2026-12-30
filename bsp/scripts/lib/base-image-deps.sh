@@ -23,6 +23,7 @@ check_deps() {
   echo "  GREENLIGHT_FASTBOOT_PROFILE   = $GREENLIGHT_FASTBOOT_PROFILE"
   echo "  GREENLIGHT_KERNEL_COMP        = $GREENLIGHT_KERNEL_COMP"
   echo "  GREENLIGHT_SYSROOT_PROFILE    = $GREENLIGHT_SYSROOT_PROFILE"
+  echo "  GREENLIGHT_STAGE_POSTDRIVE_STA= $GREENLIGHT_STAGE_POSTDRIVE_STA"
   echo "  MZD_CARRIER_BIN               = ${MZD_CARRIER_BIN:-<build from source>}"
   echo "  GREENLIGHT_ENABLE_OPENH264    = $GREENLIGHT_ENABLE_OPENH264"
   echo "  INCLUDE_ETNAVIV               = $INCLUDE_ETNAVIV"
@@ -80,6 +81,10 @@ check_deps() {
   case "$INCLUDE_SLIM_RADIO" in
     0|1) ;;
     *) report_miss "INCLUDE_SLIM_RADIO=$INCLUDE_SLIM_RADIO (expected 0 or 1)" ;;
+  esac
+  case "$GREENLIGHT_STAGE_POSTDRIVE_STA" in
+    0|1) ;;
+    *) report_miss "GREENLIGHT_STAGE_POSTDRIVE_STA=$GREENLIGHT_STAGE_POSTDRIVE_STA (expected 0 or 1)" ;;
   esac
   if [ -n "$MZD_CARRIER_BIN" ]; then
     if [ -f "$MZD_CARRIER_BIN" ] && [ ! -L "$MZD_CARRIER_BIN" ]; then
@@ -246,6 +251,7 @@ A2_ELF_PYEOF
     "bsp/mazda-gen1/init/lib-runtime-persist.sh" \
     "bsp/mazda-gen1/init/lib-runtime-storage.sh" \
     "bsp/mazda-gen1/init/lib-runtime-wifi.sh" \
+    "bsp/mazda-gen1/init/mzd-wifi-ap.sh" \
     "bsp/daemons/mzd-vpu/mzd_vpu.cpp" \
     "bsp/daemons/mzd-cam/mzd_cam.c"; do
     if [ -f "$REPO_DIR/$rel" ]; then

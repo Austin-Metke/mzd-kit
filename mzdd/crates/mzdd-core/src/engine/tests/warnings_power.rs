@@ -1084,7 +1084,11 @@ fn evt_power_emits_on_power_hold_and_reverse_quiescing_phase_transitions() {
     );
 
     let mut tick_out = EngineStepOutput::default();
-    eng_hold.tick_power(1_200, false, &mut tick_out);
+    eng_hold.tick_power(
+        1_000 + crate::power::ACC_OFF_DEBOUNCE_MS,
+        false,
+        &mut tick_out,
+    );
     assert_eq!(
         eng_hold.power.power_phase(),
         crate::power::PowerPhase::PowerHold
@@ -1143,7 +1147,7 @@ fn evt_power_emits_on_power_hold_and_reverse_quiescing_phase_transitions() {
         eng_rev_hold.power.power_phase(),
         crate::power::PowerPhase::AccOffDebounce
     );
-    let rev_off = eng_rev_hold.on_gpio43_edge(false, 1_200);
+    let rev_off = eng_rev_hold.on_gpio43_edge(false, 1_000 + crate::power::ACC_OFF_DEBOUNCE_MS);
     assert_eq!(
         eng_rev_hold.power.power_phase(),
         crate::power::PowerPhase::PowerHold
@@ -1160,6 +1164,61 @@ fn evt_power_emits_on_power_hold_and_reverse_quiescing_phase_transitions() {
         "Reverse disengage with client_hold_requested must emit EvtPower(PowerHold/Quiescing): {:?}",
         rev_off.hal_events
     );
+}
+
+#[test]
+fn power_hold_sleeps_lvds_and_wakes_cleanly_on_acc_on_or_fmvss_reverse() {
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+    let _ = eng.on_guest_count_changed(1, 10);
+    let _ = eng.handle_command(
+        HalCommand::GuestReady {
+            caps: mzd_protocol::GUEST_CAP_REVERSE_RENDER,
+        },
+        20,
+    );
+    let _ = eng.handle_command(HalCommand::PowerHold { hold: true }, 100);
+    let day_pwm = eng.effective_lvds_pwm();
+    assert!(day_pwm > 0, "GuestReady must enable non-zero LVDS PWM");
+
+    // 1. ACC OFF enters AccOffDebounce: display stays Awake with non-zero PWM during 3 s crank window.
+    let acc_off = eng.on_gpio106_acc(false, 1_000);
+    assert_eq!(
+        eng.power.power_phase(),
+        crate::power::PowerPhase::AccOffDebounce
+    );
+    assert_eq!(eng.power.display_power_mode(), DisplayPowerMode::Awake);
+    assert_eq!(eng.effective_lvds_pwm(), day_pwm);
+    assert!(acc_off.desired_pwm.is_none());
+
+    // 2. At +3 s debounce expiry, PowerHold starts and sleeps LVDS (`PWM=0`, `DisplayPowerMode::Quiescing`).
+    let hold_tick = eng.tick(1_000 + crate::power::ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(eng.power.power_phase(), crate::power::PowerPhase::PowerHold);
+    assert_eq!(eng.power.display_power_mode(), DisplayPowerMode::Quiescing);
+    assert_eq!(hold_tick.desired_pwm, Some(0));
+    assert_eq!(eng.effective_lvds_pwm(), 0);
+
+    // 3. FMVSS 111 Reverse engaged during PowerHold wakes LVDS immediately.
+    let rev_on = eng.on_gpio43_edge(true, 5_000);
+    assert!(
+        eng.effective_lvds_pwm() >= crate::backlight::REVERSE_MIN_DAY_PWM,
+        "FMVSS 111 Reverse must override PowerHold LVDS sleep"
+    );
+    assert!(rev_on.lvds_wake_requested);
+    assert!(rev_on.desired_pwm.unwrap_or(0) >= crate::backlight::REVERSE_MIN_DAY_PWM);
+
+    // 4. Releasing Reverse during PowerHold returns LVDS immediately to PWM=0 sleep.
+    let rev_off = eng.on_gpio43_edge(false, 6_000);
+    assert_eq!(eng.power.power_phase(), crate::power::PowerPhase::PowerHold);
+    assert_eq!(eng.effective_lvds_pwm(), 0);
+    assert_eq!(rev_off.desired_pwm, Some(0));
+
+    // 5. ACC ON during PowerHold restores Running + Awake + non-zero PWM + explicit lvds_wake_requested!
+    let acc_on = eng.on_gpio106_acc(true, 7_000);
+    assert_eq!(eng.power.power_phase(), crate::power::PowerPhase::Running);
+    assert_eq!(eng.power.display_power_mode(), DisplayPowerMode::Awake);
+    assert!(acc_on.lvds_wake_requested);
+    assert_eq!(acc_on.desired_pwm, Some(day_pwm));
+    assert_eq!(eng.effective_lvds_pwm(), day_pwm);
 }
 
 #[test]

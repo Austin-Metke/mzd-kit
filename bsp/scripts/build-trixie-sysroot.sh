@@ -157,6 +157,9 @@ SEED_PKGS=(
   hostapd:armhf
   wpasupplicant:armhf
   iw:armhf
+  iptables:armhf
+  ca-certificates
+  libcrypt1:armhf
   alsa-utils:armhf
   libasound2-data
   v4l-utils:armhf
@@ -168,7 +171,7 @@ import subprocess, sys
 
 seeds = list(sys.argv[1:])
 # Resolve transitive PreDepends + Depends for armhf (filtering non-runtime / docs / init scripts)
-skip_prefixes = ("debconf", "dpkg", "perl", "init-system-helpers", "sysvinit", "systemd", "udev", "kmod", "adduser", "passwd", "base-passwd", "media-types", "ca-certificates", "sensible-utils", "whiptail", "dialog", "lsof", "procps", "psmisc", "netbase", "lsb-base")
+skip_prefixes = ("debconf", "dpkg", "perl", "init-system-helpers", "sysvinit", "systemd", "udev", "kmod", "adduser", "passwd", "base-passwd", "media-types", "openssl", "sensible-utils", "whiptail", "dialog", "lsof", "procps", "psmisc", "netbase", "lsb-base")
 seen = set()
 queue = list(seeds)
 resolved = []
@@ -230,6 +233,35 @@ if [ -d /tmp/stage-root/usr/lib/arm-linux-gnueabihf ] && [ ! -e /tmp/stage-root/
   mkdir -p /tmp/stage-root/lib
   ln -s ../usr/lib/arm-linux-gnueabihf /tmp/stage-root/lib/arm-linux-gnueabihf
 fi
+python3 - /tmp/stage-root << "CA_PYEOF"
+import os, sys
+
+root = sys.argv[1]
+moz_dir = os.path.join(root, "usr/share/ca-certificates/mozilla")
+if not os.path.isdir(moz_dir):
+    raise SystemExit(f"FAIL: missing ca-certificates mozilla dir: {moz_dir}")
+parts = []
+for fn in sorted(os.listdir(moz_dir)):
+    if not fn.endswith(".crt"):
+        continue
+    p = os.path.join(moz_dir, fn)
+    if os.path.islink(p) or not os.path.isfile(p):
+        continue
+    txt = open(p, "r", encoding="ascii", errors="strict").read().replace("\r\n", "\n").strip()
+    if "-----BEGIN CERTIFICATE-----" not in txt or "-----END CERTIFICATE-----" not in txt:
+        raise SystemExit(f"FAIL: malformed PEM certificate in {p}")
+    parts.append(txt)
+if len(parts) < 50:
+    raise SystemExit(f"FAIL: expected >= 50 Mozilla root CAs, found {len(parts)}")
+out_dir = os.path.join(root, "etc/ssl/certs")
+os.makedirs(out_dir, exist_ok=True)
+out_path = os.path.join(out_dir, "ca-certificates.crt")
+if os.path.lexists(out_path):
+    os.unlink(out_path)
+with open(out_path, "w", encoding="ascii", newline="\n") as fh:
+    fh.write("\n".join(parts) + "\n")
+os.chmod(out_path, 0o644)
+CA_PYEOF
 
 echo "[3/3] Verifying fail-closed DT_NEEDED + VERNEED closure across all CMU runtime binaries..."
 python3 - << "PYEOF"
@@ -247,6 +279,7 @@ req_bins = [
     "usr/bin/iw",
     "usr/sbin/hostapd",
     "usr/sbin/wpa_supplicant",
+    "usr/sbin/xtables-legacy-multi",
     "usr/libexec/bluetooth/bluetoothd",
 ]
 
@@ -254,11 +287,19 @@ req_configs = [
     "usr/share/dbus-1/system.conf",
     "usr/share/dbus-1/system.d/bluetooth.conf",
     "usr/share/alsa/alsa.conf",
+    "etc/ssl/certs/ca-certificates.crt",
 ]
 for rel in req_configs:
     p = os.path.join(root, rel)
     if not os.path.isfile(p):
         raise SystemExit(f"FAIL: required Trixie runtime config missing: {rel}")
+for xt_mod in ("libxt_standard.so", "libxt_conntrack.so", "libxt_state.so", "libxt_udp.so", "libxt_tcp.so"):
+    xt_found = any(
+        os.path.isfile(os.path.join(root, d, xt_mod))
+        for d in ("usr/lib/arm-linux-gnueabihf/xtables", "lib/arm-linux-gnueabihf/xtables")
+    )
+    if not xt_found:
+        raise SystemExit(f"FAIL: required Trixie xtables plugin missing: {xt_mod}")
 
 search_dirs = [
     os.path.join(root, "usr/lib/arm-linux-gnueabihf"),
@@ -333,6 +374,8 @@ def get_verneed(path):
         if nm and cur_file: reqs.append((cur_file, nm.group(1)))
     return reqs
 
+if resolve_lib("libcrypt.so.1") is None:
+    raise SystemExit("FAIL: missing libcrypt.so.1 in Trixie armhf sysroot!")
 queue = [p for _, p in resolved_bins]
 visited = set()
 lib_paths = {}

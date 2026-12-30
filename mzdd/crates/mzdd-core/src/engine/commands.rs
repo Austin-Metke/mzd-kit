@@ -383,9 +383,14 @@ impl MzdCoreEngine {
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) -> HalAck {
+        let prev_display_mode = self.power.display_power_mode();
         match self.power.set_client_power_hold_checked(hold, now_ms, rev) {
             Ok(acts) => {
                 self.apply_power_actions(acts, now_ms, out);
+                if prev_display_mode.is_awake() && !self.power.display_power_mode().is_awake() {
+                    out.desired_pwm = Some(self.effective_lvds_pwm());
+                    self.sync_camera_power(now_ms, out);
+                }
                 out.hal_events.push(self.power.to_hal_event(now_ms));
                 ok_ack("power hold updated", false)
             }

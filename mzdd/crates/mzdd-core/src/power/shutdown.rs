@@ -32,8 +32,7 @@ impl PowerSupervisor {
                 | PowerLifecycle::Quiescing { .. }
                 | PowerLifecycle::PoweringDown { .. } => true,
                 PowerLifecycle::AccOffDebounce { started_ms, .. } => {
-                    self.client_hold_requested
-                        || now_ms.saturating_sub(started_ms) >= ACC_OFF_DEBOUNCE_MS
+                    now_ms.saturating_sub(started_ms) >= ACC_OFF_DEBOUNCE_MS
                 }
                 PowerLifecycle::Running => false,
             };
@@ -73,17 +72,17 @@ impl PowerSupervisor {
         if hold {
             self.client_hold_requested = true;
             if !self.acc_on && !reverse_active && !self.lifecycle.is_quiescing() {
-                if self.safe_shutdown.confirm_if_pending() || self.battery.is_fresh_critical(now_ms)
+                if let PowerLifecycle::AccOffDebounce { started_ms, .. } = self.lifecycle {
+                    if now_ms.saturating_sub(started_ms) >= ACC_OFF_DEBOUNCE_MS {
+                        actions.extend(self.enter_power_hold_or_quiesce(now_ms, started_ms));
+                        return Ok(actions);
+                    }
+                } else if self.safe_shutdown.confirm_if_pending()
+                    || self.battery.is_fresh_critical(now_ms)
                 {
                     self.release_client_hold_state();
                     actions.extend(self.begin_quiesce(ShutdownReason::LowVoltage, now_ms));
                     return Ok(actions);
-                }
-                if matches!(self.lifecycle, PowerLifecycle::AccOffDebounce { .. }) {
-                    self.lifecycle = PowerLifecycle::PowerHold {
-                        started_ms: now_ms,
-                        battery_anchor_ms: now_ms,
-                    };
                 }
             }
             actions.extend(self.ensure_hw_power_hold_if(true));
@@ -199,14 +198,12 @@ impl PowerSupervisor {
         if let Some(ss_actions) = self.resolve_pending_safe_shutdown(now_ms, false) {
             return ss_actions;
         }
-        if !self.acc_on
-            && self.client_hold_requested
-            && matches!(self.lifecycle, PowerLifecycle::AccOffDebounce { .. })
-        {
-            self.lifecycle = PowerLifecycle::PowerHold {
-                started_ms: now_ms,
-                battery_anchor_ms: now_ms,
-            };
+        if !self.acc_on && self.client_hold_requested {
+            if let PowerLifecycle::AccOffDebounce { started_ms, .. } = self.lifecycle {
+                if now_ms.saturating_sub(started_ms) >= ACC_OFF_DEBOUNCE_MS {
+                    return self.enter_power_hold_or_quiesce(now_ms, started_ms);
+                }
+            }
         }
         Vec::new()
     }
@@ -317,27 +314,41 @@ impl PowerSupervisor {
     }
 
     fn tick_acc_off_debounce(&mut self, now_ms: u64, started_ms: u64) -> Vec<PowerAction> {
-        if self.acc_on {
+        if self.acc_on || now_ms.saturating_sub(started_ms) < ACC_OFF_DEBOUNCE_MS {
             return Vec::new();
         }
         if self.client_hold_requested {
-            self.lifecycle = PowerLifecycle::PowerHold {
-                started_ms: now_ms,
-                battery_anchor_ms: now_ms,
-            };
-            return self.tick_power_hold(now_ms, now_ms, now_ms);
+            return self.enter_power_hold_or_quiesce(now_ms, started_ms);
         }
-        if now_ms.saturating_sub(started_ms) >= ACC_OFF_DEBOUNCE_MS {
-            let reason = if self.safe_shutdown.confirm_if_pending()
-                || self.battery.is_fresh_critical(now_ms)
-            {
+        let reason =
+            if self.safe_shutdown.confirm_if_pending() || self.battery.is_fresh_critical(now_ms) {
                 ShutdownReason::LowVoltage
             } else {
                 ShutdownReason::AccOff
             };
-            return self.begin_quiesce(reason, now_ms);
+        self.begin_quiesce(reason, now_ms)
+    }
+
+    /// Enter post-drive `PowerHold` strictly anchored to `acc_off_started_ms` (so total ACC-OFF
+    /// elapsed time never exceeds `MAX_POWER_HOLD_MS` / `UNCALIBRATED_POWER_HOLD_MS` inside
+    /// Renesas VIP's `53 s` power-cut ceiling), or fail closed directly into `Quiescing` if
+    /// `0x00E1` / critical battery / elapsed hold cap has already tripped.
+    pub(super) fn enter_power_hold_or_quiesce(
+        &mut self,
+        now_ms: u64,
+        acc_off_started_ms: u64,
+    ) -> Vec<PowerAction> {
+        if self.safe_shutdown.confirm_if_pending() || self.battery.is_fresh_critical(now_ms) {
+            self.release_client_hold_state();
+            return self.begin_quiesce(ShutdownReason::LowVoltage, now_ms);
         }
-        Vec::new()
+        self.lifecycle = PowerLifecycle::PowerHold {
+            started_ms: acc_off_started_ms,
+            battery_anchor_ms: acc_off_started_ms,
+        };
+        let mut actions = self.ensure_hw_power_hold_if(true);
+        actions.extend(self.tick_power_hold(now_ms, acc_off_started_ms, acc_off_started_ms));
+        actions
     }
 
     /// Single SSOT expiry resolver for crank-debounced VIP `0x00E1` across `on_reverse_changed`,

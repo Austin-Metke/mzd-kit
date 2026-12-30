@@ -599,8 +599,14 @@ fn post_drive_power_hold_driving_guard_and_uncalibrated_cap_over_mzd_api() {
     assert!(b.snap().is_acc_on());
     assert!(b.drain_hal_events().is_empty());
 
-    // Now turn ACC OFF at t=125_000 (uncalibrated: no battery sample seen) -> 45 s conservative cap!
+    // Now turn ACC OFF at t=125_000 (uncalibrated: no battery sample seen): rides through
+    // 3 s AccOffDebounce, then enters PowerHold anchored strictly to t=125_000 (45 s total cap)!
     b.send_bus(&[HwBusEvent::AccChanged(false)], 125_000);
+    assert_eq!(
+        b.server.engine.power.power_phase(),
+        PowerPhase::AccOffDebounce
+    );
+    b.tick(125_000 + ACC_OFF_DEBOUNCE_MS);
     assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
     assert!(b.server.engine.power.is_post_drive_hold_active());
     assert_eq!(b.snap().power_phase, PowerPhase::PowerHold as u8);
@@ -633,94 +639,100 @@ fn post_drive_power_hold_driving_guard_and_uncalibrated_cap_over_mzd_api() {
 }
 
 #[test]
-fn post_drive_power_hold_low_voltage_hysteresis_and_critical_cutoff_over_mzd_api() {
+fn post_drive_power_hold_low_voltage_hysteresis_over_mzd_api() {
     // Calibrated ATOD: sustained low-V (<11.9V x2) + 150mV hysteresis + implausible CAN SNA guard!
-    {
-        let mut b = FakeHwBench::new("pwr-hyst", true);
-        let (ack, _) = b.send_cmd(HalCommand::PowerHold { hold: true }, 100);
-        assert_eq!(ack.status, AckStatus::Ok);
-        b.send_bus(&[HwBusEvent::BatteryMv(12_600)], 200);
-        assert_eq!(b.snap().battery_mv, 12_600);
-        assert!(b.snap().is_battery_fresh());
-        b.send_bus(&[HwBusEvent::AccChanged(false)], 1_000);
-        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
-        let _ = b.drain_hal_events();
+    let mut b = FakeHwBench::new("pwr-hyst", true);
+    let (ack, _) = b.send_cmd(HalCommand::PowerHold { hold: true }, 100);
+    assert_eq!(ack.status, AckStatus::Ok);
+    b.send_bus(&[HwBusEvent::BatteryMv(12_600)], 200);
+    assert_eq!(b.snap().battery_mv, 12_600);
+    assert!(b.snap().is_battery_fresh());
+    b.send_bus(&[HwBusEvent::AccChanged(false)], 1_000);
+    assert_eq!(
+        b.server.engine.power.power_phase(),
+        PowerPhase::AccOffDebounce
+    );
+    b.tick(1_000 + ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
+    let _ = b.drain_hal_events();
 
-        // Sample 1 below 11.9 V -> streak=1, stays holding
-        b.send_bus(&[HwBusEvent::BatteryMv(11_820)], 2_000);
-        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
+    // Sample 1 below 11.9 V -> streak=1, stays holding
+    b.send_bus(&[HwBusEvent::BatteryMv(11_820)], 5_000);
+    assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
+    assert_eq!(b.server.engine.power.low_voltage_streak(), 1);
+    assert!(!has_shutdown(
+        &b.drain_hal_events(),
+        ShutdownReason::LowVoltage
+    ));
+
+    // Ripple at 12_049 mV (< 11_900 + 150) MUST NOT clear low_voltage_streak!
+    b.send_bus(
+        &[HwBusEvent::BatteryMv(
+            LOW_BATTERY_CUTOFF_MV + LOW_BATTERY_HYSTERESIS_MV - 1,
+        )],
+        6_000,
+    );
+    assert_eq!(b.server.engine.power.low_voltage_streak(), 1);
+
+    // Implausible readings (0, 4_999, 20_001, 65_535 CAN SNA) MUST fail closed & keep streak=1!
+    for bogus in [0u16, 4_999, 20_001, 65_535] {
+        b.send_bus(&[HwBusEvent::BatteryMv(bogus)], 7_000);
         assert_eq!(b.server.engine.power.low_voltage_streak(), 1);
-        assert!(!has_shutdown(
-            &b.drain_hal_events(),
-            ShutdownReason::LowVoltage
-        ));
-
-        // Ripple at 12_049 mV (< 11_900 + 150) MUST NOT clear low_voltage_streak!
-        b.send_bus(
-            &[HwBusEvent::BatteryMv(
-                LOW_BATTERY_CUTOFF_MV + LOW_BATTERY_HYSTERESIS_MV - 1,
-            )],
-            3_000,
-        );
-        assert_eq!(b.server.engine.power.low_voltage_streak(), 1);
-
-        // Implausible readings (0, 4_999, 20_001, 65_535 CAN SNA) MUST fail closed & keep streak=1!
-        for bogus in [0u16, 4_999, 20_001, 65_535] {
-            b.send_bus(&[HwBusEvent::BatteryMv(bogus)], 4_000);
-            assert_eq!(b.server.engine.power.low_voltage_streak(), 1);
-            assert_ne!(b.snap().battery_mv, bogus);
-        }
-
-        // Recovery >= 12_050 mV DOES clear streak to 0!
-        b.send_bus(
-            &[HwBusEvent::BatteryMv(
-                LOW_BATTERY_CUTOFF_MV + LOW_BATTERY_HYSTERESIS_MV,
-            )],
-            5_000,
-        );
-        assert_eq!(b.server.engine.power.low_voltage_streak(), 0);
-        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
-        let _ = b.drain_hal_events();
-
-        // Two genuine dips below 11.9 V -> immediate LowVoltage shutdown!
-        b.send_bus(&[HwBusEvent::BatteryMv(11_850)], 6_000);
-        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
-        let _ = b.drain_hal_events();
-        b.send_bus(&[HwBusEvent::BatteryMv(11_810)], 7_000);
-        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
-        assert!(has_shutdown(
-            &b.drain_hal_events(),
-            ShutdownReason::LowVoltage
-        ));
+        assert_ne!(b.snap().battery_mv, bogus);
     }
 
+    // Recovery >= 12_050 mV DOES clear streak to 0!
+    b.send_bus(
+        &[HwBusEvent::BatteryMv(
+            LOW_BATTERY_CUTOFF_MV + LOW_BATTERY_HYSTERESIS_MV,
+        )],
+        8_000,
+    );
+    assert_eq!(b.server.engine.power.low_voltage_streak(), 0);
+    assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
+    let _ = b.drain_hal_events();
+
+    // Two genuine dips below 11.9 V -> immediate LowVoltage shutdown!
+    b.send_bus(&[HwBusEvent::BatteryMv(11_850)], 9_000);
+    assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
+    let _ = b.drain_hal_events();
+    b.send_bus(&[HwBusEvent::BatteryMv(11_810)], 10_000);
+    assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
+    assert!(has_shutdown(
+        &b.drain_hal_events(),
+        ShutdownReason::LowVoltage
+    ));
+}
+
+#[test]
+fn post_drive_power_hold_critical_cutoff_over_mzd_api() {
     // Single-sample critical cutoff (<= 11.5 V) across PowerHold & Quiescing!
-    {
-        let mut b = FakeHwBench::new("pwr-crit", true);
-        let _ = b.send_cmd(HalCommand::PowerHold { hold: true }, 100);
-        b.send_bus(&[HwBusEvent::BatteryMv(12_500)], 200);
-        b.send_bus(&[HwBusEvent::AccChanged(false)], 1_000);
-        let _ = b.drain_hal_events();
+    let mut b = FakeHwBench::new("pwr-crit", true);
+    let _ = b.send_cmd(HalCommand::PowerHold { hold: true }, 100);
+    b.send_bus(&[HwBusEvent::BatteryMv(12_500)], 200);
+    b.send_bus(&[HwBusEvent::AccChanged(false)], 1_000);
+    b.tick(1_000 + ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
+    let _ = b.drain_hal_events();
 
-        // Single critical reading immediately ends hold -> Quiescing(LowVoltage)
-        b.send_bus(&[HwBusEvent::BatteryMv(CRITICAL_BATTERY_MV)], 2_000);
-        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
-        assert!(has_shutdown(
-            &b.drain_hal_events(),
-            ShutdownReason::LowVoltage
-        ));
+    // Single critical reading immediately ends hold -> Quiescing(LowVoltage)
+    b.send_bus(&[HwBusEvent::BatteryMv(CRITICAL_BATTERY_MV)], 5_000);
+    assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
+    assert!(has_shutdown(
+        &b.drain_hal_events(),
+        ShutdownReason::LowVoltage
+    ));
 
-        // Second critical reading while Quiescing immediately drops PowerHold + signals PowerdownReady!
-        let crit_q = b.send_bus(&[HwBusEvent::BatteryMv(11_400)], 2_050);
-        assert!(crit_q.bus_tx.contains(&HwBusCommand::PowerdownReady));
-        assert!(crit_q.bus_tx.contains(&HwBusCommand::PowerHold(false)));
-        assert_eq!(
-            b.server.engine.power.power_phase(),
-            PowerPhase::PoweringDown
-        );
-        assert_eq!(b.snap().power_phase, PowerPhase::PoweringDown as u8);
-        assert!(!b.snap().is_power_hold_active());
-    }
+    // Second critical reading while Quiescing immediately drops PowerHold + signals PowerdownReady!
+    let crit_q = b.send_bus(&[HwBusEvent::BatteryMv(11_400)], 5_050);
+    assert!(crit_q.bus_tx.contains(&HwBusCommand::PowerdownReady));
+    assert!(crit_q.bus_tx.contains(&HwBusCommand::PowerHold(false)));
+    assert_eq!(
+        b.server.engine.power.power_phase(),
+        PowerPhase::PoweringDown
+    );
+    assert_eq!(b.snap().power_phase, PowerPhase::PoweringDown as u8);
+    assert!(!b.snap().is_power_hold_active());
 }
 
 #[test]
@@ -731,6 +743,8 @@ fn post_drive_power_hold_stale_atod_and_calibrated_50s_wake_release_over_mzd_api
         let _ = b.send_cmd(HalCommand::PowerHold { hold: true }, 100);
         b.send_bus(&[HwBusEvent::BatteryMv(12_500)], 200);
         b.send_bus(&[HwBusEvent::AccChanged(false)], 1_000);
+        b.tick(1_000 + ACC_OFF_DEBOUNCE_MS);
+        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
         let _ = b.drain_hal_events();
 
         // Bogus 65_535 mV at t=10_000 MUST NOT refresh stale clock or emit Power/Shutdown!
@@ -752,7 +766,7 @@ fn post_drive_power_hold_stale_atod_and_calibrated_50s_wake_release_over_mzd_api
     }
 
     // Calibrated healthy samples hold cleanly past 45 s up to exact 50 s ceiling;
-    // early release enters clean Quiescing; ACC-ON mid-hold wakes dimmed screen!
+    // early release enters clean Quiescing; ACC-ON mid-hold wakes slept screen!
     {
         let mut b = FakeHwBench::new("pwr-cal50", true);
         let _ = b.send_cmd(
@@ -764,8 +778,13 @@ fn post_drive_power_hold_stale_atod_and_calibrated_50s_wake_release_over_mzd_api
         let _ = b.send_cmd(HalCommand::PowerHold { hold: true }, 100);
         b.send_bus(&[HwBusEvent::BatteryMv(12_600)], 200);
         b.send_bus(&[HwBusEvent::AccChanged(false)], 1_000);
-        let _ = b.send_cmd(HalCommand::SetScreenOff { off: true }, 1_050);
-        b.tick(1_900);
+        assert_eq!(
+            b.server.engine.power.power_phase(),
+            PowerPhase::AccOffDebounce
+        );
+        assert!(b.server.engine.effective_lvds_pwm() > 0);
+        b.tick(1_000 + ACC_OFF_DEBOUNCE_MS);
+        assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
         assert_eq!(b.server.engine.effective_lvds_pwm(), 0);
         let _ = b.drain_hal_events();
 
@@ -775,22 +794,23 @@ fn post_drive_power_hold_stale_atod_and_calibrated_50s_wake_release_over_mzd_api
             b.tick(t);
             assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
         }
-        // ACC returns ON at t=48_000 -> aborts hold cleanly and wakes dimmed screen!
+        // ACC returns ON at t=48_000 -> aborts hold cleanly and wakes slept screen!
         b.send_bus(&[HwBusEvent::AccChanged(true)], 48_000);
         assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Running);
         assert!(b.snap().is_acc_on());
         b.tick(48_025);
         assert!(
             b.server.engine.effective_lvds_pwm() > 0,
-            "returning to ACC ON must restore LVDS backlight after post-drive dim"
+            "returning to ACC ON must restore LVDS backlight after post-drive PowerHold sleep"
         );
 
         // Next ACC-OFF with early Guest CmdPowerHold(false) -> clean Quiescing before dropping hold!
         b.send_bus(&[HwBusEvent::AccChanged(false)], 50_000);
+        b.tick(50_000 + ACC_OFF_DEBOUNCE_MS);
         assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
         let _ = b.drain_hal_events();
         let (ack_rel, evs_rel, rel_step) =
-            b.send_cmd_collecting(HalCommand::PowerHold { hold: false }, 51_000);
+            b.send_cmd_collecting(HalCommand::PowerHold { hold: false }, 54_000);
         assert_eq!(ack_rel.status, AckStatus::Ok);
         assert_eq!(b.server.engine.power.power_phase(), PowerPhase::Quiescing);
         assert!(has_shutdown(&evs_rel, ShutdownReason::AccOff));
@@ -1015,13 +1035,19 @@ fn acc_off_debounce_crank_ride_through_and_post_debounce_low_battery_fail_closed
         ShutdownReason::LowVoltage
     ));
 
-    // 3. With explicit post-drive CmdPowerHold, fresh 11.45 V on ACC-OFF immediately enters
-    //    LowVoltage Quiescing (critical battery guard stays immediate in PowerHold!).
+    // 3. With explicit post-drive CmdPowerHold, fresh 11.45 V on ACC-OFF still rides through
+    //    the 3 s starter-crank AccOffDebounce and enters LowVoltage Quiescing on debounce expiry
+    //    (failing closed instead of granting PowerHold on a critical battery!).
     let mut b_hold = FakeHwBench::new("pwr-hold-crit", true);
     let _ = b_hold.send_cmd(HalCommand::PowerHold { hold: true }, 100);
     b_hold.send_bus(&[HwBusEvent::BatteryMv(11_450)], 1_000);
     let _ = b_hold.drain_hal_events();
     b_hold.send_bus(&[HwBusEvent::AccChanged(false)], 2_000);
+    assert_eq!(
+        b_hold.server.engine.power.power_phase(),
+        PowerPhase::AccOffDebounce
+    );
+    b_hold.tick(2_000 + ACC_OFF_DEBOUNCE_MS);
     assert_eq!(
         b_hold.server.engine.power.power_phase(),
         PowerPhase::Quiescing
