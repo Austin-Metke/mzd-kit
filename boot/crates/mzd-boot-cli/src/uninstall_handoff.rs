@@ -17,14 +17,15 @@
 use crate::CmdResult;
 use mzd_boot_layout::mzb1::Mzb1NextAction;
 use mzd_boot_layout::mzb1_io::{read_mzb1_from_boot1, update_mzb1_atomic_on_boot1};
-use mzd_boot_menu::hw_linux::sync_filesystems;
+use mzd_boot_menu::hw_linux::{blank_lvds_backlight_write_only, sync_filesystems};
 #[cfg(target_os = "linux")]
-use mzd_boot_menu::hw_linux::{mount_ext4_ro, umount2_rcu_safe, MNT_DETACH};
+use mzd_boot_menu::hw_linux::{mount_ext4_ro, remount_p3_mountpoint, umount2_rcu_safe, MNT_DETACH};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(all(unix, any(target_os = "linux", test)))]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 pub(crate) const STAGE2_OVERLAY_MIN_BYTES: u64 = 16;
@@ -35,6 +36,7 @@ const P3_STAGE2_DEV: &str = "/dev/mmcblk0p3";
 const P3_FACTORY_MOUNT_DIR: &str = "/run/mzd-boot/p3-factory";
 #[cfg(target_os = "linux")]
 const STAGE2_UNINSTALL_RAM_OVERLAY: &str = "/run/mzd-boot/stage2-overlay-uninstall.bin";
+const P4_PERSIST_MOUNT_ROOT: &str = "/mnt/p3-persist";
 const DEFAULT_P4_PERSIST_MZD_BOOT_DIR: &str = "/mnt/p3-persist/mzd-boot";
 
 /// Build `mzd-carrier kexec-stock` arguments routing Two-Stage Restore Factory strictly through
@@ -222,6 +224,160 @@ impl Drop for RoExt4MountGuard {
     }
 }
 
+fn is_non_symlink_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum P4RemountPlan {
+    /// Target filesystem is already writable (or not a separate RO mountpoint); no remount needed.
+    AlreadyRw,
+    /// Isolated read-only mountpoint (e.g. early-boot `/mnt/p3`): promote RW+sync and restore RO
+    /// on drop.
+    PromoteAndRestoreRo { mount_root: PathBuf },
+    /// Read-only mountpoint sharing its ext4 superblock (e.g. `/mnt/p3-persist` or another mount
+    /// of the same block device): promote RW without `MS_SYNCHRONOUS` and NEVER flip back to RO.
+    PromoteKeepRw { mount_root: PathBuf },
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn trim_trailing_slashes(s: &str) -> &str {
+    if s.len() > 1 {
+        let trimmed = s.trim_end_matches('/');
+        if trimmed.is_empty() {
+            "/"
+        } else {
+            trimmed
+        }
+    } else {
+        s
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn mount_matches_path(mount_point: &str, target: &str) -> bool {
+    if mount_point == "/" {
+        return target.starts_with('/');
+    }
+    target == mount_point
+        || (target.starts_with(mount_point)
+            && target.as_bytes().get(mount_point.len()) == Some(&b'/'))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn plan_p4_remount_from_proc_mounts(
+    proc_mounts: &str,
+    p4_mzd_boot_dir: &Path,
+) -> P4RemountPlan {
+    let target_raw = p4_mzd_boot_dir.to_string_lossy();
+    let target = trim_trailing_slashes(&target_raw);
+    if !target.starts_with('/') {
+        return P4RemountPlan::AlreadyRw;
+    }
+
+    let mut entries: Vec<(&str, &str, &str)> = Vec::new();
+    let mut best: Option<(&str, &str, &str)> = None;
+    for line in proc_mounts.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(dev) = fields.next() else {
+            continue;
+        };
+        let Some(mnt_raw) = fields.next() else {
+            continue;
+        };
+        let Some(_fstype) = fields.next() else {
+            continue;
+        };
+        let Some(opts) = fields.next() else {
+            continue;
+        };
+        let mnt = trim_trailing_slashes(mnt_raw);
+        entries.push((dev, mnt, opts));
+        let is_better = match best {
+            None => true,
+            Some((_, best_mnt, _)) => mnt.len() >= best_mnt.len(),
+        };
+        if mount_matches_path(mnt, target) && is_better {
+            best = Some((dev, mnt, opts));
+        }
+    }
+
+    let Some((dev, mnt, opts)) = best else {
+        return P4RemountPlan::AlreadyRw;
+    };
+    if mnt == "/" || !opts.split(',').any(|o| o == "ro") {
+        return P4RemountPlan::AlreadyRw;
+    }
+    let shared_superblock = mnt == P4_PERSIST_MOUNT_ROOT
+        || (!dev.is_empty()
+            && dev != "none"
+            && entries
+                .iter()
+                .any(|(other_dev, other_mnt, _)| *other_dev == dev && *other_mnt != mnt));
+    if shared_superblock {
+        P4RemountPlan::PromoteKeepRw {
+            mount_root: PathBuf::from(mnt),
+        }
+    } else {
+        P4RemountPlan::PromoteAndRestoreRo {
+            mount_root: PathBuf::from(mnt),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct P4RwRemountGuard {
+    restore_ro_mount_root: Option<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+impl P4RwRemountGuard {
+    fn acquire(p4_mzd_boot_dir: &Path) -> Result<Self, String> {
+        let proc_mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+        match plan_p4_remount_from_proc_mounts(&proc_mounts, p4_mzd_boot_dir) {
+            P4RemountPlan::AlreadyRw => Ok(Self {
+                restore_ro_mount_root: None,
+            }),
+            P4RemountPlan::PromoteAndRestoreRo { mount_root } => {
+                if !is_non_symlink_dir(&mount_root) {
+                    return Err(format!(
+                        "refusing non-directory or symlink p4 mount root {}",
+                        mount_root.display()
+                    ));
+                }
+                remount_p3_mountpoint(&mount_root, true, true)?;
+                Ok(Self {
+                    restore_ro_mount_root: Some(mount_root),
+                })
+            }
+            P4RemountPlan::PromoteKeepRw { mount_root } => {
+                if !is_non_symlink_dir(&mount_root) {
+                    return Err(format!(
+                        "refusing non-directory or symlink p4 mount root {}",
+                        mount_root.display()
+                    ));
+                }
+                remount_p3_mountpoint(&mount_root, true, false)?;
+                Ok(Self {
+                    restore_ro_mount_root: None,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for P4RwRemountGuard {
+    fn drop(&mut self) {
+        if let Some(ref mount_root) = self.restore_ro_mount_root {
+            sync_filesystems();
+            let _ = remount_p3_mountpoint(mount_root, false, false);
+            sync_filesystems();
+        }
+    }
+}
+
 /// Atomically write `confirm-restore\n` into `<p4_mzd_boot_dir>/next-action` and set
 /// `MZB1.next_action = BootMenu` on `boot1_path` so Stage 1 boots Stage 2 directly on the
 /// Restore Factory confirmation screen.
@@ -230,8 +386,8 @@ pub(crate) fn arm_stage2_restore_handoff(
     allow_regular_boot1: bool,
     p4_mzd_boot_dir: &Path,
 ) -> Result<(), String> {
-    // Verify valid MZB1 exists on boot1 BEFORE writing `p4:/mzd-boot/next-action` so an unarmed
-    // or unreadable boot1 leaves zero orphan intent file on `p4`.
+    // Verify valid MZB1 exists on boot1 BEFORE remounting or writing `p4:/mzd-boot/next-action`
+    // so an unarmed or unreadable boot1 leaves zero orphan intent file on `p4`.
     if read_mzb1_from_boot1(boot1_path, allow_regular_boot1)?.is_none() {
         return Err(format!(
             "no valid MZB1 v2 control block found on {}",
@@ -255,6 +411,9 @@ pub(crate) fn arm_stage2_restore_handoff(
             ));
         }
     }
+    #[cfg(target_os = "linux")]
+    let _rw_guard = P4RwRemountGuard::acquire(p4_mzd_boot_dir)?;
+
     let tmp = p4_mzd_boot_dir.join(format!("next-action.tmp.{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
     {
@@ -286,6 +445,9 @@ pub(crate) fn arm_stage2_restore_handoff(
         Ok(next)
     }) {
         let _ = fs::remove_file(&dst);
+        if let Ok(dir_f) = File::open(p4_mzd_boot_dir) {
+            let _ = dir_f.sync_all();
+        }
         return Err(e);
     }
     sync_filesystems();
@@ -293,20 +455,38 @@ pub(crate) fn arm_stage2_restore_handoff(
 }
 
 pub(crate) fn resolve_p4_mzd_boot_dir(os_meta_path: Option<&Path>) -> Option<PathBuf> {
-    if let Some(mb_dir) = os_meta_path
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .filter(|d| {
-            fs::symlink_metadata(d)
-                .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
-        })
-    {
+    if let Some(meta_path) = os_meta_path {
+        if meta_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return None;
+        }
+        if meta_path.file_name() != Some(OsStr::new("meta.toml"))
+            || fs::symlink_metadata(meta_path).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return None;
+        }
+        let os_dir = meta_path.parent()?;
+        if os_dir.file_name() != Some(OsStr::new("os")) || !is_non_symlink_dir(os_dir) {
+            return None;
+        }
+        let mb_dir = os_dir.parent()?;
+        if mb_dir.file_name() != Some(OsStr::new("mzd-boot")) || !is_non_symlink_dir(mb_dir) {
+            return None;
+        }
+        let mount_root = mb_dir.parent()?;
+        if mount_root.as_os_str().is_empty()
+            || mount_root == Path::new("/")
+            || !is_non_symlink_dir(mount_root)
+        {
+            return None;
+        }
         return Some(mb_dir.to_path_buf());
     }
+    let persist_root = Path::new(P4_PERSIST_MOUNT_ROOT);
     let fallback = PathBuf::from(DEFAULT_P4_PERSIST_MZD_BOOT_DIR);
-    fs::symlink_metadata(&fallback)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
-        .then_some(fallback)
+    (is_non_symlink_dir(persist_root) && is_non_symlink_dir(&fallback)).then_some(fallback)
 }
 
 pub(crate) struct TwoStageUninstallRequest<'a> {
@@ -388,6 +568,7 @@ pub(crate) fn execute_two_stage_uninstall(
             .to_string()
     })?;
     arm_stage2_restore_handoff(req.boot1_path, req.allow_regular_boot1, &p4_mb_dir)?;
+    blank_lvds_backlight_write_only();
     if try_force_reboot() {
         Ok(CmdResult::ok(
             "MENU_ACTION: uninstall_stock_stage2_reboot".to_string(),

@@ -5,11 +5,15 @@
 
 use crate::bundle_kexec::run_verify_bundle;
 use crate::menu_args::parse_menu_args;
-use crate::menu_cmd::{resolve_usb_stock_toob_fallback_dst, should_cancel_exit_to_stock};
+use crate::menu_cmd::{
+    build_live_menu_state_with_env, resolve_menu_context_with_p4,
+    resolve_usb_stock_toob_fallback_dst, should_cancel_exit_to_stock,
+};
 use crate::mzb1_cmd::persist_default_os_to_mzb1;
 use crate::uninstall_handoff::{
     arm_stage2_restore_handoff, build_uninstall_carrier_args, find_stage2_overlay_in_dir,
-    resolve_p4_mzd_boot_dir, stage_stage2_overlay_to_ram, validate_stage2_overlay_file,
+    plan_p4_remount_from_proc_mounts, resolve_p4_mzd_boot_dir, stage_stage2_overlay_to_ram,
+    validate_stage2_overlay_file, P4RemountPlan,
 };
 use crate::{run, EXIT_DEFERRED_ON_REVERSE, POST_SWITCH_ROOT_STOCK_TOOB_PATH};
 use mzd_boot_kexec::fdt::FDT_MAGIC;
@@ -19,7 +23,7 @@ use mzd_boot_kexec::zimage::ARM_ZIMAGE_MAGIC_LE;
 use mzd_boot_layout::mzb1::{Mzb1ControlBlock, Mzb1NextAction};
 use mzd_boot_layout::mzb1_io::{read_mzb1_from_boot1, write_mzb1_atomic_to_boot1};
 use mzd_boot_layout::os_meta::{save_os_meta_atomic, DefaultOs, OsMeta};
-use mzd_boot_menu::state::{DefaultOsChoice, InitialScreen};
+use mzd_boot_menu::state::{DefaultOsChoice, InitialScreen, Screen};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -734,6 +738,302 @@ fn stage2_overlay_discovery_ram_staging_and_mzb1_restore_handoff() {
     assert_eq!(fs::read(&decoy).unwrap(), b"keep-me");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_p4_mzd_boot_dir_enforces_canonical_shape_and_rejects_symlinks() {
+    let dir = mktemp("resolve-p4-mb-guards");
+    let p4_mb = dir.join("p4/mzd-boot");
+    let p4_os = p4_mb.join("os");
+    fs::create_dir_all(&p4_os).unwrap();
+    let canonical_meta = p4_os.join("meta.toml");
+    fs::write(&canonical_meta, "schema = 1\nname = \"Greenlight\"\n").unwrap();
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(&canonical_meta)),
+        Some(p4_mb.clone())
+    );
+
+    // Non-canonical directory/file names must fail closed.
+    let bad_custom = dir.join("run/custom");
+    fs::create_dir_all(&bad_custom).unwrap();
+    let bad_custom_meta = bad_custom.join("meta.toml");
+    fs::write(&bad_custom_meta, "schema = 1\nname = \"X\"\n").unwrap();
+    assert_eq!(resolve_p4_mzd_boot_dir(Some(&bad_custom_meta)), None);
+
+    let flat_meta = dir.join("meta.toml");
+    fs::write(&flat_meta, "schema = 1\nname = \"X\"\n").unwrap();
+    assert_eq!(resolve_p4_mzd_boot_dir(Some(&flat_meta)), None);
+
+    let wrong_name_meta = p4_os.join("other.toml");
+    fs::write(&wrong_name_meta, "schema = 1\nname = \"X\"\n").unwrap();
+    assert_eq!(resolve_p4_mzd_boot_dir(Some(&wrong_name_meta)), None);
+
+    let bad_parent_os = dir.join("p4/other/os");
+    fs::create_dir_all(&bad_parent_os).unwrap();
+    let bad_parent_meta = bad_parent_os.join("meta.toml");
+    fs::write(&bad_parent_meta, "schema = 1\nname = \"X\"\n").unwrap();
+    assert_eq!(resolve_p4_mzd_boot_dir(Some(&bad_parent_meta)), None);
+
+    // Traversal `..` and root-level `/mzd-boot/os/meta.toml` must fail closed.
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(&dir.join("p4/a/../mzd-boot/os/meta.toml"))),
+        None
+    );
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(Path::new("/mzd-boot/os/meta.toml"))),
+        None
+    );
+
+    // Symlinked `meta.toml`, `os/`, `mzd-boot/`, or mount root MUST fail closed.
+    let sym_meta_os = dir.join("sym-meta-root/mzd-boot/os");
+    fs::create_dir_all(&sym_meta_os).unwrap();
+    std::os::unix::fs::symlink(&canonical_meta, sym_meta_os.join("meta.toml")).unwrap();
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(&sym_meta_os.join("meta.toml"))),
+        None
+    );
+
+    let sym_os_mb = dir.join("sym-os-root/mzd-boot");
+    fs::create_dir_all(&sym_os_mb).unwrap();
+    std::os::unix::fs::symlink(&p4_os, sym_os_mb.join("os")).unwrap();
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(&sym_os_mb.join("os/meta.toml"))),
+        None
+    );
+
+    let sym_mb_root = dir.join("sym-mb-root");
+    fs::create_dir_all(&sym_mb_root).unwrap();
+    std::os::unix::fs::symlink(&p4_mb, sym_mb_root.join("mzd-boot")).unwrap();
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(&sym_mb_root.join("mzd-boot/os/meta.toml"))),
+        None
+    );
+
+    let sym_mnt = dir.join("sym-mnt");
+    std::os::unix::fs::symlink(dir.join("p4"), &sym_mnt).unwrap();
+    assert_eq!(
+        resolve_p4_mzd_boot_dir(Some(&sym_mnt.join("mzd-boot/os/meta.toml"))),
+        None
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn menu_allow_uninstall_enables_two_stage_mzb1_without_stock_toob_and_blocks_bone_stock() {
+    let dir = mktemp("menu-allow-uninstall-no-toob");
+    let p4_os = dir.join("p4/mzd-boot/os");
+    fs::create_dir_all(&p4_os).unwrap();
+    let meta_path = p4_os.join("meta.toml");
+    save_os_meta_atomic(
+        &meta_path,
+        &OsMeta {
+            id: Some("greenlight".to_string()),
+            name: "Greenlight".to_string(),
+            version: Some("2.0.0".to_string()),
+            rootfs_tar_sha256: None,
+            mzd_boot_version: None,
+        },
+    )
+    .unwrap();
+    let boot1 = dir.join("boot1.img");
+    seed_boot1_image(&boot1);
+    let missing_stock = dir.join("no-stock-toob.bin");
+
+    let meta_s = meta_path.to_str().unwrap();
+    let boot1_s = boot1.to_str().unwrap();
+    let stock_s = missing_stock.to_str().unwrap();
+
+    // 1. Two-Stage p4 + valid MZB1 + canonical os/meta.toml with NO Stock TOOB -> allow_uninstall=true.
+    let parsed = parse_menu_args(&s(&[
+        "--os-meta",
+        meta_s,
+        "--boot1",
+        boot1_s,
+        "--allow-regular-boot1",
+        "--stock-toob",
+        stock_s,
+        "--initial-screen",
+        "confirm-restore",
+    ]))
+    .unwrap();
+    let ctx = resolve_menu_context_with_p4(&parsed, true);
+    assert!(!ctx.has_stock);
+    assert!(ctx.allow_uninstall);
+    let (mut state, cfg) = build_live_menu_state_with_env(&parsed, &ctx, true, "");
+    assert!(state.allow_uninstall);
+    assert_eq!(state.row_count(), 3);
+    state.apply_initial_screen(cfg.initial_screen);
+    assert!(matches!(state.screen, Screen::ConfirmUninstall { .. }));
+
+    // 2. Explicit --no-uninstall still overrides and disables Restore Factory.
+    let parsed_no = parse_menu_args(&s(&[
+        "--os-meta",
+        meta_s,
+        "--boot1",
+        boot1_s,
+        "--allow-regular-boot1",
+        "--stock-toob",
+        stock_s,
+        "--no-uninstall",
+    ]))
+    .unwrap();
+    let ctx_no = resolve_menu_context_with_p4(&parsed_no, true);
+    let (state_no, _) = build_live_menu_state_with_env(&parsed_no, &ctx_no, true, "");
+    assert!(!state_no.allow_uninstall);
+
+    // 3. Explicit --first-install keeps Restore Factory disabled even if p4 + MZB1 exist.
+    let parsed_first = parse_menu_args(&s(&[
+        "--os-meta",
+        meta_s,
+        "--boot1",
+        boot1_s,
+        "--allow-regular-boot1",
+        "--stock-toob",
+        stock_s,
+        "--first-install",
+    ]))
+    .unwrap();
+    let ctx_first = resolve_menu_context_with_p4(&parsed_first, true);
+    let (state_first, _) = build_live_menu_state_with_env(&parsed_first, &ctx_first, true, "");
+    assert!(!state_first.allow_uninstall);
+
+    // 4. Bone-Stock / first-time install (p4 absent, no Stock TOOB) -> allow_uninstall=false.
+    let ctx_bone = resolve_menu_context_with_p4(&parsed, false);
+    assert!(!ctx_bone.allow_uninstall);
+    let (mut state_bone, cfg_bone) =
+        build_live_menu_state_with_env(&parsed, &ctx_bone, false, "mzd_boot.live_usb=1");
+    assert!(!state_bone.allow_uninstall);
+    state_bone.apply_initial_screen(cfg_bone.initial_screen);
+    assert!(matches!(state_bone.screen, Screen::Main { .. }));
+
+    // 5. Two-Stage p4 with blank boot1 (no MZB1) and no Stock TOOB -> fails closed false.
+    let blank_boot1 = dir.join("blank-boot1.img");
+    fs::write(&blank_boot1, vec![0u8; 1024 * 1024]).unwrap();
+    let parsed_blank = parse_menu_args(&s(&[
+        "--os-meta",
+        meta_s,
+        "--boot1",
+        blank_boot1.to_str().unwrap(),
+        "--allow-regular-boot1",
+        "--stock-toob",
+        stock_s,
+    ]))
+    .unwrap();
+    let ctx_blank = resolve_menu_context_with_p4(&parsed_blank, true);
+    assert!(!ctx_blank.allow_uninstall);
+
+    // 6. Non-canonical --os-meta with valid MZB1 and no Stock TOOB -> fails closed false.
+    let bad_meta = dir.join("custom/meta.toml");
+    fs::create_dir_all(bad_meta.parent().unwrap()).unwrap();
+    fs::write(&bad_meta, "schema = 1\nname = \"X\"\n").unwrap();
+    let parsed_bad = parse_menu_args(&s(&[
+        "--os-meta",
+        bad_meta.to_str().unwrap(),
+        "--boot1",
+        boot1_s,
+        "--allow-regular-boot1",
+        "--stock-toob",
+        stock_s,
+    ]))
+    .unwrap();
+    let ctx_bad = resolve_menu_context_with_p4(&parsed_bad, true);
+    assert!(!ctx_bad.allow_uninstall);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn p4_remount_plan_handles_isolated_ro_shared_persist_and_boundaries() {
+    // 1. Early-boot /init isolated RO mount at /mnt/p3 -> promote RW+sync and restore RO on drop.
+    let early_boot = "\
+rootfs / rootfs rw 0 0
+/dev/mmcblk0p4 /mnt/p3 ext4 ro,nosuid,nodev,noatime,nodiratime 0 0
+";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(early_boot, Path::new("/mnt/p3/mzd-boot")),
+        P4RemountPlan::PromoteAndRestoreRo {
+            mount_root: PathBuf::from("/mnt/p3")
+        }
+    );
+
+    // 2. Early async boot /mnt/p3-persist RO (with shared / and /var bind mounts) -> NEVER restore RO.
+    let shared_persist = "\
+/dev/mmcblk0p4 / ext4 ro,relatime 0 0
+/dev/mmcblk0p4 /mnt/p3-persist ext4 ro,nosuid,nodev,noexec,noatime,nodiratime 0 0
+/dev/mmcblk0p4 /var/lib/mzd ext4 ro,nosuid,nodev,noexec,noatime,nodiratime 0 0
+";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(shared_persist, Path::new("/mnt/p3-persist/mzd-boot")),
+        P4RemountPlan::PromoteKeepRw {
+            mount_root: PathBuf::from("/mnt/p3-persist")
+        }
+    );
+
+    // 3. Even if /mnt/p3-persist appears alone in /proc/mounts, NEVER remount /mnt/p3-persist back RO.
+    let persist_solo = "\
+/dev/mmcblk0p4 /mnt/p3-persist ext4 ro,nosuid,nodev,noexec 0 0
+";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(persist_solo, Path::new("/mnt/p3-persist/mzd-boot")),
+        P4RemountPlan::PromoteKeepRw {
+            mount_root: PathBuf::from("/mnt/p3-persist")
+        }
+    );
+
+    // 4. Already RW /mnt/p3-persist -> zero remount.
+    let persist_rw = "\
+/dev/mmcblk0p4 / ext4 ro,relatime 0 0
+/dev/mmcblk0p4 /mnt/p3-persist ext4 rw,nosuid,nodev,noexec,noatime,nodiratime 0 0
+";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(persist_rw, Path::new("/mnt/p3-persist/mzd-boot")),
+        P4RemountPlan::AlreadyRw
+    );
+
+    // 5. Custom RO mount sharing /dev/mmcblk0p4 with / -> shared superblock, NEVER flip SB_RDONLY back RO.
+    let custom_shared = "\
+/dev/mmcblk0p4 / ext4 ro,relatime 0 0
+/dev/mmcblk0p4 /mnt/custom ext4 ro,nosuid,nodev 0 0
+";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(custom_shared, Path::new("/mnt/custom/mzd-boot")),
+        P4RemountPlan::PromoteKeepRw {
+            mount_root: PathBuf::from("/mnt/custom")
+        }
+    );
+
+    // 6. Never attempt to remount root `/`.
+    let root_ro = "/dev/mmcblk0p4 / ext4 ro,relatime 0 0\n";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(root_ro, Path::new("/mnt/p3/mzd-boot")),
+        P4RemountPlan::AlreadyRw
+    );
+
+    // 7. Mount prefix boundary safety (/mnt/p3 must NOT match /mnt/p3-persist or /mnt/p30).
+    let boundary = "\
+rootfs / rootfs rw 0 0
+/dev/mmcblk0p4 /mnt/p3 ext4 ro,nosuid,nodev 0 0
+/dev/sda1 /mnt/p30 ext4 rw,nosuid,nodev 0 0
+";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(boundary, Path::new("/mnt/p30/mzd-boot")),
+        P4RemountPlan::AlreadyRw
+    );
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(boundary, Path::new("/mnt/p3-persist/mzd-boot")),
+        P4RemountPlan::AlreadyRw
+    );
+
+    // 8. Stacked mounts at the same path: last entry wins.
+    let stacked_rw = "\
+/dev/mmcblk0p4 /mnt/p3 ext4 ro,nosuid,nodev 0 0
+/dev/mmcblk0p4 /mnt/p3 ext4 rw,nosuid,nodev 0 0
+";
+    assert_eq!(
+        plan_p4_remount_from_proc_mounts(stacked_rw, Path::new("/mnt/p3/mzd-boot")),
+        P4RemountPlan::AlreadyRw
+    );
 }
 
 #[test]

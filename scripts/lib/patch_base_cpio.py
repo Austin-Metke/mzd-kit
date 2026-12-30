@@ -68,6 +68,7 @@ INIT_SCRIPT_MODE = 0o100755
 
 STATIC_MUSL_BINS = frozenset({"mzd-boot", "mzd-carrier", "option-a2-ffx00"})
 BENCH_ONLY_INITRAMFS_PATHS = frozenset({"usr/bin/mzd-check"})
+RETIRED_INITRAMFS_PATHS = frozenset({"bin/option-a2-ffx00"})
 
 
 @dataclass
@@ -629,28 +630,18 @@ def patch_base_bundle(
     if ir_rel not in members:
         raise ValueError(f"base bundle missing initramfs member {ir_rel!r}")
 
-    actions: list[str] = []
-    ir_entries_count: int | None = None
-    if initramfs_repl:
-        raw_cpio, ir_fmt = decompress_blob(members[ir_rel], ir_rel)
-        entries = parse_newc_cpio(raw_cpio)
-        if not include_bench_tools:
-            existing_ir_norms = {normalize_cpio_path(e.raw_name) for e in entries}
-            initramfs_repl = {
-                k: v
-                for k, v in initramfs_repl.items()
-                if k not in BENCH_ONLY_INITRAMFS_PATHS or k in existing_ir_norms
-            }
-        if initramfs_repl:
-            patched_entries, actions = patch_cpio_entries(entries, initramfs_repl)
-            new_cpio = build_newc_cpio(patched_entries)
-            new_ir_bytes = compress_blob(new_cpio, ir_fmt)
-            members[ir_rel] = new_ir_bytes
-            ir_meta["bytes"] = len(new_ir_bytes)
-            ir_meta["sha256"] = sha256_bytes(new_ir_bytes)
-            ir_entries_count = len(patched_entries)
+    raw_cpio, ir_fmt = decompress_blob(members[ir_rel], ir_rel)
+    entries = parse_newc_cpio(raw_cpio)
+    existing_ir_norms = {normalize_cpio_path(e.raw_name) for e in entries}
+    retired_present = sorted(existing_ir_norms & RETIRED_INITRAMFS_PATHS)
+    if initramfs_repl and not include_bench_tools:
+        initramfs_repl = {
+            k: v
+            for k, v in initramfs_repl.items()
+            if k not in BENCH_ONLY_INITRAMFS_PATHS or k in existing_ir_norms
+        }
 
-    s2_actions: list[str] = []
+    s2_plan: tuple[dict[str, object], str, list[CpioEntry], str, dict[str, tuple[bytes, int]]] | None = None
     if stage2_repl and "stage2_overlay" in components:
         s2_meta = components["stage2_overlay"]
         s2_rel = s2_meta["path"]
@@ -660,16 +651,47 @@ def patch_base_bundle(
             existing_s2_norms = {normalize_cpio_path(e.raw_name) for e in s2_entries}
             scoped_s2 = {k: v for k, v in stage2_repl.items() if k in existing_s2_norms}
             if scoped_s2:
-                patched_s2, s2_actions = patch_cpio_entries(s2_entries, scoped_s2)
-                new_s2_bytes = compress_blob(build_newc_cpio(patched_s2), s2_fmt)
-                members[s2_rel] = new_s2_bytes
-                s2_meta["bytes"] = len(new_s2_bytes)
-                s2_meta["sha256"] = sha256_bytes(new_s2_bytes)
+                s2_plan = (s2_meta, s2_rel, s2_entries, s2_fmt, scoped_s2)
 
-    if not actions and not s2_actions:
+    if not initramfs_repl and s2_plan is None:
         raise ValueError(
             "nothing to patch (bench-only tools require --include-bench-tools; Stage-2-only binaries require stage2_overlay in manifest.json)"
         )
+
+    actions: list[str] = []
+    ir_entries_count: int | None = None
+    if initramfs_repl or retired_present:
+        if retired_present:
+            kept_entries: list[CpioEntry] = []
+            for entry in entries:
+                norm = normalize_cpio_path(entry.raw_name)
+                if norm in RETIRED_INITRAMFS_PATHS:
+                    if entry.nlink > 1:
+                        raise ValueError(
+                            f"refusing to prune multi-link retired CPIO entry {norm!r} (nlink={entry.nlink})"
+                        )
+                    continue
+                kept_entries.append(entry)
+            entries = kept_entries
+            actions.extend(f"pruned:{p}" for p in retired_present)
+        if initramfs_repl:
+            entries, repl_actions = patch_cpio_entries(entries, initramfs_repl)
+            actions.extend(repl_actions)
+        new_cpio = build_newc_cpio(entries)
+        new_ir_bytes = compress_blob(new_cpio, ir_fmt)
+        members[ir_rel] = new_ir_bytes
+        ir_meta["bytes"] = len(new_ir_bytes)
+        ir_meta["sha256"] = sha256_bytes(new_ir_bytes)
+        ir_entries_count = len(entries)
+
+    s2_actions: list[str] = []
+    if s2_plan is not None:
+        s2_meta, s2_rel, s2_entries, s2_fmt, scoped_s2 = s2_plan
+        patched_s2, s2_actions = patch_cpio_entries(s2_entries, scoped_s2)
+        new_s2_bytes = compress_blob(build_newc_cpio(patched_s2), s2_fmt)
+        members[s2_rel] = new_s2_bytes
+        s2_meta["bytes"] = len(new_s2_bytes)
+        s2_meta["sha256"] = sha256_bytes(new_s2_bytes)
 
     members["manifest.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(
         "utf-8"

@@ -107,7 +107,7 @@ class PatchBaseCpioTests(unittest.TestCase):
         self.assertNotIn("bin/option-a2-ffx00", ir_both)
         self.assertEqual(s2_both["mzd-boot"], new_a2)
 
-        # Stage-2-only option-a2-ffx00 patch updates stage2 /mzd-boot cleanly and leaves initramfs byte-identical.
+        # Stage-2-only option-a2-ffx00 patch updates stage2 /mzd-boot cleanly and leaves modern initramfs byte-identical.
         bins_a2 = os.path.join(self.tmp, "bins-a2-only")
         os.makedirs(bins_a2)
         write_bytes(os.path.join(bins_a2, "option-a2-ffx00"), new_a2)
@@ -118,6 +118,90 @@ class PatchBaseCpioTests(unittest.TestCase):
         self.assertEqual(m_a2["initramfs/base.cpio"], m_orig["initramfs/base.cpio"])
         s2_a2 = {e.raw_name: e.data for e in pbc.parse_newc_cpio(gzip.decompress(m_a2["stage2/stage2-overlay.cpio.gz"]))}
         self.assertEqual(s2_a2["mzd-boot"], new_a2)
+
+    def test_legacy_base_prunes_retired_runtime_option_a2_ffx00(self) -> None:
+        # Simulate a legacy pre-PR-3 base tarball (e.g. v0.4.5) still carrying bin/option-a2-ffx00
+        # in its runtime initramfs (including leading "./" form).
+        for legacy_name in ("bin/option-a2-ffx00", "./bin/option-a2-ffx00"):
+            ir_cpio = pbc.build_newc_cpio([
+                pbc.CpioEntry(1, 0o040755, 0, 0, 2, 0, 0, 0, 0, 0, 0, "bin", b""),
+                pbc.CpioEntry(2, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, "bin/mzdd", make_arm32_elf(b"OLD_MZDD")),
+                pbc.CpioEntry(3, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, "bin/mzd-boot", make_arm32_elf(b"OLD_CLI")),
+                pbc.CpioEntry(4, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, legacy_name, make_arm32_elf(b"STALE_V045_A2")),
+            ])
+            s2_cpio = gzip.compress(
+                pbc.build_newc_cpio([
+                    pbc.CpioEntry(1, 0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0, "mzd-boot", make_arm32_elf(b"OLD_S2_A2")),
+                ]),
+                mtime=0,
+            )
+            manifest = {
+                "schema_version": 1,
+                "components": {
+                    "initramfs": {"path": "initramfs/base.cpio", "bytes": len(ir_cpio), "sha256": pbc.sha256_bytes(ir_cpio)},
+                    "stage2_overlay": {"path": "stage2/stage2-overlay.cpio.gz", "bytes": len(s2_cpio), "sha256": pbc.sha256_bytes(s2_cpio)},
+                },
+            }
+            legacy_tar = os.path.join(self.tmp, f"legacy-{abs(hash(legacy_name))}.tar")
+            pbc.write_base_tar(
+                legacy_tar,
+                "mzd-kit-base-0.4.5",
+                {
+                    "initramfs/base.cpio": ir_cpio,
+                    "stage2/stage2-overlay.cpio.gz": s2_cpio,
+                    "manifest.json": (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(),
+                },
+            )
+
+            # 1. Stage-2-only option-a2-ffx00 patch updates stage2 /mzd-boot AND prunes stale runtime bin/option-a2-ffx00.
+            new_a2 = make_arm32_elf(b"NEW_OPTION_A2_PID1")
+            bins_a2 = os.path.join(self.tmp, f"bins-a2-{abs(hash(legacy_name))}")
+            os.makedirs(bins_a2)
+            write_bytes(os.path.join(bins_a2, "option-a2-ffx00"), new_a2)
+            out_a2 = os.path.join(self.tmp, f"out-legacy-a2-{abs(hash(legacy_name))}.tar")
+            self.assertEqual(pbc.patch_base_bundle(legacy_tar, bins_a2, None, out_a2), 0)
+            _, m_out = pbc.read_base_tar(out_a2)
+            ir_out = {
+                pbc.normalize_cpio_path(e.raw_name): e.data
+                for e in pbc.parse_newc_cpio(m_out["initramfs/base.cpio"])
+            }
+            self.assertNotIn("bin/option-a2-ffx00", ir_out)
+            self.assertIn("bin/mzd-boot", ir_out)
+            s2_out = {
+                e.raw_name: e.data
+                for e in pbc.parse_newc_cpio(gzip.decompress(m_out["stage2/stage2-overlay.cpio.gz"]))
+            }
+            self.assertEqual(s2_out["mzd-boot"], new_a2)
+            mf = json.loads(m_out["manifest.json"].decode())
+            self.assertEqual(mf["components"]["initramfs"]["sha256"], pbc.sha256_bytes(m_out["initramfs/base.cpio"]))
+            self.assertEqual(mf["components"]["initramfs"]["bytes"], len(m_out["initramfs/base.cpio"]))
+
+            # 2. Patching bin/mzd-boot also prunes stale bin/option-a2-ffx00.
+            new_cli = make_arm32_elf(b"NEW_CLI")
+            bins_cli = os.path.join(self.tmp, f"bins-cli-{abs(hash(legacy_name))}")
+            os.makedirs(bins_cli)
+            write_bytes(os.path.join(bins_cli, "mzd-boot"), new_cli)
+            out_cli = os.path.join(self.tmp, f"out-legacy-cli-{abs(hash(legacy_name))}.tar")
+            self.assertEqual(pbc.patch_base_bundle(legacy_tar, bins_cli, None, out_cli), 0)
+            _, m_cli = pbc.read_base_tar(out_cli)
+            ir_cli = {
+                pbc.normalize_cpio_path(e.raw_name): e.data
+                for e in pbc.parse_newc_cpio(m_cli["initramfs/base.cpio"])
+            }
+            self.assertEqual(ir_cli["bin/mzd-boot"], new_cli)
+            self.assertNotIn("bin/option-a2-ffx00", ir_cli)
+
+            # 3. Bench-only mzd-check without --include-bench-tools still fails loudly (no silent prune-only success).
+            bins_chk = os.path.join(self.tmp, f"bins-chk-{abs(hash(legacy_name))}")
+            os.makedirs(bins_chk)
+            write_bytes(os.path.join(bins_chk, "mzd-check"), make_arm32_elf(b"CHK"))
+            with self.assertRaisesRegex(ValueError, "include-bench-tools"):
+                pbc.patch_base_bundle(
+                    legacy_tar,
+                    bins_chk,
+                    None,
+                    os.path.join(self.tmp, f"out-legacy-chk-{abs(hash(legacy_name))}.tar"),
+                )
 
     def test_anti_skew_refuses_mzdd_without_mzdctl(self) -> None:
         base_tar = self._make_two_stage_base()

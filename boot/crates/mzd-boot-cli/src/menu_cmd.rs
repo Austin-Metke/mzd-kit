@@ -7,7 +7,9 @@
 use crate::menu_args::{parse_menu_args, MenuCliArgs};
 use crate::menu_dump::run_menu_dump_png;
 use crate::mzb1_cmd::persist_default_os_to_mzb1;
-use crate::uninstall_handoff::{execute_two_stage_uninstall, TwoStageUninstallRequest};
+use crate::uninstall_handoff::{
+    execute_two_stage_uninstall, resolve_p4_mzd_boot_dir, TwoStageUninstallRequest,
+};
 use crate::{
     print_usage, read_installed_os_name_and_version, resolve_stock_toob_default, version_badge,
     CmdResult, EXIT_DEFERRED_ON_REVERSE, POST_SWITCH_ROOT_STOCK_TOOB_PATH,
@@ -68,6 +70,13 @@ pub(crate) struct ResolvedMenuContext {
 }
 
 fn resolve_menu_context(parsed: &MenuCliArgs) -> ResolvedMenuContext {
+    resolve_menu_context_with_p4(parsed, Path::new("/dev/mmcblk0p4").exists())
+}
+
+pub(crate) fn resolve_menu_context_with_p4(
+    parsed: &MenuCliArgs,
+    p4_present: bool,
+) -> ResolvedMenuContext {
     let loaded_os_meta = parsed
         .storage
         .os_meta_path
@@ -101,35 +110,40 @@ fn resolve_menu_context(parsed: &MenuCliArgs) -> ResolvedMenuContext {
     } else {
         read_installed_os_name_and_version(None, parsed.installed.version.as_deref())
     };
+    let mzb1_arb = read_mzb1_from_boot1(
+        &parsed.storage.boot1_path,
+        parsed.storage.allow_regular_boot1,
+    )
+    .ok()
+    .flatten();
+    let has_valid_mzb1 = mzb1_arb.is_some();
     let initial_default_os = parsed.default_os_override.unwrap_or_else(|| {
-        read_mzb1_from_boot1(
-            &parsed.storage.boot1_path,
-            parsed.storage.allow_regular_boot1,
-        )
-        .ok()
-        .flatten()
-        .map(|arb| match arb.block.default_os {
-            DefaultOs::Custom => DefaultOsChoice::Custom,
-            DefaultOs::Stock => DefaultOsChoice::Stock,
-        })
-        .unwrap_or(DefaultOsChoice::Custom)
+        mzb1_arb
+            .map(|arb| match arb.block.default_os {
+                DefaultOs::Custom => DefaultOsChoice::Custom,
+                DefaultOs::Stock => DefaultOsChoice::Stock,
+            })
+            .unwrap_or(DefaultOsChoice::Custom)
     });
     let initial_scratch = parsed.scratch_ready_override.unwrap_or(None);
     // Option 2A 3 GB USB/SD scratch gate applies to Two-Stage 4-partition installs (`mmcblk0p4`).
     let require_scratch_for_uninstall = !parsed.storage.no_scratch_gate
         && (parsed.storage.os_meta_path.is_some()
-            || Path::new("/dev/mmcblk0p4").exists()
+            || p4_present
             || parsed.scratch_ready_override.is_some()
             || parsed.dump.path.is_some());
     let stock_toob = resolve_stock_toob_default(&parsed.storage.stock_toob);
     let has_stock = stock_toob.is_file();
     let dump_mode = parsed.dump.path.is_some();
+    let has_stage2_mzb1_handoff = p4_present
+        && has_valid_mzb1
+        && resolve_p4_mzd_boot_dir(parsed.storage.os_meta_path.as_deref()).is_some();
     let allow_install = parsed
         .allow_install_override
         .unwrap_or(has_stock || dump_mode);
     let allow_uninstall = parsed
         .allow_uninstall_override
-        .unwrap_or(has_stock || dump_mode);
+        .unwrap_or(has_stock || has_stage2_mzb1_handoff || dump_mode);
 
     ResolvedMenuContext {
         installed_id,
@@ -152,8 +166,21 @@ fn build_live_menu_state(
     parsed: &MenuCliArgs,
     ctx: &ResolvedMenuContext,
 ) -> (MenuState, StandaloneMenuConfig) {
-    let path_a_p4_present = Path::new("/dev/mmcblk0p4").exists();
     let cmdline_raw = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    build_live_menu_state_with_env(
+        parsed,
+        ctx,
+        Path::new("/dev/mmcblk0p4").exists(),
+        &cmdline_raw,
+    )
+}
+
+pub(crate) fn build_live_menu_state_with_env(
+    parsed: &MenuCliArgs,
+    ctx: &ResolvedMenuContext,
+    path_a_p4_present: bool,
+    cmdline_raw: &str,
+) -> (MenuState, StandaloneMenuConfig) {
     let is_live_usb = cmdline_raw
         .split_whitespace()
         .any(|t| t == "mzd_boot.live_usb=1");
