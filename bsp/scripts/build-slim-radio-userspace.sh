@@ -20,9 +20,11 @@
 #      domain_suffix_match), and EAP-PEAP + MSCHAPv2 with ZERO libcrypto.so/libssl.so
 #      or external ossl-modules/legacy.so in the initramfs!
 #   5. Standard modern OpenSSH (`sshd`, `sshd-session`, `sshd-auth`, `ssh-keygen`, `sftp-server`,
-#      `scp`; openssh 10.7p2, `--without-openssl --without-zlib --without-pam --without-selinux`) ->
-#      full `ssh-ed25519` + `ssh-ed25519-cert-v01@openssh.com` User CA (`TrustedUserCAKeys` /
-#      `cert-authority`) + `mlkem768x25519-sha256` + `chacha20-poly1305@openssh.com` with ZERO
+#      `scp`; openssh 10.7p2, `--without-openssl --without-zlib --without-pam --without-selinux
+#      --with-sandbox=no`) -> full `ssh-ed25519` + `ssh-ed25519-cert-v01@openssh.com` User CA
+#      (`TrustedUserCAKeys` / `cert-authority`) + `mlkem768x25519-sha256` +
+#      `chacha20-poly1305@openssh.com` with multi-binary privsep (`chroot(/run/sshd)` + UID/GID
+#      `sshd`), zero `PR_SET_SECCOMP` calls (kernel has `# CONFIG_SECCOMP is not set`), and zero
 #      OpenSSL/PAM/zlib/systemd bloat (never auto-started at boot; opt-in Developer Mode only).
 #
 # Output layout mirrors target rootfs paths:
@@ -373,7 +375,7 @@ WCFG
   make -j"${NPROC}" CC=arm-linux-gnueabihf-gcc PKG_CONFIG=/usr/local/bin/armhf-pkg-config wpa_supplicant >/dev/null
 )
 
-echo "[6/7] Building slim OpenSSH ${OPENSSH_VER} (--without-openssl --without-zlib, User CA cert capable)..."
+echo "[6/7] Building slim OpenSSH ${OPENSSH_VER} (--without-openssl --without-zlib --with-sandbox=no, User CA cert capable)..."
 fetch_verified_tarball /tmp/src/openssh.tar.gz "${OPENSSH_SHA256}" "${OPENSSH_URL}" "${OPENSSH_FALLBACK_URL}"
 mkdir -p /tmp/src/openssh
 tar -xf /tmp/src/openssh.tar.gz -C /tmp/src/openssh --strip-components=1
@@ -392,6 +394,7 @@ tar -xf /tmp/src/openssh.tar.gz -C /tmp/src/openssh --strip-components=1
     --without-selinux \
     --without-kerberos5 \
     --without-audit \
+    --with-sandbox=no \
     --disable-utmp \
     --disable-utmpx \
     --disable-wtmp \
@@ -439,7 +442,7 @@ for bin in \
 done
 
 cat > /out/usr/share/greenlight/slim-radio-profile.txt << PROFEOF
-schema=4
+schema=5
 dbus=${DBUS_VER}
 bluez=${BLUEZ_VER}
 hostapd=${WPA_VER}
@@ -450,6 +453,7 @@ wpa_supplicant_features=wpa2-psk,wpa3-sae,ieee80211w,eap-tls,eap-tlsv1.3,pkcs12,
 openssh=${OPENSSH_VER}
 openssh_openssl=no
 openssh_zlib=no
+openssh_sandbox=no
 PROFEOF
 chmod 644 /out/usr/share/greenlight/slim-radio-profile.txt
 
@@ -533,6 +537,17 @@ for path, toks in sshd_checks:
     for tok in toks:
         if tok not in sdata:
             raise SystemExit(f"ERROR: {path} missing required OpenSSH feature token: {tok.decode()}")
+
+# Verify sshd-auth was built with --with-sandbox=no (kernel has # CONFIG_SECCOMP is not set, and
+# Linux ppoll() returns EINVAL under RLIMIT_NOFILE=0); reject any seccomp_filter or prctl import.
+auth_bin = "/out/usr/libexec/openssh/sshd-auth"
+auth_data = open(auth_bin, "rb").read()
+for bad_sb in (b"PR_SET_SECCOMP", b"SECCOMP_MODE_FILTER", b"sandbox-seccomp-filter", b"RLIMIT_NOFILE"):
+    if bad_sb in auth_data:
+        raise SystemExit(f"ERROR: {auth_bin} unexpectedly compiled forbidden preauth sandbox token: {bad_sb.decode()}")
+auth_syms = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--dyn-syms", auth_bin], text=True)
+if re.search(r"\bprctl(?:@|\s|$)", auth_syms):
+    raise SystemExit(f"ERROR: {auth_bin} unexpectedly imports prctl() (seccomp sandbox regression)")
 
 # Verify required BlueZ D-Bus interfaces (GAP/SDP/RFCOMM/iAP2/Agent) are compiled into slim bluetoothd
 bdata = open("/out/usr/libexec/bluetooth/bluetoothd", "rb").read()

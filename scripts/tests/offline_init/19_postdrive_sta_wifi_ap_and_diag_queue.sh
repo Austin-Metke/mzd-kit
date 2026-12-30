@@ -81,11 +81,18 @@ if grep -Fq 'OPENSSL_VER="${OPENSSL_VER:-3.5.10}"' "$SLIM_SH" \
     && grep -Fq 'CONFIG_IEEE80211W=y' "$SLIM_SH" \
     && grep -Fq '/tmp/ossl-static/lib/libssl.a /tmp/ossl-static/lib/libcrypto.a' "$SLIM_SH" \
     && grep -Fq -- '--without-openssl' "$SLIM_SH" \
-    && grep -Fq 'schema=4' "$SLIM_SH" \
-    && grep -Fq "grep -Fxq 'schema=4'" "$DAEMONS_SH"; then
-    pass "Slim Radio wpa_supplicant 802.1X + WPA3-SAE: pinned static OpenSSL 3.5.10 LTS (built-in legacy), hostapd internal TLS, OpenSSH without OpenSSL, schema=4 cache guard"
+    && grep -Fq -- '--with-sandbox=no' "$SLIM_SH" \
+    && ! grep -Fq -- '--with-sandbox=seccomp' "$SLIM_SH" \
+    && grep -Fq 'openssh_sandbox=no' "$SLIM_SH" \
+    && grep -Fq 'PR_SET_SECCOMP' "$SLIM_SH" \
+    && grep -Fq 'sandbox-seccomp-filter' "$SLIM_SH" \
+    && grep -Fq -- '--dyn-syms' "$SLIM_SH" \
+    && grep -Fq 'schema=5' "$SLIM_SH" \
+    && grep -Fq "grep -Fxq 'schema=5'" "$DAEMONS_SH" \
+    && grep -Fq "grep -Fxq 'openssh_sandbox=no'" "$DAEMONS_SH"; then
+    pass "Slim Radio wpa_supplicant 802.1X + WPA3-SAE: pinned static OpenSSL 3.5.10 LTS (built-in legacy), hostapd internal TLS, OpenSSH --with-sandbox=no (no PR_SET_SECCOMP), schema=5 cache guard"
 else
-    fail "Slim Radio wpa_supplicant 802.1X + WPA3-SAE static contract failed in build-slim-radio-userspace.sh or base-image-daemons.sh"
+    fail "Slim Radio wpa_supplicant 802.1X + WPA3-SAE + OpenSSH sandbox static contract failed in build-slim-radio-userspace.sh or base-image-daemons.sh"
 fi
 
 # Path A RO rootfs DNS symlink + udhcpc default script symlink + unconditional nsswitch dns + diag-queue + mzd-wifi-ap staging

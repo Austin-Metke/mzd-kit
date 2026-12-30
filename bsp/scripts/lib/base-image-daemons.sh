@@ -133,7 +133,8 @@ if [ "$INCLUDE_SLIM_RADIO" = "1" ]; then
      [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/libexec/openssh/sftp-server" ] || \
      [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/bin/ssh-keygen" ] || \
      [ ! -f "$SLIM_RADIO_OVERLAY_DIR/usr/bin/scp" ] || \
-     ! grep -Fxq 'schema=4' "$SLIM_RADIO_OVERLAY_DIR/usr/share/greenlight/slim-radio-profile.txt" 2>/dev/null; then
+     ! grep -Fxq 'schema=5' "$SLIM_RADIO_OVERLAY_DIR/usr/share/greenlight/slim-radio-profile.txt" 2>/dev/null || \
+     ! grep -Fxq 'openssh_sandbox=no' "$SLIM_RADIO_OVERLAY_DIR/usr/share/greenlight/slim-radio-profile.txt" 2>/dev/null; then
     echo "=== [0b/3] Building slim dbus/bluetoothd/hostapd/wpa_supplicant/openssh overlay at $SLIM_RADIO_OVERLAY_DIR ==="
     "$REPO_DIR/bsp/scripts/build-slim-radio-userspace.sh" --out "$SLIM_RADIO_OVERLAY_DIR"
   else
