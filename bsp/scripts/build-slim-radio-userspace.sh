@@ -20,12 +20,15 @@
 #      domain_suffix_match), and EAP-PEAP + MSCHAPv2 with ZERO libcrypto.so/libssl.so
 #      or external ossl-modules/legacy.so in the initramfs!
 #   5. Standard modern OpenSSH (`sshd`, `sshd-session`, `sshd-auth`, `ssh-keygen`, `sftp-server`,
-#      `scp`; openssh 10.7p2, `--without-openssl --without-zlib --without-pam --without-selinux
-#      --with-sandbox=no`) -> full `ssh-ed25519` + `ssh-ed25519-cert-v01@openssh.com` User CA
-#      (`TrustedUserCAKeys` / `cert-authority`) + `mlkem768x25519-sha256` +
+#      `scp`; openssh 10.7p2, statically linked against lean OpenSSL 3.5.10 LTS via
+#      `--with-ssl-dir=/tmp/ossl-static --without-ssl-engine --without-zlib --without-pam
+#      --without-selinux --without-kerberos5 --without-audit --with-sandbox=no`) -> full
+#      Ed25519, ECDSA (P-256/P-384/P-521), RSA (`rsa-sha2-256`/`rsa-sha2-512`), User CA certs
+#      (`TrustedUserCAKeys` / `cert-authority`), `mlkem768x25519-sha256`, AES-GCM, and
 #      `chacha20-poly1305@openssh.com` with multi-binary privsep (`chroot(/run/sshd)` + UID/GID
 #      `sshd`), zero `PR_SET_SECCOMP` calls (kernel has `# CONFIG_SECCOMP is not set`), and zero
-#      OpenSSL/PAM/zlib/systemd bloat (never auto-started at boot; opt-in Developer Mode only).
+#      shared `libcrypto.so`/`libssl.so`/PAM/zlib/systemd/libatomic bloat (never auto-started
+#      at boot; opt-in Developer Mode only).
 #
 # Output layout mirrors target rootfs paths:
 #   <OUT>/usr/bin/dbus-daemon
@@ -75,9 +78,9 @@ usage() {
 Usage: $(basename "$0") [--out DIR] [--image IMAGE] [--jobs N]
 
 Cross-compiles slim ARMv7 dbus-daemon/libdbus-1, bluetoothd, CONFIG_TLS=internal hostapd,
-802.1X/WPA3-SAE wpa_supplicant (static lean OpenSSL ${OPENSSL_VER} LTS), and --without-openssl
-OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen, sftp-server, scp) with zero shared
-systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib bloat (#50).
+802.1X/WPA3-SAE wpa_supplicant (static lean OpenSSL ${OPENSSL_VER} LTS), and static-OpenSSL
+OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen, sftp-server, scp; Ed25519/ECDSA/RSA/User CA)
+with zero shared systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib/libatomic bloat (#50).
 EOF
 }
 
@@ -375,20 +378,22 @@ WCFG
   make -j"${NPROC}" CC=arm-linux-gnueabihf-gcc PKG_CONFIG=/usr/local/bin/armhf-pkg-config wpa_supplicant >/dev/null
 )
 
-echo "[6/7] Building slim OpenSSH ${OPENSSH_VER} (--without-openssl --without-zlib --with-sandbox=no, User CA cert capable)..."
+echo "[6/7] Building slim OpenSSH ${OPENSSH_VER} (static OpenSSL ${OPENSSL_VER}, --without-zlib --with-sandbox=no, Ed25519/ECDSA/RSA/User CA)..."
 fetch_verified_tarball /tmp/src/openssh.tar.gz "${OPENSSH_SHA256}" "${OPENSSH_URL}" "${OPENSSH_FALLBACK_URL}"
 mkdir -p /tmp/src/openssh
 tar -xf /tmp/src/openssh.tar.gz -C /tmp/src/openssh --strip-components=1
 (
   cd /tmp/src/openssh
   CFLAGS="${COMMON_CFLAGS}" LDFLAGS="${COMMON_LDFLAGS}" \
+  LIBS="-lpthread -ldl" \
   ac_cv_have_decl_O_NONBLOCK=yes \
   ./configure \
     --host=arm-linux-gnueabihf \
     --prefix=/usr \
     --sysconfdir=/etc/ssh \
     --libexecdir=/usr/libexec/openssh \
-    --without-openssl \
+    --with-ssl-dir=/tmp/ossl-static \
+    --without-ssl-engine \
     --without-zlib \
     --without-pam \
     --without-selinux \
@@ -409,7 +414,7 @@ tar -xf /tmp/src/openssh.tar.gz -C /tmp/src/openssh --strip-components=1
   make -j"${NPROC}" sshd sshd-session sshd-auth ssh-keygen sftp-server scp >/dev/null
 )
 
-echo "[7/7] Staging stripped overlay & verifying zero systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib DT_NEEDED..."
+echo "[7/7] Staging stripped overlay & verifying zero shared systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib/libatomic DT_NEEDED..."
 rm -rf /out/usr/bin /out/usr/sbin /out/usr/libexec /out/lib/arm-linux-gnueabihf /out/usr/share/greenlight
 mkdir -p /out/usr/bin /out/usr/sbin /out/usr/libexec/bluetooth /out/usr/libexec/openssh /out/lib/arm-linux-gnueabihf /out/usr/share/greenlight
 
@@ -442,7 +447,7 @@ for bin in \
 done
 
 cat > /out/usr/share/greenlight/slim-radio-profile.txt << PROFEOF
-schema=5
+schema=6
 dbus=${DBUS_VER}
 bluez=${BLUEZ_VER}
 hostapd=${WPA_VER}
@@ -451,7 +456,7 @@ wpa_supplicant=${WPA_VER}
 wpa_supplicant_tls=openssl-${OPENSSL_VER}-static
 wpa_supplicant_features=wpa2-psk,wpa3-sae,ieee80211w,eap-tls,eap-tlsv1.3,pkcs12,eap-peap,eap-mschapv2,domain-suffix-match
 openssh=${OPENSSH_VER}
-openssh_openssl=no
+openssh_openssl=${OPENSSL_VER}
 openssh_zlib=no
 openssh_sandbox=no
 PROFEOF
@@ -475,7 +480,7 @@ bins = [
 ]
 forbidden = (
     "libsystemd", "libgcrypt", "libgpg-error", "libzstd", "liblz4",
-    "libdw", "libelf", "libcrypto", "libssl", "libpam", "libz.so",
+    "libdw", "libelf", "libcrypto", "libssl", "libpam", "libz.so", "libatomic",
     "libudev", "libnl-route", "libpcsclite", "libtomcrypt", "libtommath", "libgmp",
 )
 
@@ -525,12 +530,30 @@ for tok in (
     if tok not in wdata:
         raise SystemExit(f"ERROR: slim wpa_supplicant missing required feature token: {tok.decode()}")
 
-# Verify modern OpenSSH User CA cert + Ed25519 + ChaCha20/ML-KEM support across sshd binaries
+# Verify modern OpenSSH User CA cert + Ed25519/ECDSA/RSA + ChaCha20/AES-GCM/ML-KEM support across sshd binaries
 sshd_checks = [
     ("/out/usr/sbin/sshd", (b"TrustedUserCAKeys", b"PasswordAuthentication", b"PermitRootLogin")),
-    ("/out/usr/libexec/openssh/sshd-session", (b"ssh-ed25519-cert-v01@openssh.com", b"cert-authority", b"chacha20-poly1305@openssh.com")),
-    ("/out/usr/libexec/openssh/sshd-auth", (b"ssh-ed25519-cert-v01@openssh.com", b"ssh-ed25519", b"chacha20-poly1305@openssh.com", b"curve25519-sha256", b"mlkem768x25519-sha256")),
-    ("/out/usr/bin/ssh-keygen", (b"ssh-ed25519", b"ssh-ed25519-cert-v01@openssh.com")),
+    ("/out/usr/libexec/openssh/sshd-session", (
+        b"ssh-ed25519-cert-v01@openssh.com", b"ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        b"ecdsa-sha2-nistp384-cert-v01@openssh.com", b"ecdsa-sha2-nistp521-cert-v01@openssh.com",
+        b"rsa-sha2-256-cert-v01@openssh.com", b"rsa-sha2-512-cert-v01@openssh.com",
+        b"cert-authority", b"chacha20-poly1305@openssh.com",
+    )),
+    ("/out/usr/libexec/openssh/sshd-auth", (
+        b"ssh-ed25519", b"ssh-ed25519-cert-v01@openssh.com",
+        b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384", b"ecdsa-sha2-nistp521",
+        b"ecdsa-sha2-nistp256-cert-v01@openssh.com", b"ecdsa-sha2-nistp384-cert-v01@openssh.com",
+        b"ecdsa-sha2-nistp521-cert-v01@openssh.com",
+        b"rsa-sha2-256", b"rsa-sha2-512",
+        b"rsa-sha2-256-cert-v01@openssh.com", b"rsa-sha2-512-cert-v01@openssh.com",
+        b"chacha20-poly1305@openssh.com", b"aes128-gcm@openssh.com", b"aes256-gcm@openssh.com",
+        b"curve25519-sha256", b"mlkem768x25519-sha256",
+    )),
+    ("/out/usr/bin/ssh-keygen", (
+        b"ssh-ed25519", b"ssh-ed25519-cert-v01@openssh.com",
+        b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384", b"ecdsa-sha2-nistp521",
+        b"rsa-sha2-256", b"rsa-sha2-512",
+    )),
 ]
 for path, toks in sshd_checks:
     sdata = open(path, "rb").read()
@@ -555,6 +578,6 @@ for tok in (b"org.bluez.Adapter1", b"org.bluez.Device1", b"org.bluez.ProfileMana
     if tok not in bdata:
         raise SystemExit(f"ERROR: slim bluetoothd missing required D-Bus interface: {tok.decode()}")
 
-print(f"TOTAL SLIM RADIO/STA/OPENSSH BINARIES: {total/1024:.1f} KiB ({total/1048576:.2f} MiB) (zero systemd/gcrypt/zstd/lz4/dw/OpenSSL/PAM/zlib/libnl-route)")
+print(f"TOTAL SLIM RADIO/STA/OPENSSH BINARIES: {total/1024:.1f} KiB ({total/1048576:.2f} MiB) (zero shared systemd/gcrypt/zstd/lz4/dw/libcrypto/libssl/PAM/zlib/libatomic/libnl-route)")
 VERIFY_PYEOF
 '

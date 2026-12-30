@@ -390,8 +390,8 @@ Options:
                                Debian 13 armhf + lean Mesa 26.x/25.x direct-Gallium; Issue #34).
   --with-postdrive-sta         Stage lean post-drive STA and OpenSSH server tools (default ON):
                                slim 802.1X/WPA3-SAE wpa_supplicant (static lean OpenSSL), iptables-legacy + 5 xtables plugins, ca-certificates.crt,
-                               and opt-in --without-openssl OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen,
-                               sftp-server, scp; User CA cert capable, never auto-started at boot).
+                               and opt-in static-OpenSSL OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen,
+                               sftp-server, scp; Ed25519/ECDSA/RSA + User CA cert capable, never auto-started at boot).
   --no-postdrive-sta           Omit post-drive STA and OpenSSH server tools from initramfs.
   --boot-cmdline-extra <STR>   Append extra validated tokens to built DTB /chosen/bootargs (e.g. greenlight.tz=...).
   -h, --help                   Show this help message.
