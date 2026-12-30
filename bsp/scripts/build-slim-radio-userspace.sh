@@ -59,7 +59,8 @@ DBUS_URL="${DBUS_URL:-https://deb.debian.org/debian/pool/main/d/dbus/dbus_${DBUS
 BLUEZ_URL="${BLUEZ_URL:-https://www.kernel.org/pub/linux/bluetooth/bluez-${BLUEZ_VER}.tar.xz}"
 OPENSSL_URL="${OPENSSL_URL:-https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz}"
 WPA_URL="${WPA_URL:-https://deb.debian.org/debian/pool/main/w/wpa/wpa_${WPA_VER}.orig.tar.xz}"
-OPENSSH_URL="${OPENSSH_URL:-https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-${OPENSSH_VER}.tar.gz}"
+OPENSSH_URL="${OPENSSH_URL:-https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-${OPENSSH_VER}.tar.gz}"
+OPENSSH_FALLBACK_URL="${OPENSSH_FALLBACK_URL-https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-${OPENSSH_VER}.tar.gz}"
 
 DBUS_SHA256="${DBUS_SHA256:-ba1f21d2bd9d339da2d4aa8780c09df32fea87998b73da24f49ab9df1e36a50f}"
 BLUEZ_SHA256="${BLUEZ_SHA256:-39fea64b590c9492984a0c27a89fc203e1cdc74866086efb8f4698677ab2b574}"
@@ -139,6 +140,7 @@ docker run --rm \
   -e OPENSSL_URL="${OPENSSL_URL}" \
   -e WPA_URL="${WPA_URL}" \
   -e OPENSSH_URL="${OPENSSH_URL}" \
+  -e OPENSSH_FALLBACK_URL="${OPENSSH_FALLBACK_URL}" \
   -e DBUS_SHA256="${DBUS_SHA256}" \
   -e BLUEZ_SHA256="${BLUEZ_SHA256}" \
   -e OPENSSL_SHA256="${OPENSSL_SHA256}" \
@@ -174,10 +176,36 @@ export PKG_CONFIG=/usr/local/bin/armhf-pkg-config
 export COMMON_CFLAGS="-Os -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -ffunction-sections -fdata-sections"
 export COMMON_LDFLAGS="-Wl,--gc-sections -Wl,--build-id=none"
 
+fetch_verified_tarball() {
+  local dest="$1"
+  local sha256="$2"
+  shift 2
+  : "${sha256:?ERROR: SHA-256 pin for ${dest} must be non-empty for fail-closed tarball verification}"
+  local url prev_url=""
+  for url in "$@"; do
+    [ -n "${url}" ] || continue
+    [ "${url}" != "${prev_url}" ] || continue
+    prev_url="${url}"
+    rm -f "${dest}"
+    if curl -fsSL --proto "=https" --proto-redir "=https" \
+         --connect-timeout 15 --max-time 180 \
+         --retry 2 --retry-delay 2 --retry-connrefused \
+         "${url}" -o "${dest}"; then
+      if printf "%s  %s\n" "${sha256}" "${dest}" | sha256sum -c - >/dev/null; then
+        return 0
+      fi
+      echo "ERROR: SHA-256 mismatch for ${dest} from ${url}" >&2
+      rm -f "${dest}"
+      return 1
+    fi
+    echo "WARN: curl failed for ${dest} from ${url}; trying next mirror if configured..." >&2
+  done
+  echo "ERROR: failed to download verified tarball ${dest}" >&2
+  return 1
+}
+
 echo "[2/7] Building slim dbus ${DBUS_VER} (--disable-systemd, zero libsystemd/libgcrypt/libzstd/liblz4)..."
-: "${DBUS_SHA256:?ERROR: DBUS_SHA256 must be non-empty for fail-closed tarball verification}"
-curl -fsSL --proto "=https" --proto-redir "=https" "${DBUS_URL}" -o /tmp/src/dbus.tar.xz
-printf "%s  /tmp/src/dbus.tar.xz\n" "${DBUS_SHA256}" | sha256sum -c - >/dev/null
+fetch_verified_tarball /tmp/src/dbus.tar.xz "${DBUS_SHA256}" "${DBUS_URL}"
 mkdir -p /tmp/src/dbus
 tar -xf /tmp/src/dbus.tar.xz -C /tmp/src/dbus --strip-components=1
 (
@@ -218,9 +246,7 @@ sed -i "s|^prefix=/usr|prefix=/tmp/prefix/usr|g; s|^exec_prefix=/usr|exec_prefix
   /tmp/prefix/usr/lib/arm-linux-gnueabihf/pkgconfig/dbus-1.pc
 
 echo "[3/7] Building slim bluez ${BLUEZ_VER} (bluetoothd GAP/SDP/RFCOMM/iAP2 only, zero libdw/libudev/libsystemd)..."
-: "${BLUEZ_SHA256:?ERROR: BLUEZ_SHA256 must be non-empty for fail-closed tarball verification}"
-curl -fsSL --proto "=https" --proto-redir "=https" "${BLUEZ_URL}" -o /tmp/src/bluez.tar.xz
-printf "%s  /tmp/src/bluez.tar.xz\n" "${BLUEZ_SHA256}" | sha256sum -c - >/dev/null
+fetch_verified_tarball /tmp/src/bluez.tar.xz "${BLUEZ_SHA256}" "${BLUEZ_URL}"
 mkdir -p /tmp/src/bluez
 tar -xf /tmp/src/bluez.tar.xz -C /tmp/src/bluez --strip-components=1
 (
@@ -267,9 +293,7 @@ tar -xf /tmp/src/bluez.tar.xz -C /tmp/src/bluez --strip-components=1
 )
 
 echo "[4/7] Building static lean OpenSSL ${OPENSSL_VER} LTS (TLS 1.2/1.3, PKCS#12, built-in legacy MD4/DES/RC2, zero shared .so)..."
-: "${OPENSSL_SHA256:?ERROR: OPENSSL_SHA256 must be non-empty for fail-closed tarball verification}"
-curl -fsSL --proto "=https" --proto-redir "=https" "${OPENSSL_URL}" -o /tmp/src/openssl.tar.gz
-printf "%s  /tmp/src/openssl.tar.gz\n" "${OPENSSL_SHA256}" | sha256sum -c - >/dev/null
+fetch_verified_tarball /tmp/src/openssl.tar.gz "${OPENSSL_SHA256}" "${OPENSSL_URL}"
 mkdir -p /tmp/src/openssl
 tar -xf /tmp/src/openssl.tar.gz -C /tmp/src/openssl --strip-components=1
 (
@@ -297,9 +321,7 @@ tar -xf /tmp/src/openssl.tar.gz -C /tmp/src/openssl --strip-components=1
 )
 
 echo "[5/7] Building slim hostapd (CONFIG_TLS=internal) + 802.1X/WPA3-SAE wpa_supplicant ${WPA_VER} (static OpenSSL ${OPENSSL_VER})..."
-: "${WPA_SHA256:?ERROR: WPA_SHA256 must be non-empty for fail-closed tarball verification}"
-curl -fsSL --proto "=https" --proto-redir "=https" "${WPA_URL}" -o /tmp/src/wpa.tar.xz
-printf "%s  /tmp/src/wpa.tar.xz\n" "${WPA_SHA256}" | sha256sum -c - >/dev/null
+fetch_verified_tarball /tmp/src/wpa.tar.xz "${WPA_SHA256}" "${WPA_URL}"
 mkdir -p /tmp/src/wpa
 tar -xf /tmp/src/wpa.tar.xz -C /tmp/src/wpa --strip-components=1
 (
@@ -352,9 +374,7 @@ WCFG
 )
 
 echo "[6/7] Building slim OpenSSH ${OPENSSH_VER} (--without-openssl --without-zlib, User CA cert capable)..."
-: "${OPENSSH_SHA256:?ERROR: OPENSSH_SHA256 must be non-empty for fail-closed tarball verification}"
-curl -fsSL --proto "=https" --proto-redir "=https" "${OPENSSH_URL}" -o /tmp/src/openssh.tar.gz
-printf "%s  /tmp/src/openssh.tar.gz\n" "${OPENSSH_SHA256}" | sha256sum -c - >/dev/null
+fetch_verified_tarball /tmp/src/openssh.tar.gz "${OPENSSH_SHA256}" "${OPENSSH_URL}" "${OPENSSH_FALLBACK_URL}"
 mkdir -p /tmp/src/openssh
 tar -xf /tmp/src/openssh.tar.gz -C /tmp/src/openssh --strip-components=1
 (
