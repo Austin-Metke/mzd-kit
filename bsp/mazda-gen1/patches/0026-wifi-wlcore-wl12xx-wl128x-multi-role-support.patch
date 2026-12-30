@@ -24,13 +24,14 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
    asserts bkpt 0x0001 at 0x6a30. Guard wlcore_op_sta_statistics() under
    wl->mutex so it only queries firmware on associated STA VIFs.
 
-3. Always-on multi-role firmware selection and stale last_vif_count fix:
-   Add runtime-writable wlcore.prefer_mr (bool, 0644, default true) so
-   wl128x stays on wl128x-fw-5-mr.bin from initial boot with zero hardware
-   restart when adding or removing a secondary scan or STA VIF, while
-   falling back gracefully to single-role firmware if wl128x-fw-5-mr.bin is
-   absent on disk and syncing wl->last_vif_count before WLCORE_STATE_OFF
-   firmware initialization.
+3. Always-on multi-role firmware selection (MR-only on wl128x):
+   Always select WL12XX_FW_TYPE_MULTI / wl->mr_fw_name whenever wl->mr_fw_name
+   is set (leaving wl18xx on wl->sr_fw_name where mr_fw_name is NULL) and
+   return false from wl12xx_need_fw_change() so wl128x boots directly into
+   wl128x-fw-5-mr.bin with zero single-role firmware fallback or hardware
+   restarts when adding or removing a secondary scan or STA VIF. Keep a
+   read-only wlcore.prefer_mr (bool, 0444, constant true) module parameter as
+   a userspace multi-role capability marker.
 
 4. AP-active split-scan starvation, multi-channel normal-scan stalls, and
    associated-STA post-beacon scan dwell livelock:
@@ -330,7 +331,7 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  
  static void __wl1271_op_remove_interface(struct wl1271 *wl,
  					 struct ieee80211_vif *vif,
-@@ -308,6 +309,32 @@
+@@ -308,6 +309,27 @@
  	mutex_unlock(&wl->mutex);
  }
  
@@ -349,21 +350,16 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
 +		return;
 +	}
 +
-+	if (!fwlog_param && wl->mr_fw_name) {
-+		if (wl->fw_type == WL12XX_FW_TYPE_MULTI) {
-+			wl->conf.fwlog.mem_blocks = 0;
-+			wl->conf.fwlog.output = WL12XX_FWLOG_OUTPUT_NONE;
-+		} else {
-+			wl->conf.fwlog.mem_blocks = 2;
-+			wl->conf.fwlog.output = WL12XX_FWLOG_OUTPUT_DBG_PINS;
-+		}
++	if (!fwlog_param && wl->fw_type == WL12XX_FW_TYPE_MULTI) {
++		wl->conf.fwlog.mem_blocks = 0;
++		wl->conf.fwlog.output = WL12XX_FWLOG_OUTPUT_NONE;
 +	}
 +}
 +
  static void wlcore_adjust_conf(struct wl1271 *wl)
  {
  
-@@ -329,6 +356,8 @@
+@@ -329,6 +351,8 @@
  	if (bug_on_recovery != -1)
  		wl->conf.recovery.bug_on_recovery = (u8) bug_on_recovery;
  
@@ -372,51 +368,31 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  	if (no_recovery != -1)
  		wl->conf.recovery.no_recovery = (u8) no_recovery;
  }
-@@ -821,11 +850,15 @@
+@@ -820,18 +844,12 @@
+ 	if (plt) {
  		fw_type = WL12XX_FW_TYPE_PLT;
  		fw_name = wl->plt_fw_name;
++	} else if (wl->mr_fw_name) {
++		fw_type = WL12XX_FW_TYPE_MULTI;
++		fw_name = wl->mr_fw_name;
  	} else {
-+		bool want_mr = (wl->last_vif_count > 1) ||
-+			       (READ_ONCE(prefer_mr) &&
-+				!test_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags));
-+
- 		/*
- 		 * we can't call wl12xx_get_vif_count() here because
- 		 * wl->mutex is taken, so use the cached last_vif_count value
- 		 */
+-		/*
+-		 * we can't call wl12xx_get_vif_count() here because
+-		 * wl->mutex is taken, so use the cached last_vif_count value
+-		 */
 -		if (wl->last_vif_count > 1 && wl->mr_fw_name) {
-+		if (want_mr && wl->mr_fw_name) {
- 			fw_type = WL12XX_FW_TYPE_MULTI;
- 			fw_name = wl->mr_fw_name;
- 		} else {
-@@ -841,11 +874,26 @@
- 
- 	ret = request_firmware(&fw, fw_name, wl->dev);
- 
-+	if (ret < 0 && !plt && fw_type == WL12XX_FW_TYPE_MULTI &&
-+	    wl->last_vif_count <= 1 && wl->sr_fw_name) {
-+		wl1271_warning("multi-role firmware %s unavailable (%d), falling back to %s",
-+			       fw_name, ret, wl->sr_fw_name);
-+		set_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags);
+-			fw_type = WL12XX_FW_TYPE_MULTI;
+-			fw_name = wl->mr_fw_name;
+-		} else {
+-			fw_type = WL12XX_FW_TYPE_NORMAL;
+-			fw_name = wl->sr_fw_name;
+-		}
 +		fw_type = WL12XX_FW_TYPE_NORMAL;
 +		fw_name = wl->sr_fw_name;
-+		if (wl->fw_type == fw_type)
-+			return 0;
-+		ret = request_firmware(&fw, fw_name, wl->dev);
-+	}
-+
- 	if (ret < 0) {
- 		wl1271_error("could not get firmware %s: %d", fw_name, ret);
- 		return ret;
  	}
  
-+	if (fw_type == WL12XX_FW_TYPE_MULTI)
-+		clear_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags);
-+
- 	if (fw->size % 4) {
- 		wl1271_error("firmware size is not multiple of 32 bits: %zu",
- 			     fw->size);
-@@ -2388,6 +2436,8 @@
+ 	if (wl->fw_type == fw_type)
+@@ -2388,6 +2406,8 @@
  		if (ret < 0)
  			goto power_off;
  
@@ -425,39 +401,36 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  		ret = wl->ops->boot(wl);
  		if (ret < 0)
  			goto power_off;
-@@ -2486,10 +2536,16 @@
- 	if (!wl->mr_fw_name)
- 		return false;
+@@ -2466,7 +2486,6 @@
+ 				  struct vif_counter_data vif_counter_data,
+ 				  bool add)
+ {
+-	enum wl12xx_fw_type current_fw = wl->fw_type;
+ 	u8 vif_count = vif_counter_data.counter;
  
+ 	if (test_bit(WL1271_FLAG_VIF_CHANGE_IN_PROGRESS, &wl->flags))
+@@ -2478,19 +2497,7 @@
+ 
+ 	wl->last_vif_count = vif_count;
+ 
+-	/* no need for fw change if the device is OFF */
+-	if (wl->state == WLCORE_STATE_OFF)
+-		return false;
+-
+-	/* no need for fw change if a single fw is used */
+-	if (!wl->mr_fw_name)
+-		return false;
+-
 -	if (vif_count > 1 && current_fw == WL12XX_FW_TYPE_NORMAL)
 -		return true;
 -	if (vif_count <= 1 && current_fw == WL12XX_FW_TYPE_MULTI)
 -		return true;
-+	{
-+		bool want_multi = (vif_count > 1) ||
-+			(READ_ONCE(prefer_mr) &&
-+			 !test_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags));
-+
-+		if (want_multi && current_fw == WL12XX_FW_TYPE_NORMAL)
-+			return true;
-+		if (!want_multi && current_fw == WL12XX_FW_TYPE_MULTI)
-+			return true;
-+	}
- 
+-
++	/* Multi-role firmware stays loaded across all VIF counts when available. */
  	return false;
  }
-@@ -2645,6 +2701,10 @@
- 	 * to start(), and make sure here the driver is ON.
- 	 */
- 	if (wl->state == WLCORE_STATE_OFF) {
-+		clear_bit(WL1271_FLAG_MR_FW_FALLBACK, &wl->flags);
-+		wl->last_vif_count = vif_count.counter +
-+			(vif_count.cur_vif_running ? 0 : 1);
-+
- 		/*
- 		 * we still need this in order to configure the fw
- 		 * while uploading the nvs
-@@ -3161,7 +3221,8 @@
+ 
+@@ -3161,7 +3168,8 @@
  	if (wlcore_is_p2p_mgmt(wlvif))
  		return 0;
  
@@ -467,7 +440,7 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  		ret = wl1271_acx_tx_power(wl, wlvif, conf->power_level);
  		if (ret < 0)
  			return ret;
-@@ -5810,6 +5871,10 @@
+@@ -5810,6 +5818,10 @@
  	if (unlikely(wl->state != WLCORE_STATE_ON))
  		goto out;
  
@@ -478,7 +451,7 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
  	ret = pm_runtime_resume_and_get(wl->dev);
  	if (ret < 0)
  		goto out_sleep;
-@@ -6845,9 +6910,12 @@
+@@ -6845,9 +6857,12 @@
  MODULE_PARM_DESC(fwlog,
  		 "FW logger options: continuous, dbgpins or disable");
  
@@ -486,19 +459,8 @@ concurrent AP plus scan, AP plus STA, and Bluetooth coexistence operation:
 +module_param(fwlog_mem_blocks, int, 0644);
  MODULE_PARM_DESC(fwlog_mem_blocks, "fwlog mem_blocks");
  
-+module_param(prefer_mr, bool, 0644);
-+MODULE_PARM_DESC(prefer_mr, "Prefer multi-role firmware even with a single VIF");
++module_param(prefer_mr, bool, 0444);
++MODULE_PARM_DESC(prefer_mr, "Multi-role firmware is always enabled when supported (read-only)");
 +
  module_param(bug_on_recovery, int, 0600);
  MODULE_PARM_DESC(bug_on_recovery, "BUG() on fw recovery");
- 
---- a/drivers/net/wireless/ti/wlcore/wlcore_i.h
-+++ b/drivers/net/wireless/ti/wlcore/wlcore_i.h
-@@ -234,6 +234,7 @@
- 	WL1271_FLAG_INTENDED_FW_RECOVERY,
- 	WL1271_FLAG_IO_FAILED,
- 	WL1271_FLAG_REINIT_TX_WDOG,
-+	WL1271_FLAG_MR_FW_FALLBACK,
- };
- 
- enum wl12xx_vif_flags {

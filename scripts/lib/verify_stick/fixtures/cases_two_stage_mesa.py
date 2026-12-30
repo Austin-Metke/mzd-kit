@@ -47,7 +47,7 @@ def generate_two_stage_and_mesa_fixtures(root):
         ("etc/mzd/slot-marker", 0o100644, b"ok\n"),
         ("lib/firmware/ti-connectivity/board-nvs.bin", 0o100644, bytes(1113)),
         ("lib/firmware/ti-connectivity/wl128x-nvs.bin", 0o120777, b"board-nvs.bin"),
-        ("lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin", 0o100644, b"WL128X_FW"),
+        ("lib/firmware/ti-connectivity/wl128x-fw-5-mr.bin", 0o100644, b"WL128X_FW_MR"),
         ("lib/firmware/ti-connectivity/TI128x_INIT.bts", 0o100644, b"BTS_BLOB"),
         ("lib/firmware/ti-connectivity/TIInit_10.6.15.bts", 0o120777, b"TI128x_INIT.bts"),
         ("lib/firmware/vpu_fw_imx6q.bin", 0o100644, b"VPU_FW_BLOB"),
@@ -228,7 +228,8 @@ def generate_two_stage_and_mesa_fixtures(root):
     # 36: WL128x NVS (1,113 B) layout enforcement across rootfs.tar and guest initramfs
     nvs_128x = "lib/firmware/ti-connectivity/wl128x-nvs.bin"
     nvs_1271 = "lib/firmware/ti-connectivity/wl1271-nvs.bin"
-    fw_128x = "lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin"
+    fw_128x = "lib/firmware/ti-connectivity/wl128x-fw-5-mr.bin"
+    fw_128x_legacy_sr = "lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin"
     write_stick(
         os.path.join(root, "valid-wl128x-radio-1113"),
         extra_tar_entries=[
@@ -269,5 +270,11 @@ def generate_two_stage_and_mesa_fixtures(root):
         os.path.join(root, "bad-guest-tar-fw-without-nvs"),
         extra_tar_entries=[
             (fw_128x, b"WL128X_FW"),
+        ],
+    )
+    write_stick(
+        os.path.join(root, "bad-guest-tar-legacy-sr-without-nvs"),
+        extra_tar_entries=[
+            (fw_128x_legacy_sr, b"WL128X_FW"),
         ],
     )

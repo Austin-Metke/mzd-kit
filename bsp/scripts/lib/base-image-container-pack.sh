@@ -231,11 +231,10 @@ group: files
 hosts: files dns
 EOF
 
-# Runtime firmware (WL1285Q MR+SR Wi-Fi + 2017 automotive BT, CODA960 v3.1.1 VPU, SDMA, regdb)
-# Note: Patch 0026 boots WL1285Q on wl128x-fw-5-mr.bin (Rev 7.5.7.0.50) by default (prefer_mr=1)
-# for zero-restart concurrent AP+scan and AP+STA, keeping wl128x-fw-5-sr.bin for prefer_mr=0 fallback.
+# Runtime firmware (WL1285Q MR-only Wi-Fi + 2017 automotive BT, CODA960 v3.1.1 VPU, SDMA, regdb)
+# Note: Patch 0026 boots WL1285Q unconditionally on wl128x-fw-5-mr.bin (Rev 7.5.7.0.50)
+# for zero-restart concurrent AP+scan and AP+STA (single-role firmware is not staged).
 ti_fw="$STAGE/lib/firmware/ti-connectivity"
-cp -f /scratch/wl128x-fw5/wl128x-fw-5-sr.bin "$ti_fw/wl128x-fw-5-sr.bin"
 cp -f /scratch/wl128x-fw5/wl128x-fw-5-mr.bin "$ti_fw/wl128x-fw-5-mr.bin"
 mr_fw_sha=$(sha256sum "$ti_fw/wl128x-fw-5-mr.bin" | cut -d " " -f1)
 if [ "$mr_fw_sha" != "13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9" ]; then

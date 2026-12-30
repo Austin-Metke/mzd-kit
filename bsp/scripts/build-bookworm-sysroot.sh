@@ -7,7 +7,7 @@
 # `bsp/scripts/build-base-image.sh`:
 #   - `<out>/arm-tools/rootfs/`  (glibc 2.36, libstdc++6, alsa-utils, v4l-utils, iw, dbus, bluez, hostapd)
 #   - `<out>/initramfs.cpio.gz`  (deterministic `busybox-static:armhf` base CPIO)
-#   - `<out>/wl128x-fw5/wl128x-fw-5-{sr,mr}.bin`            (Debian `firmware-ti-connectivity`)
+#   - `<out>/wl128x-fw5/wl128x-fw-5-mr.bin`                (Debian `firmware-ti-connectivity`)
 #   - `<out>/cmu-bins/lib/firmware/ti-connectivity/{wl1271,wl128x}-nvs.bin` (Debian test NVS)
 #   - `<out>/sdma-imx6q.bin`                                (Debian `firmware-misc-nonfree`)
 #   - `<out>/regulatory.db` + `<out>/regulatory.db.p7s`     (Debian `wireless-regdb`)
@@ -369,7 +369,6 @@ apt-get download -qq firmware-ti-connectivity firmware-misc-nonfree wireless-reg
 for deb in *.deb; do
   dpkg-deb -x "$deb" /tmp/fw-extract
 done
-cp -f /tmp/fw-extract/lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin /out/wl128x-fw5/wl128x-fw-5-sr.bin
 cp -f /tmp/fw-extract/lib/firmware/ti-connectivity/wl128x-fw-5-mr.bin /out/wl128x-fw5/wl128x-fw-5-mr.bin
 mr_sha=$(sha256sum /out/wl128x-fw5/wl128x-fw-5-mr.bin | cut -d " " -f1)
 if [ "$mr_sha" != "13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9" ]; then

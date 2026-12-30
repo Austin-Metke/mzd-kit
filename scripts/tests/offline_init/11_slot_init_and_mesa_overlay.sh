@@ -69,7 +69,6 @@ with open(sys.argv[1], "wb") as fh:
     fh.write(elf)
 PYEOF
 printf '%01113d' 0 > "${SI_EMIT}/fw/ti-connectivity/wl128x-nvs.bin"
-printf 'SR_FW_DATA' > "${SI_EMIT}/fw/ti-connectivity/wl128x-fw-5-sr.bin"
 printf 'MR_FW_DATA' > "${SI_EMIT}/fw/ti-connectivity/wl128x-fw-5-mr.bin"
 printf 'BT_INIT_DATA' > "${SI_EMIT}/fw/ti-connectivity/TI128x_INIT.bts"
 printf 'VPU_FW_DATA' > "${SI_EMIT}/fw/vpu_fw_imx6q.bin"
@@ -83,6 +82,7 @@ if "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
     --firmware-dir "${SI_EMIT}/fw" >/dev/null 2>&1 \
     && gzip -dc "${SI_EMIT}/slot-initramfs.cpio.gz" | grep -q "v4l-coda960-imx6q.bin" \
     && gzip -dc "${SI_EMIT}/slot-initramfs.cpio.gz" | grep -q "wl128x-nvs.bin" \
+    && gzip -dc "${SI_EMIT}/slot-initramfs.cpio.gz" | grep -q "wl128x-fw-5-mr.bin" \
     && gzip -dc "${SI_EMIT}/slot-initramfs.cpio.gz" | grep -q "TIInit_10.6.15.bts" \
     && "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
         --emit-slot-initramfs "${SI_EMIT}/slot-initramfs-elf.cpio.gz" \
@@ -91,9 +91,9 @@ if "${REPO_DIR}/bsp/scripts/build-base-image.sh" \
     && gzip -dc "${SI_EMIT}/slot-initramfs-elf.cpio.gz" | grep -q "wl128x-nvs.bin" \
     && ! gzip -dc "${SI_EMIT}/slot-initramfs-elf.cpio.gz" | grep -q "wl128x-fw-5-sr.bin" \
     && ! gzip -dc "${SI_EMIT}/slot-initramfs-elf.cpio.gz" | grep -q "wl128x-fw-5-mr.bin"; then
-    pass "Stage 1 slot-initramfs (21f-3): --emit-slot-initramfs packs early-probe firmware + symlinks and ELF slot-init strips userspace-only wl128x-fw-5-{sr,mr}.bin"
+    pass "Stage 1 slot-initramfs (21f-3): --emit-slot-initramfs packs MR-only firmware + symlinks and ELF slot-init strips userspace-only wl128x-fw-5-mr.bin"
 else
-    fail "Stage 1 slot-initramfs (21f-3): --emit-slot-initramfs failed on valid firmware dir or leaked wl128x-fw-5-{sr,mr}.bin into ELF slot-initramfs"
+    fail "Stage 1 slot-initramfs (21f-3): --emit-slot-initramfs failed on MR-only firmware dir or leaked wl128x-fw-5-mr.bin into ELF slot-initramfs"
 fi
 
 rm -f "${SI_EMIT}/fw/ti-connectivity/TI128x_INIT.bts"

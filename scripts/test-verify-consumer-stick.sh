@@ -354,8 +354,10 @@ expect_fail "36d. rootfs.tar with wl128x-nvs.bin -> 912-byte wl1271-nvs.bin syml
   "912 bytes, expected 1113" "${TMP_ROOT}/bad-guest-tar-912-nvs-symlink"
 expect_fail "36e. guest-initramfs with wl128x-nvs.bin -> 912-byte wl1271-nvs.bin symlink FAILS CLOSED" \
   "912 bytes, expected 1113" "${TMP_ROOT}/bad-guest-ir-912-nvs-symlink"
-expect_fail "36f. rootfs.tar with wl128x-fw-5-sr.bin but missing wl128x-nvs.bin FAILS CLOSED" \
+expect_fail "36f. rootfs.tar with wl128x-fw-5-mr.bin but missing wl128x-nvs.bin FAILS CLOSED" \
   "/lib/firmware/ti-connectivity/wl128x-nvs.bin (missing)" "${TMP_ROOT}/bad-guest-tar-fw-without-nvs"
+expect_fail "36g. Legacy pre-0.4.6 rootfs.tar with wl128x-fw-5-sr.bin but missing wl128x-nvs.bin FAILS CLOSED" \
+  "/lib/firmware/ti-connectivity/wl128x-nvs.bin (missing)" "${TMP_ROOT}/bad-guest-tar-legacy-sr-without-nvs"
 
 # 26. Symlinked <USB_DIR> itself must fail closed
 ln -s "${TMP_ROOT}/valid-consumer" "${TMP_ROOT}/symlink-root"

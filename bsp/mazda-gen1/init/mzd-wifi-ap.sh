@@ -10,7 +10,8 @@
 # Behavior:
 # - When `--sta-iface` differs from `--iface` (dual-radio hardware), `pause` and `resume`
 #   exit 0 as a clean no-op without disturbing the CarPlay AP radio.
-# - On shared single-VIF WL1285Q (`--sta-iface` omitted or equal to `--iface`):
+# - When sharing the single-channel WL1285Q radio on `wlan0` (`--sta-iface` omitted or equal to `--iface`,
+#   needed for cross-channel STA association under `.num_different_channels = 1`):
 #   * `pause` atomically stamps `/run/mzd-init/wifi-ap-sta-paused` (coordinating with `mzdd`
 #     so `mzd-ap-recover` never relaunches `hostapd` while STA owns `wlan0`), stops `hostapd`
 #     and `udhcpd` cleanly via PID verification (`<= 500 ms` SIGTERM + SIGKILL fallback),

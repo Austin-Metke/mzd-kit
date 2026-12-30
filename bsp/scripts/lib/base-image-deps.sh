@@ -321,7 +321,6 @@ A2_ELF_PYEOF
     "arm-tools/rootfs/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3"
     "arm-tools/rootfs/usr/sbin/hostapd"
     "initramfs.cpio.gz"
-    "wl128x-fw5/wl128x-fw-5-sr.bin"
     "wl128x-fw5/wl128x-fw-5-mr.bin"
     "cmu-bins/lib/firmware/ti-connectivity/wl1271-nvs.bin"
     "cmu-bins/lib/firmware/ti-connectivity/wl128x-nvs.bin"

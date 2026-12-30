@@ -90,6 +90,7 @@ CPRXD_CANONICAL_PATHS = frozenset((
 ))
 
 WL128X_NVS = "lib/firmware/ti-connectivity/wl128x-nvs.bin"
+# Legacy pre-0.4.6 single-role FW retained solely so older consumer sticks still enforce 1,113 B NVS.
 WL128X_FW = "lib/firmware/ti-connectivity/wl128x-fw-5-sr.bin"
 WL128X_FW_MR = "lib/firmware/ti-connectivity/wl128x-fw-5-mr.bin"
 WL128X_NVS_BYTES = 1113
