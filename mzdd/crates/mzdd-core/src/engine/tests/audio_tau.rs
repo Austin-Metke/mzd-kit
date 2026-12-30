@@ -1853,3 +1853,624 @@ fn engine_swc_mute_within_focus_grace_pops_once_and_never_mutes_active_voice() {
     let trailing = eng.on_bus_events(&[amp_vol_frame(8)], 10_340);
     assert!(!find_volume_ui(&trailing).user_initiated);
 }
+
+fn audio_ready_edges(out: &EngineStepOutput) -> Vec<bool> {
+    out.hal_events
+        .iter()
+        .filter_map(|e| match e {
+            HalEvent::Audio {
+                audio_output_ready, ..
+            } => Some(*audio_output_ready),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tau_status_ev(connect_standby: u8) -> HwBusEvent {
+    HwBusEvent::TauStatus(crate::bus::TauStatusSnapshot {
+        connect_standby: Some(connect_standby),
+        ..crate::bus::TauStatusSnapshot::default()
+    })
+}
+
+#[test]
+fn audio_output_ready_rejects_no_tau_bench_false_positives() {
+    let mut eng = MzdCoreEngine::new(
+        EngineConfig {
+            bose_amp: true,
+            power: crate::power::PowerConfig {
+                prewake_enabled: true,
+                prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                init_acc_on: true,
+            },
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    assert!(!eng.is_audio_output_ready());
+    let snap0 = eng.snapshot(0);
+    assert!(snap0.has_flag(MzdFlags::HAS_AUDIO_OUTPUT_READY));
+    assert!(!snap0.is_audio_output_ready());
+
+    // Bare bench CMU without a TAU emits VIP-cached LastMode (0x0242), PromptVolumes (0x0245),
+    // EntertainmentMute (0x01AA), 0x0195 Disconnected (2), zero-vol 0x019B, and 0x019D src=0x00.
+    // None of these may ever falsely advertise audio_output_ready = true.
+    let events = [
+        HwBusEvent::VbsReady,
+        HwBusEvent::LastMode {
+            ent_muted: false,
+            active_src: 0x23,
+            prev_src: 0x03,
+            broadcast_src: 0x03,
+            current_src: 0x00,
+        },
+        HwBusEvent::PromptVolumes {
+            bthf_vol: 35,
+            ringtone_vol: 25,
+            navi_vol: 28,
+        },
+        HwBusEvent::EntertainmentMute(false),
+        tau_status_ev(crate::bus::TAU_CONNECT_DISCONNECTED),
+        amp_vol_frame(0),
+        HwBusEvent::SoundSelectStatus(crate::bus::SoundSelectStatusSnapshot {
+            active_src: crate::audio::AUDIO_SRC_NONE,
+            ..crate::bus::SoundSelectStatusSnapshot::default()
+        }),
+    ];
+    let step = eng.on_bus_events(&events, 1_000);
+    assert!(!eng.is_audio_output_ready());
+    assert!(!eng.snapshot(1_000).is_audio_output_ready());
+    assert!(
+        audio_ready_edges(&step).iter().all(|&r| !r),
+        "bench false positives must never emit audio_output_ready=true: {:?}",
+        step.hal_events
+    );
+
+    // Even after cold-boot CMUMEDIA route attempts fire unacknowledged on a bare bench,
+    // audio_output_ready stays strictly false.
+    let _ = eng.tick(1_000);
+    let _ = eng.tick(1_060);
+    let _ = eng.tick(1_120);
+    assert!(!eng.is_audio_output_ready());
+    assert!(!eng.snapshot(1_200).is_audio_output_ready());
+}
+
+#[test]
+fn audio_output_ready_cold_boot_primary_and_corroborating_fallbacks() {
+    let make_acc_eng = || {
+        MzdCoreEngine::new(
+            EngineConfig {
+                bose_amp: false,
+                power: crate::power::PowerConfig {
+                    prewake_enabled: false,
+                    prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                    init_acc_on: true,
+                },
+                ..EngineConfig::default()
+            },
+            Arc::new(DualSourceReverse::new()),
+        )
+    };
+
+    // 1. Primary path: 0x0195 Connected flips false -> true, explicit Disconnected drops true -> false.
+    let mut primary = make_acc_eng();
+    let up = primary.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 500);
+    assert!(primary.is_audio_output_ready());
+    assert!(primary.snapshot(500).is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&up), vec![true]);
+
+    // Duplicate Connected does not spam redundant EvtAudio.
+    let dup = primary.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 600);
+    assert!(audio_ready_edges(&dup).is_empty());
+
+    // Explicit Disconnected drops immediately and emits EvtAudio(false).
+    let down = primary.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_DISCONNECTED)], 700);
+    assert!(!primary.is_audio_output_ready());
+    assert!(!primary.snapshot(700).is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&down), vec![false]);
+
+    // 2. Cold-boot fallback (a): 0x019D active_src != 0x00 when 0x0195 unseen (blocked if Standby/Disconnected).
+    let mut blocked_src = make_acc_eng();
+    let _ = blocked_src.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_STANDBY)], 500);
+    let _ = blocked_src.on_bus_events(
+        &[HwBusEvent::SoundSelectStatus(
+            crate::bus::SoundSelectStatusSnapshot {
+                active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+                ..crate::bus::SoundSelectStatusSnapshot::default()
+            },
+        )],
+        550,
+    );
+    assert!(!blocked_src.is_audio_output_ready());
+
+    let mut fb_src = make_acc_eng();
+    let src_up = fb_src.on_bus_events(
+        &[HwBusEvent::SoundSelectStatus(
+            crate::bus::SoundSelectStatusSnapshot {
+                active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+                ..crate::bus::SoundSelectStatusSnapshot::default()
+            },
+        )],
+        550,
+    );
+    assert!(fb_src.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&src_up), vec![true]);
+
+    // 3. Cold-boot fallback (b): 0x019B vol > 0 when 0x0195 unseen (emits exactly ONE EvtAudio,
+    //    blocked when 0x0195 is Disconnected).
+    let mut blocked_vol = make_acc_eng();
+    let _ = blocked_vol.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_DISCONNECTED)], 500);
+    let _ = blocked_vol.on_bus_events(&[amp_vol_frame(14)], 550);
+    assert!(!blocked_vol.is_audio_output_ready());
+
+    let mut fb_vol = make_acc_eng();
+    let vol_up = fb_vol.on_bus_events(&[amp_vol_frame(14)], 550);
+    assert!(fb_vol.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&vol_up), vec![true]);
+}
+
+#[test]
+fn audio_output_ready_prewake_rejects_standby_blip_and_wakes_on_connected_or_route_confirm() {
+    let make_prewake = || {
+        let mut eng = MzdCoreEngine::new(
+            EngineConfig {
+                bose_amp: true,
+                power: crate::power::PowerConfig {
+                    prewake_enabled: true,
+                    prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                    init_acc_on: false,
+                },
+                ..EngineConfig::default()
+            },
+            Arc::new(DualSourceReverse::new()),
+        );
+        let _ = eng.on_bus_events(&[HwBusEvent::VbsReady], 700);
+        let _ = eng.on_bus_events(
+            &[HwBusEvent::LastMode {
+                ent_muted: false,
+                active_src: 0x23,
+                prev_src: 0x03,
+                broadcast_src: 0x03,
+                current_src: 0x00,
+            }],
+            705,
+        );
+        eng
+    };
+
+    // 1. Pre-Wake -> ACC ON -> Standby/placeholder/bose-blip stays false -> qualified Connected flips true.
+    let mut eng = make_prewake();
+    assert!(!eng.is_audio_output_ready());
+
+    // Stray 0x0195 Connected while StealthDark (ACC OFF) cannot arm readiness.
+    let _ = eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 2_000);
+    assert!(!eng.is_audio_output_ready());
+
+    let _ = eng.on_gpio106_acc(true, 10_000);
+    assert!(!eng.is_audio_output_ready());
+
+    // Premature < 400 ms Connected before Standby/boot-transient is gated out by TauWakeReadiness.
+    let _ = eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 10_100);
+    assert!(!eng.is_audio_output_ready());
+
+    // Real-car T_acc + 196..234 ms Standby + placeholder burst stays strictly false.
+    let _ = eng.on_bus_events(
+        &[
+            tau_status_ev(crate::bus::TAU_CONNECT_STANDBY),
+            HwBusEvent::SoundSelectStatus(crate::bus::SoundSelectStatusSnapshot {
+                active_src: crate::audio::AUDIO_SRC_NONE,
+                ..crate::bus::SoundSelectStatusSnapshot::default()
+            }),
+            amp_vol_frame(0),
+            HwBusEvent::AmpTrim { bose_amp: false },
+        ],
+        10_225,
+    );
+    assert!(!eng.is_audio_output_ready());
+
+    // Bose amp waking alone does not trigger audio_output_ready before TAU confirms.
+    let _ = eng.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], 10_829);
+    assert!(!eng.is_audio_output_ready());
+
+    // Qualified 0x0195 Connected flips true and emits EvtAudio(true).
+    let conn = eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 10_850);
+    assert!(eng.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&conn), vec![true]);
+
+    // 2. If 0x0195 Connected is missed after Pre-Wake ACC ON, closed-loop route confirmation
+    //    (0x019B vol > 0 post-SourceSelect) still flips audio_output_ready = true cleanly.
+    let mut no_0195 = make_prewake();
+    let _ = no_0195.on_gpio106_acc(true, 10_000);
+    let _ = no_0195.on_bus_events(&[amp_vol_frame(0)], 10_225);
+    let _ = no_0195.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: false }], 10_226);
+    let _ = no_0195.on_bus_events(&[HwBusEvent::AmpTrim { bose_amp: true }], 10_825);
+    let _ = no_0195.tick(10_925);
+    let _ = no_0195.tick(10_985);
+    let _ = no_0195.tick(11_045);
+    assert!(!no_0195.is_audio_output_ready());
+    let confirm = no_0195.on_bus_events(&[amp_vol_frame(11)], 11_100);
+    assert!(no_0195.audio.tau_gate.is_route_confirmed());
+    assert!(no_0195.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&confirm), vec![true]);
+}
+
+#[test]
+fn audio_output_ready_rides_through_crank_drops_on_sleep_and_blocks_acc_off_reverse_bounce() {
+    let mut eng = MzdCoreEngine::new(
+        EngineConfig {
+            bose_amp: true,
+            power: crate::power::PowerConfig {
+                prewake_enabled: true,
+                prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                init_acc_on: true,
+            },
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 500);
+    assert!(eng.is_audio_output_ready());
+
+    // 1. Starter-crank < 3 s ACC-OFF -> ACC-ON rides through with zero false drops,
+    //    even if post-crank 0x0195 briefly reports Standby (0).
+    let crank_off = eng.on_gpio106_acc(false, 5_000);
+    assert_eq!(eng.power.power_phase(), PowerPhase::AccOffDebounce);
+    assert!(eng.power.display_power_mode().is_awake());
+    assert!(eng.is_audio_output_ready());
+    assert!(audio_ready_edges(&crank_off).is_empty());
+
+    let crank_on = eng.on_gpio106_acc(true, 6_200);
+    assert!(eng.is_audio_output_ready());
+    assert!(audio_ready_edges(&crank_on).is_empty());
+
+    let post_crank_standby =
+        eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_STANDBY)], 6_400);
+    assert!(eng.is_audio_output_ready());
+    assert!(audio_ready_edges(&post_crank_standby).is_empty());
+
+    // 2. Genuine >= 3 s ACC-OFF into PowerHold drops audio_output_ready immediately.
+    let _ = eng.handle_command(HalCommand::PowerHold { hold: true }, 8_000);
+    let _ = eng.on_bus_events(&[HwBusEvent::BatteryMv(12_800)], 8_050);
+    let _ = eng.on_gpio106_acc(false, 10_000);
+    assert!(eng.is_audio_output_ready());
+    let hold_enter = eng.tick(10_000 + ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(eng.power.power_phase(), PowerPhase::PowerHold);
+    assert!(!eng.is_audio_output_ready());
+    assert!(!eng.snapshot(13_000).is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&hold_enter), vec![false]);
+
+    // Wake back up and confirm TAU online before testing Quiescing + ACC-OFF Reverse bounce.
+    let _ = eng.on_gpio106_acc(true, 15_000);
+    assert!(!eng.is_audio_output_ready());
+    let _ = eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 15_500);
+    assert!(eng.is_audio_output_ready());
+    let _ = eng.handle_command(HalCommand::PowerHold { hold: false }, 16_000);
+
+    // 3. Genuine >= 3 s ACC-OFF into Quiescing drops false; shifting into Reverse during
+    //    Quiescing restores display_power_mode == Awake for backup camera, yet audio_output_ready
+    //    MUST remain false (even if a stray VIP 0x0195 Connected arrives while ACC is OFF).
+    let _ = eng.on_gpio106_acc(false, 20_000);
+    let q_enter = eng.tick(20_000 + ACC_OFF_DEBOUNCE_MS);
+    assert_eq!(eng.power.power_phase(), PowerPhase::Quiescing);
+    assert!(!eng.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&q_enter), vec![false]);
+
+    let rev_pause = eng.on_gpio43_edge(true, 23_100);
+    assert!(
+        eng.power.display_power_mode().is_awake(),
+        "Reverse pauses Quiescing back to Awake display for backup camera"
+    );
+    assert!(
+        !eng.is_audio_output_ready(),
+        "ACC-OFF Reverse pause must NOT bounce audio_output_ready back to true"
+    );
+    assert!(audio_ready_edges(&rev_pause).is_empty());
+
+    let stray = eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 23_150);
+    assert!(!eng.is_audio_output_ready());
+    assert!(audio_ready_edges(&stray).is_empty());
+}
+
+#[test]
+fn virtual_cmu_audio_output_ready_seed_power_lifecycle_and_sim_inject() {
+    let mut vm = MzdCoreEngine::new_virtual_cmu(std::path::Path::new("/tmp/mzd-vm-aor-test"), true);
+    assert!(vm.is_audio_output_ready());
+    let snap0 = vm.snapshot(0);
+    assert!(snap0.has_flag(MzdFlags::HAS_AUDIO_OUTPUT_READY));
+    assert!(snap0.is_audio_output_ready());
+    assert!(vm.initial_events(0).iter().any(|e| matches!(
+        e,
+        HalEvent::Audio {
+            audio_output_ready: true,
+            ..
+        }
+    )));
+
+    // ACC OFF drops audio_output_ready false; DoorUnlockWake enters PreWake (StealthDark)
+    // staying false even if SimInject::AudioOutputReady { ready: true } is sent while asleep,
+    // then ACC ON restores true.
+    let (ack_off0, out_off0) = vm.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: false,
+            ignition: IgnitionState::Off,
+        }),
+        100,
+    );
+    assert_eq!(ack_off0.status, AckStatus::Ok);
+    assert!(!vm.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&out_off0), vec![false]);
+
+    let (ack_dw, out_dw) = vm.handle_command(HalCommand::SimInject(SimInject::DoorUnlockWake), 150);
+    assert_eq!(ack_dw.status, AckStatus::Ok);
+    assert_eq!(
+        vm.power.display_power_mode(),
+        mzd_protocol::DisplayPowerMode::StealthDark
+    );
+    assert!(!vm.is_audio_output_ready());
+    assert!(audio_ready_edges(&out_dw).is_empty());
+
+    let (_, out_asleep_on) = vm.handle_command(
+        HalCommand::SimInject(SimInject::AudioOutputReady { ready: true }),
+        175,
+    );
+    assert!(!vm.is_audio_output_ready());
+    assert!(audio_ready_edges(&out_asleep_on).is_empty());
+
+    let (ack_acc, out_acc) = vm.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: true,
+            ignition: IgnitionState::Run,
+        }),
+        200,
+    );
+    assert_eq!(ack_acc.status, AckStatus::Ok);
+    assert!(vm.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&out_acc), vec![true]);
+
+    // SimInject::AudioOutputReady { ready: false } overrides simulated TAU presence across ACC cycles.
+    let (ack_off, out_off) = vm.handle_command(
+        HalCommand::SimInject(SimInject::AudioOutputReady { ready: false }),
+        300,
+    );
+    assert_eq!(ack_off.status, AckStatus::Ok);
+    assert!(!vm.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&out_off), vec![false]);
+
+    let (_, _) = vm.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: false,
+            ignition: IgnitionState::Off,
+        }),
+        400,
+    );
+    let (_, out_reawake) = vm.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: true,
+            ignition: IgnitionState::Run,
+        }),
+        500,
+    );
+    assert!(!vm.is_audio_output_ready());
+    assert!(audio_ready_edges(&out_reawake).is_empty());
+
+    let (ack_on, out_on) = vm.handle_command(
+        HalCommand::SimInject(SimInject::AudioOutputReady { ready: true }),
+        600,
+    );
+    assert_eq!(ack_on.status, AckStatus::Ok);
+    assert!(vm.is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&out_on), vec![true]);
+}
+
+#[test]
+fn audio_output_ready_explicit_disconnect_after_confirmed_blocks_019d_and_019b_resurrection() {
+    let mut eng = MzdCoreEngine::new(
+        EngineConfig {
+            bose_amp: true,
+            power: crate::power::PowerConfig {
+                prewake_enabled: true,
+                prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                init_acc_on: true,
+            },
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = eng.on_bus_events(
+        &[
+            HwBusEvent::VbsReady,
+            HwBusEvent::LastMode {
+                ent_muted: false,
+                active_src: 0x23,
+                prev_src: 0x03,
+                broadcast_src: 0x03,
+                current_src: 0x00,
+            },
+            tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED),
+        ],
+        500,
+    );
+    let _ = eng.tick(500);
+    let _ = eng.tick(560);
+    let _ = eng.tick(620);
+    let _ = eng.on_bus_events(
+        &[HwBusEvent::SoundSelectStatus(
+            crate::bus::SoundSelectStatusSnapshot {
+                active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+                ..crate::bus::SoundSelectStatusSnapshot::default()
+            },
+        )],
+        640,
+    );
+    assert!(eng.audio.tau_gate.is_route_confirmed());
+    assert!(eng.is_audio_output_ready());
+
+    // Explicit 0x0195 Disconnected drops audio_output_ready immediately.
+    let disc = eng.on_bus_events(
+        &[tau_status_ev(crate::bus::TAU_CONNECT_DISCONNECTED)],
+        1_000,
+    );
+    assert!(!eng.is_audio_output_ready());
+    assert!(!eng.snapshot(1_000).is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&disc), vec![false]);
+
+    // While explicitly disconnected, none of 0x019D(NONE), 0x019B(vol=0, event_mute=true),
+    // 0x019D(CMUMEDIA), or 0x019B(vol=12) may resurrect audio_output_ready via sticky Confirmed.
+    let stray_frames = [
+        HwBusEvent::SoundSelectStatus(crate::bus::SoundSelectStatusSnapshot {
+            active_src: crate::audio::AUDIO_SRC_NONE,
+            ..crate::bus::SoundSelectStatusSnapshot::default()
+        }),
+        HwBusEvent::AmpStatus2(crate::bus::AmpStatus2Snapshot {
+            event_mute: Some(true),
+            sw_mute: Some(false),
+            system_mute: Some(false),
+            bthf_vol_active: Some(false),
+            ringtone_vol_active: Some(false),
+            navi_vol_active: Some(false),
+            volume: Some(0),
+            ..crate::bus::AmpStatus2Snapshot::default()
+        }),
+        HwBusEvent::SoundSelectStatus(crate::bus::SoundSelectStatusSnapshot {
+            active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+            ..crate::bus::SoundSelectStatusSnapshot::default()
+        }),
+        amp_vol_frame(12),
+    ];
+    for (idx, frame) in stray_frames.into_iter().enumerate() {
+        let t = 1_100 + (idx as u64) * 50;
+        let out = eng.on_bus_events(&[frame], t);
+        assert!(
+            !eng.is_audio_output_ready(),
+            "stray frame #{idx} must not resurrect audio_output_ready while TAU is Disconnected"
+        );
+        assert!(!eng.snapshot(t).is_audio_output_ready());
+        assert!(audio_ready_edges(&out).iter().all(|&r| !r));
+    }
+
+    // Fresh 0x0195 Connected cleanly restores audio_output_ready = true.
+    let reconn = eng.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 1_500);
+    assert!(eng.is_audio_output_ready());
+    assert!(eng.snapshot(1_500).is_audio_output_ready());
+    assert_eq!(audio_ready_edges(&reconn), vec![true]);
+}
+
+#[test]
+fn audio_output_ready_partial_0195_delta_preserves_connect_standby_state() {
+    let make_eng = || {
+        MzdCoreEngine::new(
+            EngineConfig {
+                bose_amp: false,
+                power: crate::power::PowerConfig {
+                    prewake_enabled: false,
+                    prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                    init_acc_on: true,
+                },
+                ..EngineConfig::default()
+            },
+            Arc::new(DualSourceReverse::new()),
+        )
+    };
+
+    // 1. Standby followed by partial 0x0195 delta (connect_standby: None, aux_connect: Some(0))
+    //    must preserve Standby and keep cold-boot 0x019D/0x019B fallbacks blocked.
+    let mut standby = make_eng();
+    let _ = standby.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_STANDBY)], 500);
+    let _ = standby.on_bus_events(
+        &[HwBusEvent::TauStatus(crate::bus::TauStatusSnapshot {
+            connect_standby: None,
+            aux_connect: Some(0),
+            ..crate::bus::TauStatusSnapshot::default()
+        })],
+        520,
+    );
+    assert_eq!(
+        standby
+            .audio
+            .tau_gate
+            .last_tau_status()
+            .unwrap()
+            .connect_standby,
+        Some(crate::bus::TAU_CONNECT_STANDBY)
+    );
+    assert_eq!(
+        standby
+            .audio
+            .tau_gate
+            .last_tau_status()
+            .unwrap()
+            .aux_connect,
+        Some(0)
+    );
+    let _ = standby.on_bus_events(
+        &[
+            HwBusEvent::SoundSelectStatus(crate::bus::SoundSelectStatusSnapshot {
+                active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+                ..crate::bus::SoundSelectStatusSnapshot::default()
+            }),
+            amp_vol_frame(14),
+        ],
+        550,
+    );
+    assert!(!standby.is_audio_output_ready());
+
+    // 2. Disconnected followed by partial 0x0195 delta preserves Disconnected and blocks fallbacks.
+    let mut disc = make_eng();
+    let _ = disc.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_DISCONNECTED)], 500);
+    let _ = disc.on_bus_events(
+        &[HwBusEvent::TauStatus(crate::bus::TauStatusSnapshot {
+            connect_standby: None,
+            dab_config: Some(1),
+            ..crate::bus::TauStatusSnapshot::default()
+        })],
+        520,
+    );
+    assert_eq!(
+        disc.audio
+            .tau_gate
+            .last_tau_status()
+            .unwrap()
+            .connect_standby,
+        Some(crate::bus::TAU_CONNECT_DISCONNECTED)
+    );
+    let _ = disc.on_bus_events(
+        &[
+            HwBusEvent::SoundSelectStatus(crate::bus::SoundSelectStatusSnapshot {
+                active_src: crate::audio::AUDIO_SRC_CMUMEDIA,
+                ..crate::bus::SoundSelectStatusSnapshot::default()
+            }),
+            amp_vol_frame(14),
+        ],
+        550,
+    );
+    assert!(!disc.is_audio_output_ready());
+
+    // 3. Connected followed by partial 0x0195 delta keeps is_tau_connected() and audio_output_ready true.
+    let mut conn = make_eng();
+    let _ = conn.on_bus_events(&[tau_status_ev(crate::bus::TAU_CONNECT_CONNECTED)], 500);
+    assert!(conn.audio.tau_gate.is_tau_connected());
+    assert!(conn.is_audio_output_ready());
+    let delta = conn.on_bus_events(
+        &[HwBusEvent::TauStatus(crate::bus::TauStatusSnapshot {
+            connect_standby: None,
+            aux_connect: Some(1),
+            ..crate::bus::TauStatusSnapshot::default()
+        })],
+        520,
+    );
+    assert!(conn.audio.tau_gate.is_tau_connected());
+    assert!(conn.is_audio_output_ready());
+    assert_eq!(
+        conn.audio
+            .tau_gate
+            .last_tau_status()
+            .unwrap()
+            .connect_standby,
+        Some(crate::bus::TAU_CONNECT_CONNECTED)
+    );
+    assert_eq!(
+        conn.audio.tau_gate.last_tau_status().unwrap().aux_connect,
+        Some(1)
+    );
+    assert!(audio_ready_edges(&delta).is_empty());
+}

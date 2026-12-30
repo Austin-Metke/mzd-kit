@@ -181,6 +181,11 @@ pub(super) fn parse_bose(args: &[&str]) -> Result<SimAction, String> {
     Ok(SimAction::Inject(SimInject::AmpProfile { bose_amp }))
 }
 
+pub(super) fn parse_audio_output_ready(args: &[&str]) -> Result<SimAction, String> {
+    let ready = parse_on_off(args.first().copied(), "audio-output-ready")?;
+    Ok(SimAction::Inject(SimInject::AudioOutputReady { ready }))
+}
+
 pub(super) fn parse_camera(args: &[&str]) -> Result<SimAction, String> {
     let signal = match args.first().copied() {
         Some("unknown") => CameraSignalState::Unknown,

@@ -43,6 +43,22 @@ fn roundtrip_core_events_and_acks_part1() {
             ducked: true,
             mic_enabled: true,
             bose_amp: true,
+            audio_output_ready: true,
+            eq: eq.clone(),
+        }),
+        HalFrame::Event(HalEvent::Audio {
+            active_stream: AudioStream::Media,
+            latched_stream: AudioStream::Media,
+            volume: 15,
+            media_volume: 15,
+            nav_volume: 18,
+            call_volume: 20,
+            max_volume: 63,
+            muted: false,
+            ducked: false,
+            mic_enabled: false,
+            bose_amp: false,
+            audio_output_ready: false,
             eq,
         }),
         HalFrame::Event(HalEvent::Display {
@@ -638,6 +654,16 @@ fn roundtrip_sim_inject_commands_part2() {
                 hdop_e2: Some(90),
                 nmea_sentences: vec!["$GPHDT,180.2,T*3E".to_owned()],
             })),
+        ),
+        cmd_frame(
+            50,
+            true,
+            HalCommand::SimInject(SimInject::AudioOutputReady { ready: true }),
+        ),
+        cmd_frame(
+            51,
+            true,
+            HalCommand::SimInject(SimInject::AudioOutputReady { ready: false }),
         ),
     ];
 

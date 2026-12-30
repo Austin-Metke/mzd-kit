@@ -555,10 +555,13 @@ fn tau_route_gate_ignores_stale_early_bose_true_and_preserves_monotonic_settle()
     assert!(end.seq_completed);
     assert!(gate.is_routed());
     assert_eq!(
-        gate.on_sound_select_status(SoundSelectStatusSnapshot {
-            active_src: AUDIO_SRC_CMUMEDIA,
-            ..SoundSelectStatusSnapshot::default()
-        }),
+        gate.on_sound_select_status(
+            SoundSelectStatusSnapshot {
+                active_src: AUDIO_SRC_CMUMEDIA,
+                ..SoundSelectStatusSnapshot::default()
+            },
+            true,
+        ),
         (true, true)
     );
     assert_eq!(
@@ -609,10 +612,13 @@ fn tau_route_gate_normal_boot_false_to_true_bose_flip_self_heals_once() {
     let _ = gate.poll_route_detailed(930, true).unwrap();
     assert!(gate.is_routed());
     assert_eq!(
-        gate.on_sound_select_status(SoundSelectStatusSnapshot {
-            active_src: AUDIO_SRC_CMUMEDIA,
-            ..SoundSelectStatusSnapshot::default()
-        }),
+        gate.on_sound_select_status(
+            SoundSelectStatusSnapshot {
+                active_src: AUDIO_SRC_CMUMEDIA,
+                ..SoundSelectStatusSnapshot::default()
+            },
+            true,
+        ),
         (true, true)
     );
 
@@ -626,10 +632,13 @@ fn tau_route_gate_normal_boot_false_to_true_bose_flip_self_heals_once() {
     let _ = gate.poll_route_detailed(1_660, true).unwrap();
     let _ = gate.poll_route_detailed(1_720, true).unwrap();
     assert_eq!(
-        gate.on_sound_select_status(SoundSelectStatusSnapshot {
-            active_src: AUDIO_SRC_CMUMEDIA,
-            ..SoundSelectStatusSnapshot::default()
-        }),
+        gate.on_sound_select_status(
+            SoundSelectStatusSnapshot {
+                active_src: AUDIO_SRC_CMUMEDIA,
+                ..SoundSelectStatusSnapshot::default()
+            },
+            true,
+        ),
         (false, true)
     );
     assert_eq!(gate.next_deadline_ms(true), None);
@@ -656,10 +665,13 @@ fn spaced_60ms_sequence_mid_sequence_019d_confirm_completes_event_unmute() {
         }]
     );
     assert_eq!(
-        gate.on_sound_select_status(SoundSelectStatusSnapshot {
-            active_src: AUDIO_SRC_CMUMEDIA,
-            ..SoundSelectStatusSnapshot::default()
-        }),
+        gate.on_sound_select_status(
+            SoundSelectStatusSnapshot {
+                active_src: AUDIO_SRC_CMUMEDIA,
+                ..SoundSelectStatusSnapshot::default()
+            },
+            true,
+        ),
         (true, false)
     );
     assert!(!gate.is_route_confirmed());
@@ -673,10 +685,13 @@ fn spaced_60ms_sequence_mid_sequence_019d_confirm_completes_event_unmute() {
         }]
     );
     assert_eq!(
-        gate.on_sound_select_status(SoundSelectStatusSnapshot {
-            active_src: AUDIO_SRC_CMUMEDIA,
-            ..SoundSelectStatusSnapshot::default()
-        }),
+        gate.on_sound_select_status(
+            SoundSelectStatusSnapshot {
+                active_src: AUDIO_SRC_CMUMEDIA,
+                ..SoundSelectStatusSnapshot::default()
+            },
+            true,
+        ),
         (false, true)
     );
     assert!(gate.is_route_confirmed());
@@ -776,6 +791,7 @@ fn tau_route_phase_acc_off_preserves_prior_routed_state_and_019b_ack_confirms() 
             ..TauStatusSnapshot::default()
         },
         1_010,
+        true,
     );
     assert!(gate.poll_route_detailed(1_100, true).is_none());
     let _ = gate.on_tau_status(
@@ -784,6 +800,7 @@ fn tau_route_phase_acc_off_preserves_prior_routed_state_and_019b_ack_confirms() 
             ..TauStatusSnapshot::default()
         },
         1_120,
+        true,
     );
     let _ = drain_spaced_route(&mut gate, 1_120);
     assert!(matches!(
@@ -809,7 +826,7 @@ fn tau_route_phase_acc_off_preserves_prior_routed_state_and_019b_ack_confirms() 
     ));
 
     // Non-zero 0x019B ACK transitions RoutedAwaitingAck -> Confirmed.
-    assert!(gate.on_amp_status2_ack(amp2_frame(AudioStream::Media, false, 14)));
+    assert!(gate.on_amp_status2_ack(amp2_frame(AudioStream::Media, false, 14), true));
     assert!(matches!(gate.phase(), TauRoutePhase::Confirmed { .. }));
     assert!(gate.is_route_confirmed());
 }
@@ -939,11 +956,15 @@ fn tau_wake_clears_stale_status_probes_sleeping_tau_and_extends_post_acc_settle(
             ..TauStatusSnapshot::default()
         },
         1_000,
+        true,
     );
-    let _ = gate.on_sound_select_status(SoundSelectStatusSnapshot {
-        active_src: AUDIO_SRC_CMUMEDIA,
-        ..SoundSelectStatusSnapshot::default()
-    });
+    let _ = gate.on_sound_select_status(
+        SoundSelectStatusSnapshot {
+            active_src: AUDIO_SRC_CMUMEDIA,
+            ..SoundSelectStatusSnapshot::default()
+        },
+        true,
+    );
     assert!(gate.last_tau_status().is_some());
     assert!(gate.last_sound_select().is_some());
 
@@ -959,6 +980,7 @@ fn tau_wake_clears_stale_status_probes_sleeping_tau_and_extends_post_acc_settle(
             ..TauStatusSnapshot::default()
         },
         10_250,
+        true,
     );
     let _ = gate.on_tau_status(
         TauStatusSnapshot {
@@ -966,6 +988,7 @@ fn tau_wake_clears_stale_status_probes_sleeping_tau_and_extends_post_acc_settle(
             ..TauStatusSnapshot::default()
         },
         10_300,
+        true,
     );
     assert_eq!(gate.next_deadline_ms(true), Some(11_800));
     assert_eq!(gate.wake_status_probe(11_799), None);

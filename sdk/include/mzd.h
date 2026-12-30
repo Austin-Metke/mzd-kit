@@ -149,6 +149,8 @@ MZD_UNUSED static inline size_t mzd_align4(size_t len) {
 #define MZD_FLAG_BATTERY_FRESH          (1u << 20)
 #define MZD_FLAG_LIVE_USB               (1u << 21)
 #define MZD_FLAG_HAS_DISPLAY_POWER_MODE (1u << 22)
+#define MZD_FLAG_HAS_AUDIO_OUTPUT_READY (1u << 23)
+#define MZD_FLAG_AUDIO_OUTPUT_READY     (1u << 24)
 
 #define MZD_STREAM_MEDIA     0u
 #define MZD_STREAM_NAV       1u
@@ -399,6 +401,7 @@ struct mzd_input_event {
 #define MZD_SIM_INJECT_VEHICLE_DYNAMICS     25u
 #define MZD_SIM_INJECT_HUD_STATUS           26u
 #define MZD_SIM_INJECT_VEHICLE_WARNINGS     27u
+#define MZD_SIM_INJECT_AUDIO_OUTPUT_READY   28u
 
 /* 4-byte-aligned Netlink-style TLV tags */
 #define MZD_TLV_DETAIL_TEXT        0x0001u
@@ -935,6 +938,9 @@ struct mzd_evt_camera {
     uint8_t _pad;       /* 3 0 */
 };
 
+#define MZD_AUDIO_FLAG_HAS_OUTPUT_READY (1u << 4) /* bit 5 output_ready valid */
+#define MZD_AUDIO_FLAG_OUTPUT_READY     (1u << 5) /* external TAU/speakers online */
+
 struct mzd_evt_audio {
     uint8_t active_stream;  /* 0 MZD_STREAM_* */
     uint8_t latched_stream; /* 1 MZD_STREAM_* */
@@ -943,7 +949,7 @@ struct mzd_evt_audio {
     uint8_t nav_volume;     /* 4 */
     uint8_t call_volume;    /* 5 */
     uint8_t max_volume;     /* 6 */
-    uint8_t flags;          /* 7 bit0=muted, bit1=ducked, bit2=mic_en, bit3=bose */
+    uint8_t flags;          /* 7 bit0=muted, bit1=ducked, bit2=mic_en, bit3=bose, bit4=has_output_ready, bit5=output_ready */
     uint8_t _reserved[4];   /* 8..12 0 */
 };
 
@@ -1766,6 +1772,21 @@ MZD_UNUSED static inline uint8_t mzd_evt_power_display_power_mode(const struct m
     return mzd_derive_display_power_mode((e->flags & (1u << 2)) != 0u,
                                          (e->flags & (1u << 3)) != 0u,
                                          e->power_phase);
+}
+
+MZD_UNUSED static inline bool mzd_state_shm_audio_output_ready(const struct mzd_state_shm *s) {
+    if ((s->flags & MZD_FLAG_HAS_AUDIO_OUTPUT_READY) != 0u) {
+        return (s->flags & MZD_FLAG_AUDIO_OUTPUT_READY) != 0u;
+    }
+    return mzd_state_shm_display_power_mode(s) == (uint8_t)MZD_DISPLAY_POWER_AWAKE;
+}
+
+MZD_UNUSED static inline bool mzd_evt_audio_output_ready(const struct mzd_evt_audio *e,
+                                                         bool display_awake) {
+    if ((e->flags & MZD_AUDIO_FLAG_HAS_OUTPUT_READY) != 0u) {
+        return (e->flags & MZD_AUDIO_FLAG_OUTPUT_READY) != 0u;
+    }
+    return display_awake;
 }
 
 /* ── 6. Inline Lock-Free Seqlock Reader (C11, < 50 ns) ───────────────────── */

@@ -2,7 +2,7 @@
 //! Snapshots, `HalHello`, initial event replay, lifecycle interlocks, and hardware prefs export.
 
 use super::state::MzdCoreEngine;
-use super::types::DrmFailoverMode;
+use super::types::{DrmFailoverMode, EngineStepOutput};
 use crate::power::{
     evaluate_lifecycle_interlock, BatteryFlashGate, InterlockInputs, StockBackupStatus,
 };
@@ -72,7 +72,7 @@ impl MzdCoreEngine {
         let mut events = vec![
             self.power.to_hal_event(now_ms),
             self.backlight.to_hal_event(self.is_drm_failover_active()),
-            self.audio.to_hal_event(now_ms),
+            self.audio_event(now_ms),
             HalEvent::Reverse {
                 engaged: self.dual_rev.is_effective_reverse(),
                 source: self.dual_rev.primary_source(),
@@ -93,7 +93,7 @@ impl MzdCoreEngine {
     }
 
     fn snapshot_flags(&self, now_ms: u64) -> u32 {
-        let mut flags = MzdFlags::HAS_DISPLAY_POWER_MODE;
+        let mut flags = MzdFlags::HAS_DISPLAY_POWER_MODE | MzdFlags::HAS_AUDIO_OUTPUT_READY;
         let bits = [
             (self.dual_rev.is_gpio_reverse(), MzdFlags::REVERSE_GPIO),
             (self.dual_rev.is_vip_reverse(), MzdFlags::REVERSE_VIP),
@@ -132,6 +132,7 @@ impl MzdCoreEngine {
             ),
             (self.power.is_battery_fresh(now_ms), MzdFlags::BATTERY_FRESH),
             (self.cfg.boot.live_usb, MzdFlags::LIVE_USB),
+            (self.is_audio_output_ready(), MzdFlags::AUDIO_OUTPUT_READY),
         ];
         for (active, bit) in bits {
             if active {
@@ -173,6 +174,48 @@ impl MzdCoreEngine {
             self.backlight.effective_night_mode(),
             self.backlight.dimmer_level(),
         )
+    }
+
+    /// Authoritative Layer-1 external audio sink (TAU / vehicle speakers) readiness.
+    ///
+    /// `true` strictly when display power is `Awake` (absorbing `< 3 s` starter-crank
+    /// `AccOffDebounce` ride-through) AND a physical TAU has confirmed online during the
+    /// current awake session (or `mzd-vm` simulates a connected TAU).
+    #[inline]
+    pub fn is_audio_output_ready(&self) -> bool {
+        self.power.display_power_mode().is_awake() && self.audio.tau_gate.is_session_ready()
+    }
+
+    pub(super) fn audio_event(&self, now_ms: u64) -> HalEvent {
+        self.audio
+            .to_hal_event(now_ms, self.is_audio_output_ready())
+    }
+
+    pub(super) fn note_audio_output_ready_edge(&mut self, now_ms: u64) -> bool {
+        if !self.power.display_power_mode().is_awake() {
+            self.audio.tau_gate.clear_session_ready();
+        }
+        let now_ready = self.is_audio_output_ready();
+        if now_ready != self.audio_sync.last_emitted_output_ready() {
+            self.audio_sync.set_last_emitted_output_ready(now_ready);
+            self.flight.record(
+                now_ms,
+                "audio",
+                &format!(
+                    "audio_output_ready={now_ready} display_mode={:?} tau_session_ready={}",
+                    self.power.display_power_mode(),
+                    self.audio.tau_gate.is_session_ready(),
+                ),
+            );
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn sync_audio_output_ready(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
+        if self.note_audio_output_ready_edge(now_ms) {
+            out.hal_events.push(self.audio_event(now_ms));
+        }
     }
 
     pub(super) fn bluetooth_event(&self) -> HalEvent {

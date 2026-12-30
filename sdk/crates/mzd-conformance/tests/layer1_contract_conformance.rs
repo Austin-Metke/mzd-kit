@@ -14,7 +14,10 @@ use mzd_protocol::{
     GUEST_CAP_EXTENDED_TELEMETRY, GUEST_CAP_REVERSE_RENDER, HAL_SOCK_FILE, STATE_SHM_FILE,
 };
 use mzd_vm::sim_server::SimServerHandle;
-use mzdd_core::bus::{HwBusEvent, VehicleSettingsBusDelta};
+use mzdd_core::bus::{
+    HwBusEvent, TauStatusSnapshot, VehicleSettingsBusDelta, TAU_CONNECT_CONNECTED,
+    TAU_CONNECT_DISCONNECTED,
+};
 use mzdd_core::engine::{BtBackendUpdate, BtHwCommand, EngineConfig, MzdCoreEngine};
 use mzdd_core::power::{PowerConfig, ACC_OFF_DEBOUNCE_MS};
 use mzdd_core::reverse::DualSourceReverse;
@@ -811,4 +814,106 @@ fn mzdd_dynamic_door_lock_trim_bounds_and_bcm_echo_guard_conformance() {
         _ => None,
     });
     assert!(!after_guard);
+}
+
+fn wait_audio_output_ready(cli: &mut HalClient, expected: bool) {
+    recv_event_matching(cli, Duration::from_secs(2), |ev| match ev {
+        HalEvent::Audio {
+            audio_output_ready, ..
+        } if *audio_output_ready == expected => Some(()),
+        _ => None,
+    });
+}
+
+fn assert_mzdd_audio_output_ready() {
+    let mut mzdd = RealMzddL1Backend::start(true, false, false);
+    let shm_m = StateShmReader::open(&endpoint_path(mzdd.run_dir(), STATE_SHM_FILE)).unwrap();
+    let (mut hal_m, _, init_m) = connect_hal(mzdd.run_dir());
+
+    let s0 = shm_m.read();
+    assert!(s0.has_flag(MzdFlags::HAS_AUDIO_OUTPUT_READY));
+    assert!(!s0.is_audio_output_ready());
+    assert!(init_m.iter().any(|ev| matches!(
+        ev,
+        HalEvent::Audio {
+            audio_output_ready: false,
+            ..
+        }
+    )));
+
+    mzdd.push(MzddStim::BusEvent(HwBusEvent::TauStatus(
+        TauStatusSnapshot {
+            connect_standby: Some(TAU_CONNECT_CONNECTED),
+            ..TauStatusSnapshot::default()
+        },
+    )));
+    wait_audio_output_ready(&mut hal_m, true);
+    assert!(shm_m.read().is_audio_output_ready());
+
+    // < 3 s starter crank keeps audio_output_ready = true.
+    mzdd.push(MzddStim::GpioAcc(false));
+    assert!(shm_m.read().is_audio_output_ready());
+    mzdd.push(MzddStim::GpioAcc(true));
+    assert!(shm_m.read().is_audio_output_ready());
+
+    // Explicit Disconnected drops to false immediately.
+    mzdd.push(MzddStim::BusEvent(HwBusEvent::TauStatus(
+        TauStatusSnapshot {
+            connect_standby: Some(TAU_CONNECT_DISCONNECTED),
+            ..TauStatusSnapshot::default()
+        },
+    )));
+    wait_audio_output_ready(&mut hal_m, false);
+    assert!(!shm_m.read().is_audio_output_ready());
+
+    // Reconnect then genuine ACC-OFF -> Quiescing drops to false.
+    mzdd.push(MzddStim::BusEvent(HwBusEvent::TauStatus(
+        TauStatusSnapshot {
+            connect_standby: Some(TAU_CONNECT_CONNECTED),
+            ..TauStatusSnapshot::default()
+        },
+    )));
+    wait_audio_output_ready(&mut hal_m, true);
+    mzdd.stimulate(L1Stim::AccOffGenuine);
+    wait_audio_output_ready(&mut hal_m, false);
+    assert!(!shm_m.read().is_audio_output_ready());
+}
+
+fn assert_vm_audio_output_ready() {
+    let mut vm = MzdVmL1Backend::start();
+    let shm_v = StateShmReader::open(&endpoint_path(vm.run_dir(), STATE_SHM_FILE)).unwrap();
+    let (mut hal_v, _, init_v) = connect_hal(vm.run_dir());
+
+    let sv0 = shm_v.read();
+    assert!(sv0.has_flag(MzdFlags::HAS_AUDIO_OUTPUT_READY));
+    assert!(sv0.is_audio_output_ready());
+    assert!(init_v.iter().any(|ev| matches!(
+        ev,
+        HalEvent::Audio {
+            audio_output_ready: true,
+            ..
+        }
+    )));
+
+    vm.send_inject(SimInject::AudioOutputReady { ready: false });
+    wait_audio_output_ready(&mut hal_v, false);
+    assert!(!shm_v.read().is_audio_output_ready());
+
+    vm.send_inject(SimInject::AudioOutputReady { ready: true });
+    wait_audio_output_ready(&mut hal_v, true);
+    assert!(shm_v.read().is_audio_output_ready());
+
+    vm.stimulate(L1Stim::AccOffGenuine);
+    wait_audio_output_ready(&mut hal_v, false);
+    assert!(!shm_v.read().is_audio_output_ready());
+
+    vm.stimulate(L1Stim::AccOn);
+    wait_audio_output_ready(&mut hal_v, true);
+    assert!(shm_v.read().is_audio_output_ready());
+}
+
+#[test]
+fn dual_backend_audio_output_ready_conformance() {
+    assert_mzdd_audio_output_ready();
+    assert_vm_audio_output_ready();
 }

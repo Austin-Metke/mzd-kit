@@ -278,7 +278,7 @@ impl MzdCoreEngine {
             SimInject::AmpProfile { bose_amp } => {
                 self.audio.set_bose_amp(bose_amp);
                 out.broadcast_hello = true;
-                out.hal_events.push(self.audio.to_hal_event(now_ms));
+                out.hal_events.push(self.audio_event(now_ms));
                 self.telem.sim_sync_amp_capability(bose_amp, out);
             }
             SimInject::CameraSignal {
@@ -322,6 +322,13 @@ impl MzdCoreEngine {
                 clear,
             } => self.bt.sim_inject_ssp(address, name, passkey, clear, out),
             SimInject::BtDevices(devices) => self.bt.sim_set_devices(devices, out),
+            SimInject::AudioOutputReady { ready } => {
+                self.audio_sync.set_sim_tau_present(ready);
+                self.audio
+                    .tau_gate
+                    .set_session_ready_for_sim(ready && self.power.display_power_mode().is_awake());
+                self.sync_audio_output_ready(now_ms, out);
+            }
         }
         Ok(())
     }

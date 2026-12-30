@@ -264,6 +264,9 @@ impl MzdCoreEngine {
             mzd_protocol::CameraModeAccess::Persistent,
         );
         engine.set_hal_ready(true);
+        engine.audio_sync.set_sim_tau_present(true);
+        engine.audio.tau_gate.set_session_ready_for_sim(true);
+        engine.audio_sync.set_last_emitted_output_ready(true);
         let _ = engine.power.on_battery_mv(12_600, 0);
         engine.power.ignition = IgnitionState::Run;
         engine.tuner.station = Some("MZD-FM".to_string());

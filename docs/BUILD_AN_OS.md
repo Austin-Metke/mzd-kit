@@ -156,6 +156,7 @@ Blank lines and `#` comments are ignored. Every command below is generated direc
 | `button` | `button <key> [down\|up\|tap]` | Press/release/tap a CarKey (nav\|home\|music\|back\|fav\|select\|up\|down\|left\|right\|swc-vol-up\|swc-vol-down\|swc-mute\|swc-next\|swc-prev\|swc-voice\|swc-answer\|swc-hangup) |
 | `touch` | `touch <down\|move\|up\|cancel> <x> <y> [slot]` | Inject 800x480 touchscreen event (slot 0..=3) |
 | `bose` | `bose <on\|off>` | Switch Bose vs Standard amp profile (re-broadcasts HalHello + EvtAudio) |
+| `audio-output-ready` | `audio-output-ready <on\|off>` | Simulate physical TAU audio sink presence (off = no-TAU bench CMU, on = car TAU) |
 | `camera` | `camera <unknown\|no-signal\|locked> [ntsc\|pal]` | Set backup camera decoder lock state & video standard |
 | `tuner` | `tuner <fm\|am> <freq_khz> [station]` | Inject FM/AM tuner frequency and optional RDS PS station name |
 | `time` | `time <gnss\|rtc\|vehicle-bus\|sim> <utc_ms\|invalid> [utc_off_min] [dst_min] [unc_ms]` | Inject a normalized EvtTimeObservation sample |

@@ -17,7 +17,7 @@ impl MzdCoreEngine {
             out.bus_tx.extend(self.audio.set_mute(next_mute));
             out.audio_hw = Some(self.audio.hw_target());
             out.persistence.hw_prefs = true;
-            out.hal_events.push(self.audio.to_hal_event(now_ms));
+            out.hal_events.push(self.audio_event(now_ms));
             // Mute is music-only: always display Media while preserving latched_stream!
             out.hal_events
                 .push(HalEvent::VolumeUi(self.audio.volume_ui_event(
@@ -33,7 +33,7 @@ impl MzdCoreEngine {
             self.sync_prompt_volumes_to_bus(now_ms, out);
             out.audio_hw = Some(self.audio.hw_target());
             out.persistence.hw_prefs = true;
-            out.hal_events.push(self.audio.to_hal_event(now_ms));
+            out.hal_events.push(self.audio_event(now_ms));
             out.hal_events
                 .push(HalEvent::VolumeUi(self.audio.volume_ui_event(
                     target,
@@ -127,7 +127,7 @@ impl MzdCoreEngine {
             self.sync_prompt_volumes_to_bus(now_ms, out);
             out.audio_hw = Some(self.audio.hw_target());
             out.persistence.hw_prefs = true;
-            out.hal_events.push(self.audio.to_hal_event(now_ms));
+            out.hal_events.push(self.audio_event(now_ms));
             out.hal_events
                 .push(HalEvent::VolumeUi(self.audio.volume_ui_event(
                     target,

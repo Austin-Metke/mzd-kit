@@ -6,7 +6,8 @@ use super::codec_fixed::*;
 use super::codec_frame::finish_frame;
 use super::*;
 use crate::layer1_ext::{
-    encode_bt_device_bonded, encode_bt_pairing_ended, POWER_FLAG_HAS_DISPLAY_MODE,
+    encode_bt_device_bonded, encode_bt_pairing_ended, AUDIO_FLAG_HAS_OUTPUT_READY,
+    AUDIO_FLAG_OUTPUT_READY, POWER_FLAG_HAS_DISPLAY_MODE,
 };
 use crate::tlv::{push_tlv, push_tlv_str};
 
@@ -52,6 +53,7 @@ fn encode_av_display_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
             ducked,
             mic_enabled,
             bose_amp,
+            audio_output_ready,
             eq,
         } => {
             let flags = pack_flags(&[
@@ -59,6 +61,8 @@ fn encode_av_display_event(ev: &HalEvent) -> Result<Vec<u8>, ProtocolError> {
                 (*ducked, 1 << 1),
                 (*mic_enabled, 1 << 2),
                 (*bose_amp, 1 << 3),
+                (true, AUDIO_FLAG_HAS_OUTPUT_READY),
+                (*audio_output_ready, AUDIO_FLAG_OUTPUT_READY),
             ]);
             let mut p = Vec::with_capacity(12 + eq.len() * 8);
             p.extend_from_slice(&[

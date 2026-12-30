@@ -170,10 +170,11 @@ fn format_av_display_event_text(ev: &HalEvent) -> String {
             ducked,
             mic_enabled,
             bose_amp,
+            audio_output_ready,
             eq,
         } => {
             let mut s = format!(
-                "[hal]   audio vol={volume}/{max_volume} active={} latched={} media={media_volume} nav={nav_volume} call={call_volume} muted={muted} ducked={ducked} mic={mic_enabled} bose={bose_amp}",
+                "[hal]   audio vol={volume}/{max_volume} active={} latched={} media={media_volume} nav={nav_volume} call={call_volume} muted={muted} ducked={ducked} mic={mic_enabled} bose={bose_amp} output_ready={audio_output_ready}",
                 stream_name(*active_stream as u8),
                 stream_name(*latched_stream as u8),
             );

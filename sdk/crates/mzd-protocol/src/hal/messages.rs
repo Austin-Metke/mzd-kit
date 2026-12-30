@@ -85,6 +85,15 @@ pub enum HalEvent {
         ducked: bool,
         mic_enabled: bool,
         bose_amp: bool,
+        /// `true` when external vehicle audio hardware (TAU / speakers) is awake and confirmed
+        /// online; `false` on a no-TAU bench or while powered down / pre-waking / quiescing.
+        ///
+        /// Legacy compatibility: when decoding `EvtAudio` from a pre-`0.4.9` v1 daemon that omits
+        /// `AUDIO_FLAG_HAS_OUTPUT_READY` (bit 4 == 0), this field decodes unconditionally as
+        /// `true`. Rust guests requiring Stealth Pre-Wake / Quiescing parity against older v1
+        /// daemons should combine `display_power_mode.is_awake() && audio_output_ready` or read
+        /// `MzdStateShm::is_audio_output_ready()` (matching C11 `mzd_evt_audio_output_ready()`).
+        audio_output_ready: bool,
         eq: BTreeMap<AudioEqParam, i8>,
     },
     Display {
@@ -312,6 +321,9 @@ pub enum SimInject {
     VehicleDynamics(VehicleDynamicsEvent),
     HudStatus(HudStatusEvent),
     VehicleWarnings(VehicleWarningsEvent),
+    AudioOutputReady {
+        ready: bool,
+    },
 }
 
 /// Low-rate commands sent by Guest UI / `mzdctl` to `mzdd` on `/run/mzd/hal.sock`.

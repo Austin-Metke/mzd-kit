@@ -171,4 +171,44 @@ fn format_layer1_bt_edge_events_and_display_power_mode() {
     };
     assert!(format_status_text(&shm).contains("display_mode=stealth_dark"));
     assert!(format_status_json(&shm).contains("\"display_power_mode\":\"stealth_dark\""));
+
+    let shm_audio_off = MzdStateShm {
+        flags: MzdFlags::HAS_DISPLAY_POWER_MODE | MzdFlags::HAS_AUDIO_OUTPUT_READY,
+        power_phase: PowerPhase::Running as u8,
+        display_power_mode: DisplayPowerMode::Awake as u8,
+        ..MzdStateShm::default()
+    };
+    let off_txt = format_status_text(&shm_audio_off);
+    assert!(off_txt.contains("output_ready=false") && off_txt.contains("has_audio_output_ready"));
+    assert!(format_status_json(&shm_audio_off).contains("\"audio_output_ready\":false"));
+
+    let shm_audio_on = MzdStateShm {
+        flags: MzdFlags::HAS_DISPLAY_POWER_MODE
+            | MzdFlags::HAS_AUDIO_OUTPUT_READY
+            | MzdFlags::AUDIO_OUTPUT_READY,
+        power_phase: PowerPhase::Running as u8,
+        display_power_mode: DisplayPowerMode::Awake as u8,
+        ..MzdStateShm::default()
+    };
+    let on_txt = format_status_text(&shm_audio_on);
+    assert!(on_txt.contains("output_ready=true") && on_txt.contains("audio_output_ready"));
+    assert!(format_status_json(&shm_audio_on).contains("\"audio_output_ready\":true"));
+
+    let audio_off = HalFrame::Event(HalEvent::Audio {
+        active_stream: mzd_protocol::AudioStream::Media,
+        latched_stream: mzd_protocol::AudioStream::Media,
+        volume: 15,
+        media_volume: 15,
+        nav_volume: 14,
+        call_volume: 20,
+        max_volume: 63,
+        muted: false,
+        ducked: false,
+        mic_enabled: false,
+        bose_amp: true,
+        audio_output_ready: false,
+        eq: Default::default(),
+    });
+    assert!(format_hal_frame_text(&audio_off).contains("output_ready=false"));
+    assert!(format_hal_frame_json(&audio_off).contains("\"audio_output_ready\":false"));
 }

@@ -463,7 +463,7 @@ impl AudioController {
         }
     }
 
-    pub fn to_hal_event(&self, now_ms: u64) -> HalEvent {
+    pub fn to_hal_event(&self, now_ms: u64, audio_output_ready: bool) -> HalEvent {
         let active = self.active_stream();
         let latched = self.latched_stream(now_ms);
         HalEvent::Audio {
@@ -478,6 +478,7 @@ impl AudioController {
             ducked: self.is_ducked(),
             mic_enabled: self.mic_enabled,
             bose_amp: self.bose_amp,
+            audio_output_ready,
             eq: self.eq.clone(),
         }
     }

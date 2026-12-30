@@ -228,6 +228,28 @@ fn cli_parses_inject_time_usb_bundle_and_input_variants() {
             240
         )
     );
+
+    let p = parse_args(&svec(&["inject", "audio-output-ready", "off"])).unwrap();
+    let Action::Commands(cmds) = p.action else {
+        panic!("expected audio-output-ready command");
+    };
+    assert_eq!(
+        cmds,
+        vec![HalCommand::SimInject(SimInject::AudioOutputReady {
+            ready: false
+        })]
+    );
+    let p = parse_args(&svec(&["inject", "audio-output-ready", "on"])).unwrap();
+    let Action::Commands(cmds) = p.action else {
+        panic!("expected audio-output-ready command");
+    };
+    assert_eq!(
+        cmds,
+        vec![HalCommand::SimInject(SimInject::AudioOutputReady {
+            ready: true
+        })]
+    );
+    assert!(parse_args(&svec(&["inject", "audio-output-ready", "maybe"])).is_err());
 }
 
 #[test]
@@ -530,6 +552,7 @@ fn json_formatter_escapes_special_chars_and_covers_core_events() {
             ducked: false,
             mic_enabled: false,
             bose_amp: true,
+            audio_output_ready: true,
             eq,
         }),
         HalFrame::Event(HalEvent::Power {

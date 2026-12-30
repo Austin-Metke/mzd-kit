@@ -277,9 +277,9 @@ pub use input::{
 pub use layer1_ext::{
     hud_brightness_pct_to_step, hud_brightness_pct_to_step_checked, hud_brightness_step_to_pct,
     hud_brightness_step_to_wire, hud_brightness_wire_to_step, BtPairingEndReason, DisplayPowerMode,
-    BT_BOND_FLAG_CONNECTED, BT_BOND_FLAG_REPAIRED, HUD_BRIGHTNESS_STEP_MAX,
-    HUD_BRIGHTNESS_STEP_MIN, HUD_BRIGHTNESS_WIRE_MAX, POWER_FLAG_HAS_DISPLAY_MODE,
-    VEH_SETTING_DESC_FLAG_HAS_BOUNDS,
+    AUDIO_FLAG_HAS_OUTPUT_READY, AUDIO_FLAG_OUTPUT_READY, BT_BOND_FLAG_CONNECTED,
+    BT_BOND_FLAG_REPAIRED, HUD_BRIGHTNESS_STEP_MAX, HUD_BRIGHTNESS_STEP_MIN,
+    HUD_BRIGHTNESS_WIRE_MAX, POWER_FLAG_HAS_DISPLAY_MODE, VEH_SETTING_DESC_FLAG_HAS_BOUNDS,
 };
 pub use shm::{
     MzdFlags, MzdStateShm, StateShmReader, StateShmWriter, StateSnapshot, MZD_STATE_MAGIC,

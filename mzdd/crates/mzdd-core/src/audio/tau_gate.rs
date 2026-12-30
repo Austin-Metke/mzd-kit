@@ -5,8 +5,9 @@ use super::tau_types::{
     AccWakeWindow, AmpTrimDecision, CachedLastMode, TauRoutePhase, TauWakeReadiness,
 };
 use super::{
-    AUDIO_SRC_CMUMEDIA, TAU_BOSE_TRANSIENT_SUPPRESS_MS, TAU_POST_BOSE_WAKE_SETTLE_MS,
-    TAU_PREWAKE_BOSE_MIN_ELAPSED_MS, TAU_PREWAKE_MIN_CONNECT_ELAPSED_MS,
+    AUDIO_SRC_CMUMEDIA, AUDIO_SRC_NONE, TAU_BOSE_TRANSIENT_SUPPRESS_MS,
+    TAU_POST_BOSE_WAKE_SETTLE_MS, TAU_PREWAKE_BOSE_MIN_ELAPSED_MS,
+    TAU_PREWAKE_MIN_CONNECT_ELAPSED_MS,
 };
 use crate::bus::{
     AmpStatus2Snapshot, HwBusCommand, SoundSelectStatusSnapshot, TauStatusSnapshot,
@@ -29,6 +30,7 @@ pub struct TauRouteGate {
     pub(super) last_tau_status: Option<TauStatusSnapshot>,
     pub(super) last_sound_select: Option<SoundSelectStatusSnapshot>,
     pub(super) last_route_tx_ms: Option<u64>,
+    pub(super) tau_session_ready: bool,
 }
 
 impl TauRouteGate {
@@ -80,6 +82,28 @@ impl TauRouteGate {
         }
     }
 
+    /// `true` once a physical TAU has proven online during the current awake session.
+    /// Rides through transient `< 3 s` starter-crank `AccOffDebounce` dips while
+    /// `DisplayPowerMode` stays `Awake`, and clears immediately when display power sleeps
+    /// or when `0x0195` explicitly reports `TAU_CONNECT_DISCONNECTED` (`2`).
+    #[inline]
+    pub const fn is_session_ready(&self) -> bool {
+        self.tau_session_ready
+    }
+
+    /// Clear external TAU readiness when display power leaves `Awake` (`StealthDark` /
+    /// `PowerHold` / `Quiescing` / `PoweringDown`).
+    #[inline]
+    pub fn clear_session_ready(&mut self) {
+        self.tau_session_ready = false;
+    }
+
+    /// Seed or override session TAU readiness strictly for virtual-CMU (`mzd-vm`) simulation.
+    #[inline]
+    pub fn set_session_ready_for_sim(&mut self, ready: bool) {
+        self.tau_session_ready = ready;
+    }
+
     pub fn cached_last_mode(&self) -> Option<CachedLastMode> {
         self.cached_last_mode
     }
@@ -92,19 +116,46 @@ impl TauRouteGate {
         self.acc_wake.is_some_and(|w| w.pending_bose_false_drop)
     }
 
+    #[inline]
+    fn is_explicitly_disconnected(&self) -> bool {
+        self.last_tau_status
+            .is_some_and(|s| s.connect_standby == Some(TAU_CONNECT_DISCONNECTED))
+    }
+
     /// Ingest a decoded `0x0195` (`TAU_Status`, CAN0 `0x411`) snapshot.
+    /// Merges populated PID-mask delta fields into `last_tau_status` so partial frames with
+    /// `connect_standby: None` never wipe prior `Standby`/`Disconnected`/`Connected` state.
     /// Returns `true` iff any tracked status field changed (for deduplicated flight logging).
-    pub fn on_tau_status(&mut self, snap: TauStatusSnapshot, now_ms: u64) -> bool {
+    pub fn on_tau_status(
+        &mut self,
+        snap: TauStatusSnapshot,
+        now_ms: u64,
+        audio_allowed: bool,
+    ) -> bool {
+        let merged = match self.last_tau_status {
+            Some(prev) => TauStatusSnapshot {
+                connect_standby: snap.connect_standby.or(prev.connect_standby),
+                tau_type: snap.tau_type.or(prev.tau_type),
+                dest_code: snap.dest_code.or(prev.dest_code),
+                xm_config: snap.xm_config.or(prev.xm_config),
+                rses_connect: snap.rses_connect.or(prev.rses_connect),
+                aux_connect: snap.aux_connect.or(prev.aux_connect),
+                dab_config: snap.dab_config.or(prev.dab_config),
+                raw_payload: snap.raw_payload,
+                raw_len: snap.raw_len,
+            },
+            None => snap,
+        };
         let changed = self.last_tau_status.map_or(true, |prev| {
-            prev.connect_standby != snap.connect_standby
-                || prev.tau_type != snap.tau_type
-                || prev.dest_code != snap.dest_code
-                || prev.xm_config != snap.xm_config
-                || prev.rses_connect != snap.rses_connect
-                || prev.aux_connect != snap.aux_connect
-                || prev.dab_config != snap.dab_config
+            prev.connect_standby != merged.connect_standby
+                || prev.tau_type != merged.tau_type
+                || prev.dest_code != merged.dest_code
+                || prev.xm_config != merged.xm_config
+                || prev.rses_connect != merged.rses_connect
+                || prev.aux_connect != merged.aux_connect
+                || prev.dab_config != merged.dab_config
         });
-        self.last_tau_status = Some(snap);
+        self.last_tau_status = Some(merged);
 
         if let Some(w) = self.acc_wake.as_mut() {
             match snap.connect_standby {
@@ -129,6 +180,21 @@ impl TauRouteGate {
                 }
                 _ => {}
             }
+        }
+
+        match snap.connect_standby {
+            Some(TAU_CONNECT_DISCONNECTED) => {
+                self.tau_session_ready = false;
+            }
+            Some(TAU_CONNECT_CONNECTED) if audio_allowed => {
+                let wake_ready = self
+                    .acc_wake
+                    .map_or(true, |w| matches!(w.tau, TauWakeReadiness::Ready { .. }));
+                if wake_ready {
+                    self.tau_session_ready = true;
+                }
+            }
+            _ => {}
         }
         changed
     }
@@ -155,7 +221,11 @@ impl TauRouteGate {
 
     /// Ingest a decoded `0x019D` (`SoundSelect_Status`, CAN0 `0x419`) frame.
     /// Returns `(status_changed, newly_confirmed)`.
-    pub fn on_sound_select_status(&mut self, snap: SoundSelectStatusSnapshot) -> (bool, bool) {
+    pub fn on_sound_select_status(
+        &mut self,
+        snap: SoundSelectStatusSnapshot,
+        audio_allowed: bool,
+    ) -> (bool, bool) {
         let changed = self.last_sound_select.map_or(true, |prev| {
             prev.active_src != snap.active_src
                 || prev.interrupt_idx != snap.interrupt_idx
@@ -168,16 +238,35 @@ impl TauRouteGate {
         } else {
             false
         };
+        if audio_allowed && !self.is_explicitly_disconnected() {
+            let cold_boot_active = self.acc_wake.is_none()
+                && !self.last_tau_status.is_some_and(|s| s.is_not_ready())
+                && snap.active_src != AUDIO_SRC_NONE;
+            if newly_confirmed || cold_boot_active {
+                self.tau_session_ready = true;
+            }
+        }
         (changed, newly_confirmed)
     }
 
     /// Confirm closed-loop routing from a post-`SourceSelect` non-zero `0x019B` (`AmpStatus2`)
-    /// volume frame (`volume > 0 && event_mute != Some(true)`).
-    pub fn on_amp_status2_ack(&mut self, st: AmpStatus2Snapshot) -> bool {
-        if st.volume.is_some_and(|v| v > 0) && st.event_mute != Some(true) {
-            return self.phase.mark_confirmed();
+    /// volume frame (`volume > 0 && event_mute != Some(true)`), and corroborate cold-boot TAU
+    /// presence when `0x0195` is not reporting `Standby`/`Disconnected`.
+    pub fn on_amp_status2_ack(&mut self, st: AmpStatus2Snapshot, audio_allowed: bool) -> bool {
+        let confirmed = if st.volume.is_some_and(|v| v > 0) && st.event_mute != Some(true) {
+            self.phase.mark_confirmed()
+        } else {
+            false
+        };
+        if audio_allowed && !self.is_explicitly_disconnected() {
+            let cold_boot_vol = self.acc_wake.is_none()
+                && !self.last_tau_status.is_some_and(|s| s.is_not_ready())
+                && st.volume.is_some_and(|v| v > 0);
+            if confirmed || cold_boot_vol {
+                self.tau_session_ready = true;
+            }
         }
-        false
+        confirmed
     }
 
     /// Arm a post-PreWake / post-Quiesce ACC-ON wake window where TAU and the Bose external amp

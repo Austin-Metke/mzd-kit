@@ -14,7 +14,7 @@ use mzd_protocol::{
 pub(super) fn parse_inject(args: &[&str]) -> Result<Vec<HalCommand>, ParseError> {
     if args.is_empty() {
         return Err(err(
-            "usage: mzdctl inject <reverse|acc|speed|battery|bose|dial|key|touch|wake|night|camera|time|gnss|usb-bundle> ...",
+            "usage: mzdctl inject <reverse|acc|speed|battery|bose|audio-output-ready|dial|key|touch|wake|night|camera|time|gnss|usb-bundle> ...",
         ));
     }
     let sub = &args[1..];
@@ -24,6 +24,9 @@ pub(super) fn parse_inject(args: &[&str]) -> Result<Vec<HalCommand>, ParseError>
         "speed" => parse_inject_speed(sub),
         "battery" => parse_inject_battery(sub),
         "bose" => parse_inject_bose(sub),
+        "audio-output-ready" | "audio_output_ready" | "tau-ready" | "tau_ready" => {
+            parse_inject_audio_output_ready(sub)
+        }
         "dial" => parse_inject_dial(sub),
         "key" => parse_inject_key(sub),
         "touch" => parse_inject_touch(sub),
@@ -192,6 +195,15 @@ fn parse_inject_bose(args: &[&str]) -> Result<Vec<HalCommand>, ParseError> {
     }
     Ok(vec![HalCommand::SimInject(SimInject::AmpProfile {
         bose_amp: parse_bool(args[0], "bose")?,
+    })])
+}
+
+fn parse_inject_audio_output_ready(args: &[&str]) -> Result<Vec<HalCommand>, ParseError> {
+    if args.len() != 1 {
+        return Err(err("usage: mzdctl inject audio-output-ready <on|off>"));
+    }
+    Ok(vec![HalCommand::SimInject(SimInject::AudioOutputReady {
+        ready: parse_bool(args[0], "audio-output-ready")?,
     })])
 }
 

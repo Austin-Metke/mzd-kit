@@ -11,17 +11,40 @@ use crate::bus::{
 use crate::power::PowerPhase;
 use mzd_protocol::{HalEvent, VolumeEventOrigin};
 
-/// Owns TAU/Amp pre-wake defer state and one-shot trim logging latch.
+/// Owns TAU/Amp pre-wake defer state, one-shot trim logging latch, simulated TAU presence,
+/// and edge-tracked `audio_output_ready` event publication.
 #[derive(Default)]
 pub(super) struct AudioSyncState {
     amp_trim_logged: bool,
     deferred_amp_status1: Option<AmpStatus1Snapshot>,
+    sim_tau_present: Option<bool>,
+    last_emitted_output_ready: bool,
 }
 
 impl AudioSyncState {
     pub(super) fn reset_on_acc_wake(&mut self) {
         self.amp_trim_logged = false;
         self.deferred_amp_status1 = None;
+    }
+
+    #[inline]
+    pub(super) const fn sim_tau_present(&self) -> Option<bool> {
+        self.sim_tau_present
+    }
+
+    #[inline]
+    pub(super) fn set_sim_tau_present(&mut self, present: bool) {
+        self.sim_tau_present = Some(present);
+    }
+
+    #[inline]
+    pub(super) const fn last_emitted_output_ready(&self) -> bool {
+        self.last_emitted_output_ready
+    }
+
+    #[inline]
+    pub(super) fn set_last_emitted_output_ready(&mut self, ready: bool) {
+        self.last_emitted_output_ready = ready;
     }
 
     pub(super) fn clear_deferred(&mut self) {
@@ -210,7 +233,7 @@ impl MzdCoreEngine {
                     if eq_changed {
                         self.record_amp_eq_rx_log(now_ms, bose_amp, &snap);
                     }
-                    out.hal_events.push(self.audio.to_hal_event(now_ms));
+                    out.hal_events.push(self.audio_event(now_ms));
                 }
             }
             return;
@@ -228,7 +251,7 @@ impl MzdCoreEngine {
             }
             let bose = self.audio.is_bose();
             self.record_amp_eq_rx_log(now_ms, bose, &snap);
-            out.hal_events.push(self.audio.to_hal_event(now_ms));
+            out.hal_events.push(self.audio_event(now_ms));
         }
     }
 
@@ -241,6 +264,7 @@ impl MzdCoreEngine {
         let first_amp = !self.audio.has_seen_amp_status();
         let prev_hw = self.audio.hw_target();
         let prev_mute = self.audio.is_music_muted();
+        let audio_allowed = self.is_tau_audio_allowed();
         if let Some(outcome) = self.audio.on_amp_status2(st, now_ms) {
             let new_hw = self.audio.hw_target();
             let cur_mute = self.audio.is_music_muted();
@@ -250,7 +274,7 @@ impl MzdCoreEngine {
             if !outcome.in_boot_burst && !self.audio.tau_gate.in_post_acc_settle(now_ms) {
                 self.sync_prompt_volumes_to_bus(now_ms, out);
             }
-            if self.audio.tau_gate.on_amp_status2_ack(st) {
+            if self.audio.tau_gate.on_amp_status2_ack(st, audio_allowed) {
                 self.flight.record(
                     now_ms,
                     "audio",
@@ -282,13 +306,24 @@ impl MzdCoreEngine {
                     ),
                 );
             }
-            out.hal_events.push(self.audio.to_hal_event(now_ms));
+            let _ = self.note_audio_output_ready_edge(now_ms);
+            out.hal_events.push(self.audio_event(now_ms));
             out.hal_events.push(HalEvent::VolumeUi(outcome.ui_event));
         }
     }
 
-    pub(super) fn handle_bus_tau_status(&mut self, snap: TauStatusSnapshot, now_ms: u64) {
-        if self.audio.tau_gate.on_tau_status(snap, now_ms) {
+    pub(super) fn handle_bus_tau_status(
+        &mut self,
+        snap: TauStatusSnapshot,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        let audio_allowed = self.is_tau_audio_allowed();
+        if self
+            .audio
+            .tau_gate
+            .on_tau_status(snap, now_ms, audio_allowed)
+        {
             let raw_suffix = if snap.raw_len > 0 {
                 format!(" raw={}", crate::bus::format_hex_bytes(snap.raw_slice()))
             } else {
@@ -316,10 +351,20 @@ impl MzdCoreEngine {
                 ),
             );
         }
+        self.sync_audio_output_ready(now_ms, out);
     }
 
-    pub(super) fn handle_bus_sound_select(&mut self, snap: SoundSelectStatusSnapshot, now_ms: u64) {
-        let (changed, confirmed) = self.audio.tau_gate.on_sound_select_status(snap);
+    pub(super) fn handle_bus_sound_select(
+        &mut self,
+        snap: SoundSelectStatusSnapshot,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        let audio_allowed = self.is_tau_audio_allowed();
+        let (changed, confirmed) = self
+            .audio
+            .tau_gate
+            .on_sound_select_status(snap, audio_allowed);
         if changed || confirmed {
             let raw_suffix = if snap.raw_len > 0 {
                 format!(" raw={}", crate::bus::format_hex_bytes(snap.raw_slice()))
@@ -339,6 +384,7 @@ impl MzdCoreEngine {
                 ),
             );
         }
+        self.sync_audio_output_ready(now_ms, out);
     }
 
     pub(super) fn handle_bus_entertainment_mute(
@@ -357,7 +403,7 @@ impl MzdCoreEngine {
             self.flight
                 .record(now_ms, "audio", &format!("ent_mute muted={muted}"));
         }
-        out.hal_events.push(self.audio.to_hal_event(now_ms));
+        out.hal_events.push(self.audio_event(now_ms));
         out.hal_events.push(HalEvent::VolumeUi(ui));
     }
 
@@ -408,7 +454,7 @@ impl MzdCoreEngine {
                 ),
             );
         }
-        out.hal_events.push(self.audio.to_hal_event(now_ms));
+        out.hal_events.push(self.audio_event(now_ms));
         let disp = self.audio.latched_stream(now_ms);
         out.hal_events
             .push(HalEvent::VolumeUi(self.audio.volume_ui_event(
@@ -459,7 +505,7 @@ impl MzdCoreEngine {
                 "audio",
                 "amp_trim bose=false prewake_boot_window_expired",
             );
-            out.hal_events.push(self.audio.to_hal_event(now_ms));
+            out.hal_events.push(self.audio_event(now_ms));
         }
 
         let had_last_mode = self.audio.tau_gate.has_last_mode();

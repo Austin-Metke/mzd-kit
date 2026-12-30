@@ -292,6 +292,8 @@ pub fn active_flag_names(flags: u32) -> Vec<&'static str> {
         (MzdFlags::BATTERY_FRESH, "battery_fresh"),
         (MzdFlags::LIVE_USB, "live_usb"),
         (MzdFlags::HAS_DISPLAY_POWER_MODE, "has_display_power_mode"),
+        (MzdFlags::HAS_AUDIO_OUTPUT_READY, "has_audio_output_ready"),
+        (MzdFlags::AUDIO_OUTPUT_READY, "audio_output_ready"),
     ];
     TABLE
         .iter()

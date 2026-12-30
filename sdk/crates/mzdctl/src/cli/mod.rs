@@ -102,6 +102,7 @@ COMMANDS:
     inject speed <kph> [--gear park|reverse|neutral|drive|low] [--steer <deg>] [--brake on|off]
     inject battery <mv>
     inject bose <on|off>
+    inject audio-output-ready <on|off>
     inject dial <commander|volume> <delta>
     inject key <name> [down|up|tap]
     inject touch <down|move|up|cancel> <x> <y> [--slot 0..3]

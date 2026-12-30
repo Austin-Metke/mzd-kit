@@ -46,7 +46,7 @@ impl MzdCoreEngine {
         self.sync_prompt_volumes_to_bus(now_ms, out);
         out.audio_hw = Some(self.audio.hw_target());
         out.persistence.hw_prefs = true;
-        out.hal_events.push(self.audio.to_hal_event(now_ms));
+        out.hal_events.push(self.audio_event(now_ms));
         out.hal_events
             .push(HalEvent::VolumeUi(self.audio.volume_ui_event(
                 target,
@@ -68,7 +68,7 @@ impl MzdCoreEngine {
         self.sync_prompt_volumes_to_bus(now_ms, out);
         out.audio_hw = Some(self.audio.hw_target());
         out.persistence.hw_prefs = true;
-        out.hal_events.push(self.audio.to_hal_event(now_ms));
+        out.hal_events.push(self.audio_event(now_ms));
         out.hal_events
             .push(HalEvent::VolumeUi(self.audio.volume_ui_event(
                 target,
@@ -84,7 +84,7 @@ impl MzdCoreEngine {
         out.bus_tx.extend(self.audio.set_mute(muted));
         out.audio_hw = Some(self.audio.hw_target());
         out.persistence.hw_prefs = true;
-        out.hal_events.push(self.audio.to_hal_event(now_ms));
+        out.hal_events.push(self.audio_event(now_ms));
         out.hal_events
             .push(HalEvent::VolumeUi(self.audio.volume_ui_event(
                 AudioStream::Media,
@@ -106,7 +106,7 @@ impl MzdCoreEngine {
         self.record_tau_stream_tx(now_ms, &focus_tx);
         out.bus_tx.extend(focus_tx);
         out.audio_hw = Some(self.audio.hw_target());
-        out.hal_events.push(self.audio.to_hal_event(now_ms));
+        out.hal_events.push(self.audio_event(now_ms));
         ok_ack("focus updated", false)
     }
 
@@ -142,7 +142,7 @@ impl MzdCoreEngine {
                     out.bus_tx.push(m);
                 }
                 out.persistence.hw_prefs = true;
-                out.hal_events.push(self.audio.to_hal_event(now_ms));
+                out.hal_events.push(self.audio_event(now_ms));
                 ok_ack("eq updated", true)
             }
             Err(status) => err_ack(status, "eq rejected"),

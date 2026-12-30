@@ -1617,6 +1617,8 @@ pub enum StateShmFlag {
     BatteryFresh,
     LiveUsb,
     HasDisplayPowerMode,
+    HasAudioOutputReady,
+    AudioOutputReady,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1652,6 +1654,8 @@ pub const ALL_STATE_SHM_FLAGS: &[StateShmFlag] = &[
     StateShmFlag::BatteryFresh,
     StateShmFlag::LiveUsb,
     StateShmFlag::HasDisplayPowerMode,
+    StateShmFlag::HasAudioOutputReady,
+    StateShmFlag::AudioOutputReady,
 ];
 
 #[allow(clippy::too_many_lines)]
@@ -1818,6 +1822,20 @@ pub const fn state_shm_flag_meta(flag: StateShmFlag) -> StateShmFlagMeta {
             note: Some("byte 40 display_power_mode valid"),
             capability: CapabilityId::PowerAccIgnitionAndQuiesce,
         },
+        StateShmFlag::HasAudioOutputReady => StateShmFlagMeta {
+            flag,
+            bit: 23,
+            name: "HAS_AUDIO_OUTPUT_READY",
+            note: Some("bit 24 audio_output_ready valid"),
+            capability: CapabilityId::AudioVolumeAndMute,
+        },
+        StateShmFlag::AudioOutputReady => StateShmFlagMeta {
+            flag,
+            bit: 24,
+            name: "AUDIO_OUTPUT_READY",
+            note: Some("external TAU/speakers online"),
+            capability: CapabilityId::AudioVolumeAndMute,
+        },
     }
 }
 
@@ -1866,6 +1884,14 @@ const _: () = {
     assert!(
         (1u32 << state_shm_flag_meta(StateShmFlag::HasDisplayPowerMode).bit)
             == MzdFlags::HAS_DISPLAY_POWER_MODE
+    );
+    assert!(
+        (1u32 << state_shm_flag_meta(StateShmFlag::HasAudioOutputReady).bit)
+            == MzdFlags::HAS_AUDIO_OUTPUT_READY
+    );
+    assert!(
+        (1u32 << state_shm_flag_meta(StateShmFlag::AudioOutputReady).bit)
+            == MzdFlags::AUDIO_OUTPUT_READY
     );
 };
 
@@ -2161,8 +2187,8 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "EvtAudio",
             is_command: false,
             payload_spec: "`12 B`",
-            wire_details: "`active_stream`, `latched_stream`, `volume`, `media/nav/call_volume`, `max_volume`, `flags` (`muted/ducked/mic/bose`) + `EQ_ENTRY`* (`[param, val, 0, 0]`)",
-            site_brief: "streams, latch, volumes, flags & EQ_ENTRY TLVs",
+            wire_details: "`active_stream`, `latched_stream`, `volume`, `media/nav/call_volume`, `max_volume`, `flags` (`muted/ducked/mic/bose/has_output_ready/output_ready`) + `EQ_ENTRY`* (`[param, val, 0, 0]`)",
+            site_brief: "streams, latch, volumes, flags, output_ready & EQ_ENTRY TLVs",
             capability: CapabilityId::AudioVolumeAndMute,
         },
         HalOpcode::EvtDisplay => HalOpcodeMeta {

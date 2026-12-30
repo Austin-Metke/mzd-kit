@@ -199,7 +199,7 @@ pub fn default_vpu_stream_sock_path() -> PathBuf;
 ```
 
 
-### `mzd_protocol::shm` (`sdk/crates/mzd-protocol/src/shm.rs`)
+### `mzd_protocol::shm` (`sdk/crates/mzd-protocol/src/shm/`)
 
 ```rust
 pub const MZD_STATE_MAGIC: [u8; 4] = *b"MZDS";
@@ -246,6 +246,10 @@ impl MzdFlags {
     pub const LIVE_USB: u32 = 1 << 21;
     /// `display_power_mode` (byte `40`) carries an authoritative Layer-1 [`crate::DisplayPowerMode`].
     pub const HAS_DISPLAY_POWER_MODE: u32 = 1 << 22;
+    /// `AUDIO_OUTPUT_READY` (bit `24`) carries an authoritative Layer-1 external TAU/speaker readiness signal.
+    pub const HAS_AUDIO_OUTPUT_READY: u32 = 1 << 23;
+    /// External vehicle audio output (TAU/speakers) is online and ready for playback
+    pub const AUDIO_OUTPUT_READY: u32 = 1 << 24;
 }
 ```
 
@@ -298,6 +302,8 @@ impl MzdStateShm {
     /// Authoritative normalized Layer-1 [`crate::DisplayPowerMode`], automatically falling back to
     pub fn display_power_mode(&self) -> crate::DisplayPowerMode;
     pub fn is_display_awake(&self) -> bool;
+    /// Returns `true` when external vehicle audio output (TAU / speakers) is online and ready.
+    pub fn is_audio_output_ready(&self) -> bool;
     pub fn speed_kph(&self) -> f32;
     pub fn steering_deg(&self) -> f32;
     pub fn battery_mv_opt(&self) -> Option<u16>;
@@ -2165,7 +2171,7 @@ pub enum HalEvent {
     CameraMode(CameraModeStatus),
     Reverse { engaged: bool, source: ReverseSource },
     Camera { signal: CameraSignalState, standard: VideoStandard, power_good: bool },
-    Audio { active_stream: AudioStream, latched_stream: AudioStream, volume: u8, media_volume: u8, nav_volume: u8, call_volume: u8, max_volume: u8, muted: bool, ducked: bool, mic_enabled: bool, bose_amp: bool, eq: BTreeMap<AudioEqParam, i8> },
+    Audio { active_stream: AudioStream, latched_stream: AudioStream, volume: u8, media_volume: u8, nav_volume: u8, call_volume: u8, max_volume: u8, muted: bool, ducked: bool, mic_enabled: bool, bose_amp: bool, audio_output_ready: bool, eq: BTreeMap<AudioEqParam, i8> },
     Display { backlight_pct: u8, scrim_alpha: u8, night_mode: bool, screen_off: bool, drm_failover: bool, reverse_override: bool, last_wake: Option<String> },
     Power { acc_on: bool, ignition: IgnitionState, battery_mv: Option<u16>, prewake_active: bool, stealth_dark: bool, quiescing: bool, power_hold_active: bool, battery_fresh: bool, power_phase: PowerPhase, display_power_mode: DisplayPowerMode },
     DoorUnlockWake,
@@ -2241,6 +2247,7 @@ pub enum SimInject {
     VehicleDynamics(VehicleDynamicsEvent),
     HudStatus(HudStatusEvent),
     VehicleWarnings(VehicleWarningsEvent),
+    AudioOutputReady { ready: bool },
 }
 ```
 
@@ -2436,6 +2443,10 @@ pub const NMEA_SENTENCE: u16 = 0x0019;
 ```rust
 /// Flag bit on `struct mzd_evt_power::flags` (`MZD_POWER_FLAG_HAS_DISPLAY_MODE` in `mzd.h`)
 pub const POWER_FLAG_HAS_DISPLAY_MODE: u8 = 1 << 6;
+/// Flag bit on `struct mzd_evt_audio::flags` (`MZD_AUDIO_FLAG_HAS_OUTPUT_READY` in `mzd.h`)
+pub const AUDIO_FLAG_HAS_OUTPUT_READY: u8 = 1 << 4;
+/// Flag bit on `struct mzd_evt_audio::flags` (`MZD_AUDIO_FLAG_OUTPUT_READY` in `mzd.h`)
+pub const AUDIO_FLAG_OUTPUT_READY: u8 = 1 << 5;
 /// Flag bit on `struct mzd_tlv_veh_setting_desc_hdr::flags`
 pub const VEH_SETTING_DESC_FLAG_HAS_BOUNDS: u8 = 1 << 0;
 /// Flag bits on `struct mzd_evt_bt_device_bonded::flags` (`MZD_BT_BOND_FLAG_*` in `mzd.h`).
@@ -3206,6 +3217,8 @@ pub enum StateShmFlag {
     BatteryFresh,
     LiveUsb,
     HasDisplayPowerMode,
+    HasAudioOutputReady,
+    AudioOutputReady,
 }
 ```
 

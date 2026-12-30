@@ -50,7 +50,11 @@ pub(super) const PROTOCOL_SPEC: CrateSpec = CrateSpec {
     src_root: "sdk/crates/mzd-protocol/src",
     modules: &[
         ModuleSpec::single("mzd_protocol (crate root)", "lib.rs"),
-        ModuleSpec::single("mzd_protocol::shm", "shm.rs"),
+        ModuleSpec {
+            title: "mzd_protocol::shm",
+            display_path: "shm/",
+            files: &["shm/mod.rs", "shm/io.rs"],
+        },
         ModuleSpec {
             title: "mzd_protocol::input",
             display_path: "input/",

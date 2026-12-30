@@ -161,9 +161,10 @@ fn format_av_display_event_json(ev: &HalEvent) -> String {
             ducked,
             mic_enabled,
             bose_amp,
+            audio_output_ready,
             eq,
         } => format!(
-            "{{\"source\":\"hal\",\"type\":\"audio\",\"active_stream\":{},\"latched_stream\":{},\"volume\":{volume},\"media_volume\":{media_volume},\"nav_volume\":{nav_volume},\"call_volume\":{call_volume},\"max_volume\":{max_volume},\"muted\":{muted},\"ducked\":{ducked},\"mic_enabled\":{mic_enabled},\"bose_amp\":{bose_amp},\"eq\":{}}}",
+            "{{\"source\":\"hal\",\"type\":\"audio\",\"active_stream\":{},\"latched_stream\":{},\"volume\":{volume},\"media_volume\":{media_volume},\"nav_volume\":{nav_volume},\"call_volume\":{call_volume},\"max_volume\":{max_volume},\"muted\":{muted},\"ducked\":{ducked},\"mic_enabled\":{mic_enabled},\"bose_amp\":{bose_amp},\"audio_output_ready\":{audio_output_ready},\"eq\":{}}}",
             json_escape(stream_name(*active_stream as u8)),
             json_escape(stream_name(*latched_stream as u8)),
             format_eq_json(eq),

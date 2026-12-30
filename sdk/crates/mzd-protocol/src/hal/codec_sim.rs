@@ -138,6 +138,7 @@ pub(super) fn encode_sim_inject(sim: &SimInject) -> Result<Vec<u8>, ProtocolErro
         SimInject::VehicleDynamics(dyn_ev) => sim_buf(25, &encode_vehicle_dynamics_event(dyn_ev)),
         SimInject::HudStatus(hud) => sim_buf(26, &encode_hud_status_event(hud)),
         SimInject::VehicleWarnings(warn) => sim_buf(27, &encode_vehicle_warnings_event(warn)),
+        SimInject::AudioOutputReady { ready } => sim_buf(28, &[u8::from(*ready), 0, 0, 0]),
     };
     Ok(out)
 }
@@ -308,6 +309,12 @@ pub(super) fn decode_sim_inject(payload: &[u8]) -> Result<SimInject, ProtocolErr
         27 => Ok(SimInject::VehicleWarnings(decode_vehicle_warnings_event(
             body,
         )?)),
+        28 => {
+            require_len(body, 4)?;
+            Ok(SimInject::AudioOutputReady {
+                ready: body[0] != 0,
+            })
+        }
         _ => Err(ProtocolError::InvalidField("sim.kind")),
     }
 }

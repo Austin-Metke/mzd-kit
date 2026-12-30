@@ -15,6 +15,16 @@ use crate::tlv::{push_tlv, push_tlv_str, tlv_as_str, TlvIter};
 /// indicating byte 5 carries an authoritative [`DisplayPowerMode`] value.
 pub const POWER_FLAG_HAS_DISPLAY_MODE: u8 = 1 << 6;
 
+/// Flag bit on `struct mzd_evt_audio::flags` (`MZD_AUDIO_FLAG_HAS_OUTPUT_READY` in `mzd.h`)
+/// indicating bit 5 (`AUDIO_FLAG_OUTPUT_READY`) carries an authoritative external audio sink
+/// readiness signal.
+pub const AUDIO_FLAG_HAS_OUTPUT_READY: u8 = 1 << 4;
+
+/// Flag bit on `struct mzd_evt_audio::flags` (`MZD_AUDIO_FLAG_OUTPUT_READY` in `mzd.h`)
+/// indicating external vehicle speakers / TAU audio output are online and ready for playback
+/// (authoritative iff `AUDIO_FLAG_HAS_OUTPUT_READY` is set).
+pub const AUDIO_FLAG_OUTPUT_READY: u8 = 1 << 5;
+
 /// Flag bit on `struct mzd_tlv_veh_setting_desc_hdr::flags`
 /// (`MZD_VEH_SETTING_DESC_FLAG_HAS_BOUNDS` in `mzd.h`) indicating bytes `6..=7` carry
 /// authoritative signed `i8` `(min_val, max_val)` trim bounds.

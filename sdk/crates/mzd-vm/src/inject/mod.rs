@@ -99,6 +99,11 @@ pub const SCRIPT_COMMANDS: &[ScriptCommandDoc] = &[
         summary: "Switch Bose vs Standard amp profile (re-broadcasts HalHello + EvtAudio)",
     },
     ScriptCommandDoc {
+        command: "audio-output-ready",
+        syntax: "audio-output-ready <on|off>",
+        summary: "Simulate physical TAU audio sink presence (off = no-TAU bench CMU, on = car TAU)",
+    },
+    ScriptCommandDoc {
         command: "camera",
         syntax: "camera <unknown|no-signal|locked> [ntsc|pal]",
         summary: "Set backup camera decoder lock state & video standard",
@@ -237,6 +242,9 @@ pub fn parse_command(tokens: &[&str]) -> Result<SimAction, String> {
         "button" => core::parse_button(args),
         "touch" => core::parse_touch(args),
         "bose" => core::parse_bose(args),
+        "audio-output-ready" | "audio_output_ready" | "tau-ready" | "tau_ready" => {
+            core::parse_audio_output_ready(args)
+        }
         "camera" => core::parse_camera(args),
         "tuner" => core::parse_tuner(args),
         "time" => core::parse_time(args),

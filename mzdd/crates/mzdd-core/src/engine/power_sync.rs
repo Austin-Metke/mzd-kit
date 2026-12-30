@@ -32,6 +32,7 @@ impl MzdCoreEngine {
         self.clear_hud_for_safety("power_sleep", now_ms, out);
         self.hud_tx.on_power_sleep();
         self.sync_camera_power(now_ms, out);
+        self.sync_audio_output_ready(now_ms, out);
     }
 
     pub(super) fn apply_power_actions(
@@ -129,6 +130,7 @@ impl MzdCoreEngine {
                 }
             }
         }
+        self.sync_audio_output_ready(now_ms, out);
     }
 
     pub(super) fn sync_reverse_change(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
@@ -239,6 +241,9 @@ impl MzdCoreEngine {
                 self.oem.settings.rearm_hud_boot_sync_after_sleep();
             }
             self.audio_sync.reset_on_acc_wake();
+            if let Some(sim_ready) = self.audio_sync.sim_tau_present() {
+                self.audio.tau_gate.set_session_ready_for_sim(sim_ready);
+            }
             out.bus_tx.push(HwBusCommand::TauQueryStatus);
             out.bus_tx.push(HwBusCommand::TauGetPromptVolumes);
         } else if was_acc && !self.power.acc_on() {
@@ -274,6 +279,7 @@ impl MzdCoreEngine {
                 }
             }
         }
+        self.sync_audio_output_ready(now_ms, out);
     }
 
     fn record_acc_off_debounce_cancel(

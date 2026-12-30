@@ -781,6 +781,20 @@ fn parse_warnings_command() {
 }
 
 #[test]
+fn parse_audio_output_ready_command() {
+    assert_eq!(
+        parse_command(&["audio-output-ready", "on"]).unwrap(),
+        SimAction::Inject(SimInject::AudioOutputReady { ready: true })
+    );
+    assert_eq!(
+        parse_command(&["audio-output-ready", "off"]).unwrap(),
+        SimAction::Inject(SimInject::AudioOutputReady { ready: false })
+    );
+    assert!(parse_command(&["audio-output-ready"]).is_err());
+    assert!(parse_command(&["audio-output-ready", "maybe"]).is_err());
+}
+
+#[test]
 fn script_commands_inventory_and_button_keys_parse_cleanly() {
     let btn_doc = SCRIPT_COMMANDS
         .iter()

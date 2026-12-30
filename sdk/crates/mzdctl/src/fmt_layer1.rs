@@ -112,13 +112,14 @@ pub fn format_status_text(s: &StateSnapshot) -> String {
     );
     let _ = writeln!(
         out,
-        "audio        volume={}/{}  stream={}  muted={}  ducked={}  bose={}",
+        "audio        volume={}/{}  stream={}  muted={}  ducked={}  bose={}  output_ready={}",
         s.volume,
         s.max_volume,
         stream_name(s.active_stream),
         s.has_flag(MzdFlags::MUTED),
         s.has_flag(MzdFlags::DUCKED),
-        s.has_flag(MzdFlags::BOSE_AMP)
+        s.has_flag(MzdFlags::BOSE_AMP),
+        s.is_audio_output_ready()
     );
     let _ = writeln!(
         out,
@@ -159,7 +160,7 @@ pub fn format_status_json(s: &StateSnapshot) -> String {
     let dpm = display_power_mode_name(s.display_power_mode());
     let _ = write!(
         out,
-        "],\"reverse\":{},\"acc_on\":{},\"night_mode\":{},\"screen_off\":{},\"muted\":{},\"ducked\":{},\"bose_amp\":{},\"drm_failover\":{},\"hal_ready\":{},\"quiescing\":{},\"parking_brake\":{},\"camera_locked\":{},\"power_hold_active\":{},\"battery_fresh\":{},\"power_phase\":{},\"display_power_mode\":{},\"battery_mv\":{},\"speed_kph_x10\":{},\"steering_deg_x10\":{},\"backlight_pct\":{},\"scrim_alpha\":{},\"volume\":{},\"max_volume\":{},\"active_stream\":{},\"gear\":{},\"ignition\":{},\"camera_signal\":{}}}",
+        "],\"reverse\":{},\"acc_on\":{},\"night_mode\":{},\"screen_off\":{},\"muted\":{},\"ducked\":{},\"bose_amp\":{},\"audio_output_ready\":{},\"drm_failover\":{},\"hal_ready\":{},\"quiescing\":{},\"parking_brake\":{},\"camera_locked\":{},\"power_hold_active\":{},\"battery_fresh\":{},\"power_phase\":{},\"display_power_mode\":{},\"battery_mv\":{},\"speed_kph_x10\":{},\"steering_deg_x10\":{},\"backlight_pct\":{},\"scrim_alpha\":{},\"volume\":{},\"max_volume\":{},\"active_stream\":{},\"gear\":{},\"ignition\":{},\"camera_signal\":{}}}",
         s.is_reverse(),
         s.is_acc_on(),
         s.is_night_mode(),
@@ -167,6 +168,7 @@ pub fn format_status_json(s: &StateSnapshot) -> String {
         s.has_flag(MzdFlags::MUTED),
         s.has_flag(MzdFlags::DUCKED),
         s.has_flag(MzdFlags::BOSE_AMP),
+        s.is_audio_output_ready(),
         s.is_drm_failover(),
         s.is_hal_ready(),
         s.has_flag(MzdFlags::QUIESCING),

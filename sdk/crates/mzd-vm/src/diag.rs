@@ -165,6 +165,8 @@ fn decode_state_flags(flags: u32) -> String {
         (MzdFlags::BATTERY_FRESH, "BATTERY_FRESH"),
         (MzdFlags::LIVE_USB, "LIVE_USB"),
         (MzdFlags::HAS_DISPLAY_POWER_MODE, "HAS_DISPLAY_POWER_MODE"),
+        (MzdFlags::HAS_AUDIO_OUTPUT_READY, "HAS_AUDIO_OUTPUT_READY"),
+        (MzdFlags::AUDIO_OUTPUT_READY, "AUDIO_OUTPUT_READY"),
     ];
     let active: Vec<&str> = NAMES
         .iter()

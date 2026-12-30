@@ -380,8 +380,8 @@ impl MzdCoreEngine {
             ),
             E::AmpStatus2(st) => self.handle_bus_amp_status2(*st, t, o),
             E::AmpStatus1(snap) => self.handle_amp_status1(*snap, t, o),
-            E::TauStatus(snap) => self.handle_bus_tau_status(*snap, t),
-            E::SoundSelectStatus(snap) => self.handle_bus_sound_select(*snap, t),
+            E::TauStatus(snap) => self.handle_bus_tau_status(*snap, t, o),
+            E::SoundSelectStatus(snap) => self.handle_bus_sound_select(*snap, t, o),
             E::AmpTrim { bose_amp } => self.handle_bus_amp_trim(*bose_amp, t, o),
             E::EntertainmentMute(m) => self.handle_bus_entertainment_mute(*m, t, o),
             E::LastMode {

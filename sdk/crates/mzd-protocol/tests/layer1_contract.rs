@@ -8,14 +8,14 @@
 
 use mzd_protocol::{
     hud_brightness_pct_to_step, hud_brightness_pct_to_step_checked, hud_brightness_step_to_pct,
-    hud_brightness_step_to_wire, hud_brightness_wire_to_step, BtPairingEndReason,
+    hud_brightness_step_to_wire, hud_brightness_wire_to_step, AudioStream, BtPairingEndReason,
     CapabilitySupport, DisplayPowerMode, GuestStorageBacking, GuestStorageInfo, HalCommand,
     HalEvent, HalFlags, HalFrame, HalHello, HalOpcode, IgnitionState, MzdFlags, MzdHalHdr,
-    MzdStateShm, PowerPhase, ProtocolError, StateSnapshot, VehicleRegion, VehicleSettingDescriptor,
-    VehicleSettingKey, VehicleSettingValue, GUEST_CAP_BT_PAIRING_EVENTS,
-    GUEST_CAP_EXTENDED_TELEMETRY, HUD_BRIGHTNESS_STEP_MAX, HUD_BRIGHTNESS_STEP_MIN,
-    HUD_BRIGHTNESS_WIRE_MAX, MZD_HAL_HDR_SIZE, POWER_FLAG_HAS_DISPLAY_MODE,
-    VEH_SETTING_DESC_FLAG_HAS_BOUNDS,
+    MzdStateShm, PowerPhase, ProtocolError, SimInject, StateSnapshot, VehicleRegion,
+    VehicleSettingDescriptor, VehicleSettingKey, VehicleSettingValue, AUDIO_FLAG_HAS_OUTPUT_READY,
+    AUDIO_FLAG_OUTPUT_READY, GUEST_CAP_BT_PAIRING_EVENTS, GUEST_CAP_EXTENDED_TELEMETRY,
+    HUD_BRIGHTNESS_STEP_MAX, HUD_BRIGHTNESS_STEP_MIN, HUD_BRIGHTNESS_WIRE_MAX, MZD_HAL_HDR_SIZE,
+    POWER_FLAG_HAS_DISPLAY_MODE, VEH_SETTING_DESC_FLAG_HAS_BOUNDS,
 };
 
 #[test]
@@ -375,6 +375,138 @@ fn state_shm_flag_helpers_cover_muted_and_bose_amp() {
     snap.flags = MzdFlags::MUTED | MzdFlags::BOSE_AMP;
     assert!(snap.is_muted());
     assert!(snap.is_bose_amp());
+}
+
+#[test]
+fn state_shm_audio_output_ready_authoritative_and_legacy_fallback() {
+    // Authoritative flag set: bit 24 rules independently of display power mode.
+    let mut shm = MzdStateShm {
+        flags: MzdFlags::HAS_DISPLAY_POWER_MODE | MzdFlags::HAS_AUDIO_OUTPUT_READY,
+        power_phase: PowerPhase::Running as u8,
+        display_power_mode: DisplayPowerMode::Awake as u8,
+        ..MzdStateShm::default()
+    };
+    assert!(shm.is_display_awake());
+    assert!(!shm.is_audio_output_ready());
+
+    shm.flags |= MzdFlags::AUDIO_OUTPUT_READY;
+    assert!(shm.is_audio_output_ready());
+    let words = shm.to_words();
+    let rt = MzdStateShm::from_words(&words);
+    assert!(rt.has_flag(MzdFlags::HAS_AUDIO_OUTPUT_READY));
+    assert!(rt.has_flag(MzdFlags::AUDIO_OUTPUT_READY));
+    assert!(rt.is_audio_output_ready());
+
+    // Legacy daemon (bit 23 unset): falls back to is_display_awake().
+    let legacy_awake = MzdStateShm {
+        flags: MzdFlags::ACC_ON,
+        power_phase: PowerPhase::Running as u8,
+        ..MzdStateShm::default()
+    };
+    assert!(legacy_awake.is_audio_output_ready());
+
+    let legacy_crank = MzdStateShm {
+        flags: 0,
+        power_phase: PowerPhase::AccOffDebounce as u8,
+        ..MzdStateShm::default()
+    };
+    assert!(legacy_crank.is_audio_output_ready());
+
+    let legacy_prewake = MzdStateShm {
+        flags: MzdFlags::STEALTH_DARK | MzdFlags::PREWAKE_ACTIVE,
+        power_phase: PowerPhase::PreWake as u8,
+        ..MzdStateShm::default()
+    };
+    assert!(!legacy_prewake.is_audio_output_ready());
+
+    let legacy_quiescing = MzdStateShm {
+        flags: MzdFlags::QUIESCING,
+        power_phase: PowerPhase::Quiescing as u8,
+        ..MzdStateShm::default()
+    };
+    assert!(!legacy_quiescing.is_audio_output_ready());
+}
+
+#[test]
+fn evt_audio_output_ready_roundtrip_legacy_fallback_and_sim_inject() {
+    let make_audio = |ready: bool| {
+        HalFrame::Event(HalEvent::Audio {
+            active_stream: AudioStream::Media,
+            latched_stream: AudioStream::Media,
+            volume: 18,
+            media_volume: 18,
+            nav_volume: 14,
+            call_volume: 20,
+            max_volume: 63,
+            muted: false,
+            ducked: false,
+            mic_enabled: false,
+            bose_amp: true,
+            audio_output_ready: ready,
+            eq: Default::default(),
+        })
+    };
+
+    let wire_ready = make_audio(true).encode().expect("encode ready EvtAudio");
+    assert_eq!(
+        wire_ready[MZD_HAL_HDR_SIZE + 7] & (AUDIO_FLAG_HAS_OUTPUT_READY | AUDIO_FLAG_OUTPUT_READY),
+        AUDIO_FLAG_HAS_OUTPUT_READY | AUDIO_FLAG_OUTPUT_READY
+    );
+    assert_eq!(
+        HalFrame::decode(&wire_ready).expect("decode ready EvtAudio"),
+        make_audio(true)
+    );
+
+    let wire_unready = make_audio(false).encode().expect("encode unready EvtAudio");
+    assert_eq!(
+        wire_unready[MZD_HAL_HDR_SIZE + 7]
+            & (AUDIO_FLAG_HAS_OUTPUT_READY | AUDIO_FLAG_OUTPUT_READY),
+        AUDIO_FLAG_HAS_OUTPUT_READY
+    );
+    assert_eq!(
+        HalFrame::decode(&wire_unready).expect("decode unready EvtAudio"),
+        make_audio(false)
+    );
+
+    // Legacy daemon (bit 4 clear): defaults audio_output_ready to true.
+    let mut legacy = wire_unready;
+    legacy[MZD_HAL_HDR_SIZE + 7] &= !(AUDIO_FLAG_HAS_OUTPUT_READY | AUDIO_FLAG_OUTPUT_READY);
+    assert_eq!(
+        HalFrame::decode(&legacy).expect("decode legacy EvtAudio"),
+        make_audio(true)
+    );
+
+    // SimInject::AudioOutputReady round-trips cleanly and rejects truncated payloads.
+    for ready in [false, true] {
+        let cmd = HalFrame::Command {
+            id: 77,
+            want_ack: true,
+            cmd: HalCommand::SimInject(SimInject::AudioOutputReady { ready }),
+        };
+        let bytes = cmd.encode().expect("encode SimInject::AudioOutputReady");
+        assert_eq!(bytes.len(), MZD_HAL_HDR_SIZE + 8);
+        assert_eq!(
+            HalFrame::decode(&bytes).expect("decode SimInject::AudioOutputReady"),
+            cmd
+        );
+    }
+
+    let mut trunc = Vec::new();
+    trunc.extend_from_slice(
+        &MzdHalHdr::new(
+            HalOpcode::CmdSimInject as u16,
+            HalFlags::CMD | HalFlags::WANT_ACK,
+            0,
+            78,
+            4,
+        )
+        .to_le_bytes(),
+    );
+    trunc.extend_from_slice(&[28u8, 0, 0, 0]);
+    assert!(matches!(
+        HalFrame::decode(&trunc),
+        Err(ProtocolError::Truncated)
+    ));
 }
 
 #[test]

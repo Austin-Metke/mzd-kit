@@ -6,7 +6,8 @@ use super::codec_fixed::*;
 use super::*;
 use crate::dmabuf::CameraSignalState;
 use crate::layer1_ext::{
-    decode_bt_device_bonded, decode_bt_pairing_ended, DisplayPowerMode, POWER_FLAG_HAS_DISPLAY_MODE,
+    decode_bt_device_bonded, decode_bt_pairing_ended, DisplayPowerMode,
+    AUDIO_FLAG_HAS_OUTPUT_READY, AUDIO_FLAG_OUTPUT_READY, POWER_FLAG_HAS_DISPLAY_MODE,
 };
 use crate::tlv::{tlv_as_str, TlvIter};
 use std::collections::BTreeMap;
@@ -38,6 +39,16 @@ fn decode_audio_event(payload: &[u8]) -> Result<HalEvent, ProtocolError> {
         ducked: (flags & (1 << 1)) != 0,
         mic_enabled: (flags & (1 << 2)) != 0,
         bose_amp: (flags & (1 << 3)) != 0,
+        // Pre-0.4.9 v1 daemons omit AUDIO_FLAG_HAS_OUTPUT_READY (bit 4 == 0) and EvtAudio has
+        // no display_power_mode field, so legacy frames decode as `true`. Guests needing Stealth
+        // Pre-Wake / Quiescing parity against older daemons should gate with
+        // `display_power_mode.is_awake() && audio_output_ready` or read
+        // `MzdStateShm::is_audio_output_ready()` (matching C11 `mzd_evt_audio_output_ready()`).
+        audio_output_ready: if (flags & AUDIO_FLAG_HAS_OUTPUT_READY) != 0 {
+            (flags & AUDIO_FLAG_OUTPUT_READY) != 0
+        } else {
+            true
+        },
         eq,
     })
 }
