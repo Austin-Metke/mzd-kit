@@ -21,6 +21,8 @@ impl MzdCoreEngine {
             out.hal_events
                 .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
         }
+        self.power
+            .poll_quiesce_fade(!self.backlight.is_power_sleep_busy());
 
         self.bt
             .tick(now_ms, &mut self.coex, &mut self.flight, &mut out);

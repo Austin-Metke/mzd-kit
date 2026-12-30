@@ -37,6 +37,7 @@ fn stealth_prewake_honors_45s_ceiling_and_quiesce_deadline() {
             started_ms: 45_000,
             guest_acked: false,
             flush_pending: false,
+            fade_pending: false,
             stealth_dark: true,
         }
     );
@@ -906,4 +907,60 @@ fn power_hold_after_reverse_release_stays_anchored_to_acc_off_deadline() {
         }]
     );
     assert_eq!(rev_over.power_phase(), PowerPhase::Quiescing);
+}
+
+#[test]
+fn quiesce_fade_gating_honors_250ms_ceiling_and_never_delays_low_voltage_or_thermal() {
+    // 1. AccOff: fade_pending holds early Guest ack until poll_quiesce_fade(true),
+    //    and hard 250 ms budget ALWAYS forces finish_powerdown even if fade never completes.
+    let mut p = PowerSupervisor::new(PowerConfig::default());
+    let _ = p.on_gpio106_acc(false, 1_000, false);
+    let _ = p.tick(1_000 + ACC_OFF_DEBOUNCE_MS, false);
+    p.set_quiesce_fade_pending(true);
+    assert!(p.awaiting_quiesce_fade());
+    assert!(p.on_guest_powerdown_ready().is_empty());
+    assert!(p.tick(1_000 + ACC_OFF_DEBOUNCE_MS + 200, false).is_empty());
+    p.poll_quiesce_fade(true);
+    assert!(!p.awaiting_quiesce_fade());
+    assert_eq!(
+        p.tick(1_000 + ACC_OFF_DEBOUNCE_MS + 210, false),
+        vec![
+            PowerAction::SignalPowerdownReady,
+            PowerAction::SetPowerHold(false),
+        ]
+    );
+
+    let mut p_cap = PowerSupervisor::new(PowerConfig::default());
+    let _ = p_cap.on_gpio106_acc(false, 1_000, false);
+    let _ = p_cap.tick(1_000 + ACC_OFF_DEBOUNCE_MS, false);
+    p_cap.set_quiesce_fade_pending(true);
+    assert!(p_cap.on_guest_powerdown_ready().is_empty());
+    assert_eq!(
+        p_cap.tick(
+            1_000 + ACC_OFF_DEBOUNCE_MS + u64::from(GUEST_QUIESCE_BUDGET_MS),
+            false
+        ),
+        vec![
+            PowerAction::SignalPowerdownReady,
+            PowerAction::SetPowerHold(false),
+        ]
+    );
+
+    // 2. LowVoltage and Thermal unconditionally reject set_quiesce_fade_pending(true) (0 ms delay).
+    for reason in [ShutdownReason::LowVoltage, ShutdownReason::Thermal] {
+        let mut em = PowerSupervisor::new(PowerConfig::default());
+        let _ = em.begin_quiesce(reason, 5_000);
+        em.set_quiesce_fade_pending(true);
+        assert!(
+            !em.awaiting_quiesce_fade(),
+            "{reason:?} must never arm fade_pending"
+        );
+        assert_eq!(
+            em.on_guest_powerdown_ready(),
+            vec![
+                PowerAction::SignalPowerdownReady,
+                PowerAction::SetPowerHold(false),
+            ]
+        );
+    }
 }

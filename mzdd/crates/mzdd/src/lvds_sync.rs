@@ -11,14 +11,15 @@ pub(crate) const REVERSE_EARLY_MARKER_NAME: &str = "reverse-early";
 
 /// Compute whether the LVDS Display MCU should be held in Stock SleepMode (mode 6, `PWM=0`):
 /// dark whenever `display_power_mode` is not `Awake` (Door-Open Stealth Pre-Wake, post-drive
-/// `PowerHold`, and ACC-OFF / LowVoltage `Quiescing`), overridden immediately whenever
-/// hardware/VIP Reverse is engaged (`FMVSS 111`).
+/// `PowerHold`, and ACC-OFF / LowVoltage `Quiescing`), except while a graceful ACC-OFF /
+/// `PowerHold` fade-out is still descending toward `0` or when FMVSS 111 Reverse is engaged.
 #[inline]
 pub(crate) fn compute_lvds_sleep_dark(
     display_power_mode: DisplayPowerMode,
     eff_reverse: bool,
+    power_sleep_fading_out: bool,
 ) -> bool {
-    !display_power_mode.is_awake() && !eff_reverse
+    !display_power_mode.is_awake() && !eff_reverse && !power_sleep_fading_out
 }
 
 /// Apply immediate LVDS blanking BEFORE `power_teardown` (`enter_quiesce` / `prepare_powerdown_diag`)

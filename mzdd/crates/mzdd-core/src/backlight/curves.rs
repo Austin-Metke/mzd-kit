@@ -34,12 +34,12 @@ pub const STOCK_DAY_CAMERA_CURVE: [u16; 11] = [
 pub const STOCK_NIGHT_CAMERA_CURVE: [u16; 11] =
     [150, 167, 183, 200, 217, 233, 250, 390, 620, 940, 1500];
 
-/// Smooth `easeOutCubic` fade-to-off duration (`380 ms`), finishing right after a `340 ms`
+/// Smooth perceptual gamma-2.0 fade-to-off duration (`380 ms`), finishing right after a `340 ms`
 /// guest curtain reaches pure black so physical LVDS LEDs glide smoothly to true LED-off (`0`).
 pub const DIM_FADE_MS: u64 = 380;
-/// Smooth `easeOutCubic` wake-from-off ramp duration (`300 ms`); FMVSS 111 Reverse always
+/// Smooth perceptual gamma-2.0 wake-from-off ramp duration (`340 ms`); FMVSS 111 Reverse always
 /// bypasses this ramp with a `0 ms` immediate snap.
-pub const WAKE_RAMP_MS: u64 = 300;
+pub const WAKE_RAMP_MS: u64 = 340;
 /// Smooth PWM ramp duration (`250 ms`) when Day/Night illumination flips while a transient
 /// BootVeil scale (`< 100%`) is active (outside Reverse), eliminating Night->Day PWM spikes.
 pub const ILLUMINATION_VEIL_RAMP_MS: u64 = 250;
@@ -99,27 +99,7 @@ pub fn apply_transient_scale_to_pwm(base_pwm: u16, scale_x1000: u32) -> u16 {
     scaled.clamp(MIN_HW_DUTY, LVDS_BRIGHTNESS_MAX)
 }
 
-/// Pure-integer `easeOutCubic` (`1 - (1 - t)^3`) interpolation between fixed-point scales.
-fn ease_out_cubic_scale(start: u32, target: u32, elapsed_ms: u64, duration_ms: u64) -> u32 {
-    if duration_ms == 0 || elapsed_ms >= duration_ms {
-        return target;
-    }
-    if elapsed_ms == 0 || start == target {
-        return start;
-    }
-    let rem = u128::from(duration_ms - elapsed_ms);
-    let d = u128::from(duration_ms);
-    let d3 = d * d * d;
-    let r3 = rem * rem * rem;
-    let eased_num = d3 - r3;
-    if target >= start {
-        let delta = u128::from(target - start);
-        start + ((delta * eased_num + d3 / 2) / d3) as u32
-    } else {
-        let delta = u128::from(start - target);
-        start - ((delta * eased_num + d3 / 2) / d3) as u32
-    }
-}
+use super::power_sleep::{lerp_u32, perceptual_gamma_u32};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ScaleRamp {
@@ -180,7 +160,7 @@ impl TransientScaleState {
                 self.cur_x1000 = sr.target_scale_x1000;
                 self.ramp = None;
             } else {
-                self.cur_x1000 = ease_out_cubic_scale(
+                self.cur_x1000 = perceptual_gamma_u32(
                     sr.start_scale_x1000,
                     sr.target_scale_x1000,
                     elapsed,
@@ -282,16 +262,40 @@ impl TransientScaleState {
     }
 }
 
-/// Instantaneous output of an active [`ScreenRamp`] step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Outcome of a single `BacklightController::tick_detailed` step, distinguishing silent 100 Hz
+/// hardware PWM updates from observable `HalEvent::Display` state changes (zero Guest IPC chatter!).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BacklightTickOutcome {
+    pub pwm_changed: bool,
+    pub display_event_changed: bool,
+}
+
+/// Instantaneous hardware PWM, normalized percentage, and compositor scrim output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct RampSample {
     pub(super) pwm: u16,
     pub(super) pct: u8,
     pub(super) scrim_alpha: u8,
 }
 
+impl RampSample {
+    pub(super) const BLANKED: Self = Self {
+        pwm: 0,
+        pct: 0,
+        scrim_alpha: 255,
+    };
+
+    pub(super) const fn awake(pwm: u16, pct: u8) -> Self {
+        Self {
+            pwm,
+            pct,
+            scrim_alpha: 0,
+        }
+    }
+}
+
 /// Pure-integer `easeInQuad` (`t^2`) interpolation so compositor scrim closes smoothly during
-/// the tail of `DimmingToOff` without creating an early double-darkening cliff against `easeOutCubic` PWM.
+/// the tail of `DimmingToOff` without creating an early double-darkening cliff against PWM fade.
 fn ease_in_quad_u32(start: u32, target: u32, elapsed_ms: u64, duration_ms: u64) -> u32 {
     if duration_ms == 0 || elapsed_ms >= duration_ms {
         return target;
@@ -312,7 +316,7 @@ fn ease_in_quad_u32(start: u32, target: u32, elapsed_ms: u64, duration_ms: u64) 
     }
 }
 
-/// Smooth `easeOutCubic` screen-off (`380 ms`) and wake (`300 ms`) ramp state machine.
+/// Smooth perceptual gamma-2.0 screen-off (`380 ms`) and wake (`340 ms`) ramp state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScreenRamp {
     None,
@@ -331,12 +335,34 @@ pub(super) enum ScreenRamp {
 }
 
 impl ScreenRamp {
+    pub(super) const fn dimming(now_ms: u64, sample: RampSample) -> Self {
+        Self::DimmingToOff {
+            start_ms: now_ms,
+            start_pwm: sample.pwm,
+            start_pct: sample.pct,
+            start_scrim: sample.scrim_alpha,
+        }
+    }
+
+    pub(super) const fn waking(now_ms: u64, sample: RampSample) -> Self {
+        Self::Waking {
+            start_ms: now_ms,
+            start_pwm: sample.pwm,
+            start_pct: sample.pct,
+            start_scrim: sample.scrim_alpha,
+        }
+    }
+
     pub(super) fn is_active(self) -> bool {
         !matches!(self, Self::None)
     }
 
     pub(super) fn is_dimming(self) -> bool {
         matches!(self, Self::DimmingToOff { .. })
+    }
+
+    pub(super) fn is_waking(self) -> bool {
+        matches!(self, Self::Waking { .. })
     }
 
     pub(super) fn advance(
@@ -363,14 +389,14 @@ impl ScreenRamp {
                     })
                 } else {
                     let floor_pwm = MIN_HW_DUTY.min(start_pwm);
-                    let pwm = ease_out_cubic_scale(
+                    let pwm = perceptual_gamma_u32(
                         u32::from(start_pwm),
                         u32::from(floor_pwm),
                         elapsed,
                         DIM_FADE_MS,
                     ) as u16;
                     let floor_pct = start_pct.min(1);
-                    let pct = ease_out_cubic_scale(
+                    let pct = lerp_u32(
                         u32::from(start_pct),
                         u32::from(floor_pct),
                         elapsed,
@@ -404,20 +430,29 @@ impl ScreenRamp {
                         pct: target_pct,
                         scrim_alpha: 0,
                     })
+                } else if elapsed == 0 {
+                    Some(RampSample {
+                        pwm: start_pwm,
+                        pct: start_pct,
+                        scrim_alpha: start_scrim,
+                    })
                 } else {
-                    let raw_pwm = ease_out_cubic_scale(
-                        u32::from(start_pwm),
+                    // When rising from true LED-off (`0`), anchor luminance interpolation at the
+                    // flicker-free `MIN_HW_DUTY` floor (`10`) so the very first 10 ms tick rises
+                    // gently off black with zero dead-zone plateau or harsh bottom-end pop.
+                    let eff_start_pwm = if start_pwm == 0 {
+                        MIN_HW_DUTY.min(target_pwm)
+                    } else {
+                        start_pwm
+                    };
+                    let pwm = perceptual_gamma_u32(
+                        u32::from(eff_start_pwm),
                         u32::from(target_pwm),
                         elapsed,
                         WAKE_RAMP_MS,
                     )
                     .min(u32::from(LVDS_BRIGHTNESS_MAX)) as u16;
-                    let pwm = if raw_pwm > 0 && target_pwm > 0 {
-                        raw_pwm.max(MIN_HW_DUTY.min(target_pwm))
-                    } else {
-                        raw_pwm
-                    };
-                    let pct = ease_out_cubic_scale(
+                    let pct = lerp_u32(
                         u32::from(start_pct),
                         u32::from(target_pct),
                         elapsed,
@@ -425,7 +460,7 @@ impl ScreenRamp {
                     )
                     .min(100) as u8;
                     let scrim_alpha =
-                        ease_out_cubic_scale(u32::from(start_scrim), 0, elapsed, WAKE_RAMP_MS)
+                        perceptual_gamma_u32(u32::from(start_scrim), 0, elapsed, WAKE_RAMP_MS)
                             .min(255) as u8;
                     Some(RampSample {
                         pwm,
@@ -452,88 +487,5 @@ impl IlluminationInputs {
             mzd_protocol::NightModePolicy::Day => false,
             mzd_protocol::NightModePolicy::Night => true,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct AutoScreenOffConfig {
-    pub(super) timeout_s: u16,
-    pub(super) wake_for_nav: bool,
-}
-
-/// Typed screen-blanking mode separating awake, manual screen-off, and auto-timeout screen-off
-/// so `wake_for_nav` never wakes a manually blanked screen.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum ScreenBlankMode {
-    #[default]
-    Awake,
-    ManualOff,
-    AutoOff,
-}
-
-impl ScreenBlankMode {
-    #[inline]
-    pub(super) const fn is_off(self) -> bool {
-        !matches!(self, Self::Awake)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpecialNavEvent {
-    Rerouting,
-    Arrived,
-}
-
-/// Approach-gated nav-wake classifier with edge detection for arrival/reroute notifications.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct NavWakeTracker {
-    last_special: Option<SpecialNavEvent>,
-}
-
-impl NavWakeTracker {
-    pub(super) fn clear(&mut self) {
-        self.last_special = None;
-    }
-
-    fn edge_special(&mut self, ev: SpecialNavEvent) -> bool {
-        let is_fresh = self.last_special != Some(ev);
-        self.last_special = Some(ev);
-        is_fresh
-    }
-
-    /// Return `true` when `maneuver` / `distance_m` represents an approaching turn
-    /// (`1..=NAV_WAKE_APPROACH_DIST_M`) or a fresh rerouting/arrival edge (`0 m` arrival).
-    pub(super) fn evaluate(&mut self, maneuver: &str, distance_m: u32) -> bool {
-        let trimmed = maneuver.trim();
-        if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("noturn")
-            || trimmed.eq_ignore_ascii_case("none")
-        {
-            self.last_special = None;
-            return false;
-        }
-        if trimmed.eq_ignore_ascii_case("rerouting")
-            || trimmed.eq_ignore_ascii_case("offroute")
-            || trimmed.eq_ignore_ascii_case("off_route")
-        {
-            return self.edge_special(SpecialNavEvent::Rerouting);
-        }
-        if trimmed.eq_ignore_ascii_case("arrived") {
-            return self.edge_special(SpecialNavEvent::Arrived);
-        }
-        if trimmed.eq_ignore_ascii_case("arrive")
-            || trimmed.eq_ignore_ascii_case("arriveleft")
-            || trimmed.eq_ignore_ascii_case("arriveright")
-            || trimmed.eq_ignore_ascii_case("arrive_left")
-            || trimmed.eq_ignore_ascii_case("arrive_right")
-        {
-            if distance_m == 0 {
-                return self.edge_special(SpecialNavEvent::Arrived);
-            }
-            self.last_special = None;
-            return distance_m <= NAV_WAKE_APPROACH_DIST_M;
-        }
-        self.last_special = None;
-        distance_m > 0 && distance_m <= NAV_WAKE_APPROACH_DIST_M
     }
 }

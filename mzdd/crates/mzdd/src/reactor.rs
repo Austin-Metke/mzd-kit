@@ -229,6 +229,7 @@ impl ReactorCtx {
         let post_lvds_sleep_dark = compute_lvds_sleep_dark(
             self.server.engine.power.display_power_mode(),
             self.server.engine.dual_rev.is_effective_reverse(),
+            self.server.engine.backlight.is_power_sleep_fading_out(),
         );
         post_dispatch_lvds_sync(
             &self.lvds.stealth_dark,

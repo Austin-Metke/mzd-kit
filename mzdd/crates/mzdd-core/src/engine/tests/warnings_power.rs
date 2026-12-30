@@ -1166,59 +1166,351 @@ fn evt_power_emits_on_power_hold_and_reverse_quiescing_phase_transitions() {
     );
 }
 
-#[test]
-fn power_hold_sleeps_lvds_and_wakes_cleanly_on_acc_on_or_fmvss_reverse() {
-    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+fn make_guest_ready_engine(prewake_boot: bool) -> MzdCoreEngine {
+    let cfg = if prewake_boot {
+        EngineConfig {
+            power: crate::power::PowerConfig {
+                prewake_enabled: true,
+                prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                init_acc_on: false,
+            },
+            ..EngineConfig::default()
+        }
+    } else {
+        EngineConfig::default()
+    };
+    let mut eng = MzdCoreEngine::new(cfg, Arc::new(DualSourceReverse::new()));
     let _ = eng.on_guest_count_changed(1, 10);
-    let _ = eng.handle_command(
+    let _ = eng.handle_command_from_peer(
         HalCommand::GuestReady {
             caps: mzd_protocol::GUEST_CAP_REVERSE_RENDER,
         },
+        Some(1001),
+        1,
         20,
     );
+    eng
+}
+
+fn assert_monotonic_power_fade_to_sleep(eng: &mut MzdCoreEngine, t0: u64, start_pwm: u16) {
+    let mut prev_pwm = start_pwm;
+    for dt in (10..crate::backlight::POWER_SLEEP_FADE_MS).step_by(10) {
+        let _ = eng.tick(t0 + dt);
+        let cur = eng.effective_lvds_pwm();
+        assert!(cur < prev_pwm && cur >= crate::backlight::MIN_HW_DUTY);
+        prev_pwm = cur;
+    }
+    let fade_done = eng.tick(t0 + crate::backlight::POWER_SLEEP_FADE_MS);
+    assert_eq!(fade_done.desired_pwm, Some(0));
+    assert_eq!(eng.effective_lvds_pwm(), 0);
+    assert!(!eng.backlight.is_power_sleep_fading_out());
+    let _ = eng
+        .tick(t0 + crate::backlight::POWER_SLEEP_FADE_MS + crate::backlight::POWER_SLEEP_SETTLE_MS);
+    assert!(!eng.backlight.is_power_sleep_busy());
+}
+
+fn assert_monotonic_wake_to_pwm(eng: &mut MzdCoreEngine, t0: u64, start_pwm: u16, end_pwm: u16) {
+    let mut prev = start_pwm;
+    for dt in (10..=crate::backlight::WAKE_RAMP_MS).step_by(10) {
+        let _ = eng.tick(t0 + dt);
+        let cur = eng.effective_lvds_pwm();
+        assert!(cur >= prev);
+        prev = cur;
+    }
+    assert_eq!(eng.effective_lvds_pwm(), end_pwm);
+}
+
+#[test]
+fn power_hold_sleeps_lvds_and_wakes_cleanly_on_acc_on_or_fmvss_reverse() {
+    let mut eng = make_guest_ready_engine(false);
     let _ = eng.handle_command(HalCommand::PowerHold { hold: true }, 100);
     let day_pwm = eng.effective_lvds_pwm();
     assert!(day_pwm > 0, "GuestReady must enable non-zero LVDS PWM");
 
-    // 1. ACC OFF enters AccOffDebounce: display stays Awake with non-zero PWM during 3 s crank window.
+    // 1. ACC OFF enters AccOffDebounce: display stays Awake during 3 s crank window.
     let acc_off = eng.on_gpio106_acc(false, 1_000);
     assert_eq!(
         eng.power.power_phase(),
         crate::power::PowerPhase::AccOffDebounce
     );
-    assert_eq!(eng.power.display_power_mode(), DisplayPowerMode::Awake);
     assert_eq!(eng.effective_lvds_pwm(), day_pwm);
     assert!(acc_off.desired_pwm.is_none());
 
-    // 2. At +3 s debounce expiry, PowerHold starts and sleeps LVDS (`PWM=0`, `DisplayPowerMode::Quiescing`).
-    let hold_tick = eng.tick(1_000 + crate::power::ACC_OFF_DEBOUNCE_MS);
+    // 2. At +3 s debounce expiry, PowerHold runs 180 ms perceptual fade-out + 30 ms SleepMode(6).
+    let hold_t0 = 1_000 + crate::power::ACC_OFF_DEBOUNCE_MS;
+    let hold_tick = eng.tick(hold_t0);
     assert_eq!(eng.power.power_phase(), crate::power::PowerPhase::PowerHold);
     assert_eq!(eng.power.display_power_mode(), DisplayPowerMode::Quiescing);
-    assert_eq!(hold_tick.desired_pwm, Some(0));
-    assert_eq!(eng.effective_lvds_pwm(), 0);
+    assert!(eng.backlight.is_power_sleep_fading_out());
+    assert_eq!(hold_tick.desired_pwm, Some(day_pwm));
+    assert_monotonic_power_fade_to_sleep(&mut eng, hold_t0, day_pwm);
 
-    // 3. FMVSS 111 Reverse engaged during PowerHold wakes LVDS immediately.
+    // 3. FMVSS 111 Reverse wakes immediately (0 ms), and exit returns straight to PWM=0 sleep.
     let rev_on = eng.on_gpio43_edge(true, 5_000);
-    assert!(
-        eng.effective_lvds_pwm() >= crate::backlight::REVERSE_MIN_DAY_PWM,
-        "FMVSS 111 Reverse must override PowerHold LVDS sleep"
-    );
+    assert!(eng.effective_lvds_pwm() >= crate::backlight::REVERSE_MIN_DAY_PWM);
     assert!(rev_on.lvds_wake_requested);
-    assert!(rev_on.desired_pwm.unwrap_or(0) >= crate::backlight::REVERSE_MIN_DAY_PWM);
-
-    // 4. Releasing Reverse during PowerHold returns LVDS immediately to PWM=0 sleep.
     let rev_off = eng.on_gpio43_edge(false, 6_000);
-    assert_eq!(eng.power.power_phase(), crate::power::PowerPhase::PowerHold);
     assert_eq!(eng.effective_lvds_pwm(), 0);
     assert_eq!(rev_off.desired_pwm, Some(0));
 
-    // 5. ACC ON during PowerHold restores Running + Awake + non-zero PWM + explicit lvds_wake_requested!
+    // 4. ACC ON restores Running + Awake + lvds_wake_requested and fades smoothly from PWM=0.
     let acc_on = eng.on_gpio106_acc(true, 7_000);
     assert_eq!(eng.power.power_phase(), crate::power::PowerPhase::Running);
-    assert_eq!(eng.power.display_power_mode(), DisplayPowerMode::Awake);
     assert!(acc_on.lvds_wake_requested);
-    assert_eq!(acc_on.desired_pwm, Some(day_pwm));
-    assert_eq!(eng.effective_lvds_pwm(), day_pwm);
+    assert_eq!(acc_on.desired_pwm, Some(0));
+    assert_monotonic_wake_to_pwm(&mut eng, 7_000, 0, day_pwm);
+}
+
+#[test]
+fn acc_off_graceful_fade_out_bounds_powerdown_under_250ms_and_blocks_guest_scale_reset_flash() {
+    use crate::backlight::{MIN_HW_DUTY, POWER_SLEEP_FADE_MS, POWER_SLEEP_SETTLE_MS};
+    use mzd_protocol::GUEST_QUIESCE_BUDGET_MS;
+
+    let mut eng = make_guest_ready_engine(false);
+    let _ = eng.handle_command_from_peer(
+        HalCommand::SetBacklightScale {
+            scale_pct: 50,
+            ramp_ms: 0,
+        },
+        Some(1001),
+        1,
+        100,
+    );
+    assert_eq!(eng.effective_lvds_pwm(), 2_500);
+
+    let _ = eng.on_gpio106_acc(false, 1_000);
+    let q_t0 = 1_000 + crate::power::ACC_OFF_DEBOUNCE_MS;
+    let q_out = eng.tick(q_t0);
+    assert!(q_out.hal_events.iter().any(|e| matches!(
+        e,
+        HalEvent::ShutdownRequested {
+            reason: mzd_protocol::ShutdownReason::AccOff,
+            deadline_ms: GUEST_QUIESCE_BUDGET_MS,
+        }
+    )));
+    assert!(eng.backlight.is_power_sleep_fading_out() && eng.power.awaiting_quiesce_fade());
+
+    // At +28 ms: Guest sends CmdSetBacklightScale(100%, 0ms) + early CmdPowerdownReady.
+    let _ = eng.tick(q_t0 + 20);
+    let mut prev_pwm = eng.effective_lvds_pwm();
+    assert!(prev_pwm < 2_500);
+    let (_, scale_reset_out) = eng.handle_command_from_peer(
+        HalCommand::SetBacklightScale {
+            scale_pct: 100,
+            ramp_ms: 0,
+        },
+        Some(1001),
+        1,
+        q_t0 + 28,
+    );
+    assert_eq!(scale_reset_out.desired_pwm, Some(prev_pwm));
+    let (ack_pd, early_pd_out) = eng.handle_command(HalCommand::PowerdownReady, q_t0 + 28);
+    assert_eq!(ack_pd.status, AckStatus::Ok);
+    assert!(!early_pd_out.bus_tx.contains(&HwBusCommand::PowerdownReady));
+
+    for dt in (30..POWER_SLEEP_FADE_MS).step_by(10) {
+        let step = eng.tick(q_t0 + dt);
+        let cur = eng.effective_lvds_pwm();
+        assert!(cur < prev_pwm && cur >= MIN_HW_DUTY);
+        assert!(!step.bus_tx.contains(&HwBusCommand::PowerdownReady));
+        prev_pwm = cur;
+    }
+
+    // +180 ms reaches PWM=0 and enters 30 ms SettlingSleep; +210 ms emits VIP PowerdownReady.
+    let at_zero = eng.tick(q_t0 + POWER_SLEEP_FADE_MS);
+    assert_eq!(
+        (at_zero.desired_pwm, eng.effective_lvds_pwm()),
+        (Some(0), 0)
+    );
+    assert!(!eng.backlight.is_power_sleep_fading_out() && eng.backlight.is_power_sleep_settling());
+    assert_eq!(eng.next_poll_timeout_ms(q_t0 + POWER_SLEEP_FADE_MS), 5);
+    let total_fade_ms = POWER_SLEEP_FADE_MS + POWER_SLEEP_SETTLE_MS;
+    assert!(total_fade_ms < u64::from(GUEST_QUIESCE_BUDGET_MS));
+    let done = eng.tick(q_t0 + total_fade_ms);
+    assert!(done.bus_tx.contains(&HwBusCommand::PowerdownReady));
+    assert!(done.bus_tx.contains(&HwBusCommand::PowerHold(false)));
+}
+
+#[test]
+fn already_dark_prewake_timeout_skips_fade_with_zero_delay() {
+    let mut pw = make_guest_ready_engine(true);
+    let _ = pw.tick(crate::power::PREWAKE_DEFAULT_HOLD_MS);
+    assert!(!pw.backlight.is_power_sleep_fading_out() && !pw.power.awaiting_quiesce_fade());
+    let (pw_ack, pw_pd) = pw.handle_command(
+        HalCommand::PowerdownReady,
+        crate::power::PREWAKE_DEFAULT_HOLD_MS + 10,
+    );
+    assert_eq!(pw_ack.status, AckStatus::Ok);
+    assert!(pw_pd.bus_tx.contains(&HwBusCommand::PowerdownReady));
+}
+
+#[test]
+fn mid_fade_out_acc_on_and_reverse_override_invariants() {
+    let q0 = 1_000 + crate::power::ACC_OFF_DEBOUNCE_MS;
+
+    // 1. Mid-fade-out ACC-ON recovery reverses smoothly from live PWM with zero black blink.
+    let mut eng_acc = make_guest_ready_engine(false);
+    let _ = eng_acc.on_gpio106_acc(false, 1_000);
+    let _ = eng_acc.tick(q0);
+    let _ = eng_acc.tick(q0 + 80);
+    let mid_pwm = eng_acc.effective_lvds_pwm();
+    assert!(mid_pwm > 0 && mid_pwm < 5_000);
+    let rec = eng_acc.on_gpio106_acc(true, q0 + 80);
+    assert_eq!(
+        eng_acc.power.power_phase(),
+        crate::power::PowerPhase::Running
+    );
+    assert!(!rec.lvds_wake_requested);
+    assert_eq!(eng_acc.effective_lvds_pwm(), mid_pwm);
+    assert_monotonic_wake_to_pwm(&mut eng_acc, q0 + 80, mid_pwm, 5_000);
+
+    // 2. FMVSS 111 Reverse mid-fade-out snaps instantaneously (0 ms, no cold-wake blank),
+    //    and ACC-ON during Reverse restores normal awake Day PWM cleanly on Reverse exit.
+    let mut eng_rev = make_guest_ready_engine(false);
+    let _ = eng_rev.on_gpio106_acc(false, 1_000);
+    let _ = eng_rev.tick(q0);
+    let _ = eng_rev.tick(q0 + 80);
+    assert!(eng_rev.backlight.is_power_sleep_fading_out());
+    let rev_on = eng_rev.on_gpio43_edge(true, q0 + 80);
+    assert!(!rev_on.lvds_wake_requested);
+    assert_eq!(eng_rev.effective_lvds_pwm(), 5_000);
+    assert!(!eng_rev.backlight.is_power_sleep_fading_out());
+    let _ = eng_rev.on_gpio106_acc(true, q0 + 200);
+    let _ = eng_rev.on_gpio43_edge(false, q0 + 300);
+    assert_eq!(eng_rev.effective_lvds_pwm(), 5_000);
+}
+
+#[test]
+fn mid_fade_in_reverse_override_and_prewake_guest_scale_zero_pin() {
+    // 1. FMVSS 111 Reverse mid-fade-in (PreWake -> ACC-ON) snaps instantaneously (0 ms).
+    let mut eng_in = make_guest_ready_engine(true);
+    let _ = eng_in.on_gpio106_acc(true, 1_000);
+    let _ = eng_in.tick(1_040);
+    assert!(eng_in.effective_lvds_pwm() > 0 && eng_in.effective_lvds_pwm() < 500);
+    let _ = eng_in.on_gpio43_edge(true, 1_040);
+    assert_eq!(eng_in.effective_lvds_pwm(), 5_000);
+    assert!(!eng_in.backlight.has_active_ramp());
+
+    // 2. Greenlight PreWake scale=0% pin stays 0 PWM on ACC-ON (zero flash / zero double-ramp).
+    let mut eng_gl = MzdCoreEngine::new(
+        EngineConfig {
+            power: crate::power::PowerConfig {
+                prewake_enabled: true,
+                prewake_timeout_ms: crate::power::PREWAKE_DEFAULT_HOLD_MS,
+                init_acc_on: false,
+            },
+            ..EngineConfig::default()
+        },
+        Arc::new(DualSourceReverse::new()),
+    );
+    let _ = eng_gl.on_guest_count_changed(1, 10);
+    let _ = eng_gl.handle_command_from_peer(
+        HalCommand::SetBacklightScale {
+            scale_pct: 0,
+            ramp_ms: 0,
+        },
+        Some(1001),
+        1,
+        15,
+    );
+    let _ = eng_gl.handle_command_from_peer(
+        HalCommand::GuestReady {
+            caps: mzd_protocol::GUEST_CAP_REVERSE_RENDER,
+        },
+        Some(1001),
+        1,
+        20,
+    );
+    let gl_wake = eng_gl.on_gpio106_acc(true, 1_000);
+    assert!(gl_wake.lvds_wake_requested);
+    assert_eq!(eng_gl.effective_lvds_pwm(), 0);
+    assert!(!eng_gl.backlight.has_active_ramp());
+    let _ = eng_gl.handle_command_from_peer(
+        HalCommand::SetBacklightScale {
+            scale_pct: 100,
+            ramp_ms: 320,
+        },
+        Some(1001),
+        1,
+        1_050,
+    );
+    let _ = eng_gl.tick(1_060);
+    assert_eq!(eng_gl.effective_lvds_pwm(), crate::backlight::MIN_HW_DUTY);
+    let _ = eng_gl.tick(1_370);
+    assert_eq!(eng_gl.effective_lvds_pwm(), 5_000);
+}
+
+#[test]
+fn emergency_low_voltage_aborts_acc_off_fade_with_zero_delay() {
+    use mzd_protocol::CRITICAL_BATTERY_MV;
+    let q0 = 1_000 + crate::power::ACC_OFF_DEBOUNCE_MS;
+
+    // 1. CRITICAL_BATTERY_MV mid-AccOff fade snaps dark in 0 ms and finishes powerdown immediately.
+    let mut eng_crit = make_guest_ready_engine(false);
+    let _ = eng_crit.on_gpio106_acc(false, 1_000);
+    let _ = eng_crit.tick(q0);
+    assert!(eng_crit.backlight.is_power_sleep_fading_out());
+    let crit_out = eng_crit.on_bus_events(&[HwBusEvent::BatteryMv(CRITICAL_BATTERY_MV)], q0 + 20);
+    assert_eq!(eng_crit.effective_lvds_pwm(), 0);
+    assert!(!eng_crit.backlight.is_power_sleep_fading_out());
+    assert!(crit_out.bus_tx.contains(&HwBusCommand::PowerdownReady));
+
+    // 2. VIP 0x00E1 SafeShutdown mid-AccOff fade (after Guest acked) aborts fade & finishes immediately.
+    let mut eng_ss = make_guest_ready_engine(false);
+    let _ = eng_ss.on_gpio106_acc(false, 1_000);
+    let _ = eng_ss.tick(q0);
+    let _ = eng_ss.handle_command(HalCommand::PowerdownReady, q0 + 20);
+    assert!(eng_ss.power.awaiting_quiesce_fade());
+    let ss_out = eng_ss.on_bus_events(&[HwBusEvent::SafeShutdown], q0 + 30);
+    assert_eq!(eng_ss.effective_lvds_pwm(), 0);
+    assert!(!eng_ss.backlight.is_power_sleep_fading_out());
+    assert!(ss_out.bus_tx.contains(&HwBusCommand::PowerdownReady));
+}
+
+#[test]
+fn reverse_preempting_acc_off_quiesce_resumes_graceful_fade_on_reverse_exit() {
+    let q0 = 1_000 + crate::power::ACC_OFF_DEBOUNCE_MS;
+    // 1. Reverse preempts Quiescing(AccOff) mid-fade (still ACC OFF), then Reverse disengages:
+    //    must resume fresh Quiescing(AccOff) with a full graceful 180 ms fade-out + 30 ms settle
+    //    from live 5000 PWM instead of hard-cutting 5000 -> 0 in 0 ms!
+    let mut eng = make_guest_ready_engine(false);
+    let _ = eng.on_gpio106_acc(false, 1_000);
+    let _ = eng.tick(q0);
+    let _ = eng.tick(q0 + 80);
+    assert!(eng.backlight.is_power_sleep_fading_out());
+
+    let _ = eng.on_gpio43_edge(true, q0 + 80);
+    assert_eq!(eng.effective_lvds_pwm(), 5_000);
+    assert_eq!(eng.power.display_power_mode(), DisplayPowerMode::Awake);
+
+    let rev_exit_t0 = q0 + 500;
+    let rev_exit = eng.on_gpio43_edge(false, rev_exit_t0);
+    assert_eq!(eng.power.power_phase(), crate::power::PowerPhase::Quiescing);
+    assert!(eng.backlight.is_power_sleep_fading_out());
+    assert!(eng.power.awaiting_quiesce_fade());
+    assert_eq!(rev_exit.desired_pwm, Some(5_000));
+    assert_eq!(eng.effective_lvds_pwm(), 5_000);
+
+    let _ = eng.handle_command(HalCommand::PowerdownReady, rev_exit_t0 + 20);
+    assert_monotonic_power_fade_to_sleep(&mut eng, rev_exit_t0, 5_000);
+    assert_eq!(
+        eng.power.power_phase(),
+        crate::power::PowerPhase::PoweringDown
+    );
+
+    // 2. Deferred LowVoltage on Reverse exit STILL snaps dark immediately (0 ms delay!).
+    let mut eng_lv = make_guest_ready_engine(false);
+    let _ = eng_lv.on_gpio106_acc(false, 1_000);
+    let _ = eng_lv.tick(q0);
+    let _ = eng_lv.on_gpio43_edge(true, q0 + 50);
+    let _ = eng_lv.on_bus_events(&[HwBusEvent::SafeShutdown], q0 + 100);
+    let lv_exit = eng_lv.on_gpio43_edge(false, q0 + 200);
+    assert_eq!(lv_exit.desired_pwm, Some(0));
+    assert_eq!(eng_lv.effective_lvds_pwm(), 0);
+    assert!(!eng_lv.backlight.is_power_sleep_fading_out());
+    assert!(!eng_lv.power.awaiting_quiesce_fade());
+    let (_, pd) = eng_lv.handle_command(HalCommand::PowerdownReady, q0 + 210);
+    assert!(pd.bus_tx.contains(&HwBusCommand::PowerdownReady));
 }
 
 #[test]

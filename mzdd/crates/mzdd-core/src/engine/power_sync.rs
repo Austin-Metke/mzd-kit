@@ -20,23 +20,18 @@ impl MzdCoreEngine {
         out.power_logs.push(msg);
     }
 
-    pub(super) fn sync_camera_power(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
-        let rev = self.dual_rev.is_effective_reverse();
-        let detected = self.cam.is_detected();
-        let camera_power_sleep = !self.power.display_power_mode().is_awake()
-            || (self.power.is_safe_shutdown_seen() && !self.power.is_safe_shutdown_pending());
-        let speed_x10 = self.telem.speed_kph_x10();
-        if let Some(en) =
-            self.cam_pwr
-                .evaluate(now_ms, rev, camera_power_sleep, detected, speed_x10)
-        {
-            self.flight.record(
-                now_ms,
-                "camera",
-                &format!("power_en={en} rev={rev} detected={detected} speed_x10={speed_x10}"),
-            );
-            out.bus_tx.push(HwBusCommand::CameraPower(en));
+    pub(super) fn on_display_power_sleep(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
+        if self.power.power_phase() == PowerPhase::PowerHold {
+            if self.is_display_modeset_ready() && !self.dual_rev.is_effective_reverse() {
+                let _ = self.backlight.begin_power_sleep_fade(now_ms);
+            } else {
+                self.backlight.snap_power_sleep_dark();
+            }
         }
+        out.desired_pwm = Some(self.effective_lvds_pwm());
+        self.clear_hud_for_safety("power_sleep", now_ms, out);
+        self.hud_tx.on_power_sleep();
+        self.sync_camera_power(now_ms, out);
     }
 
     pub(super) fn apply_power_actions(
@@ -53,11 +48,20 @@ impl MzdCoreEngine {
                     deadline_ms,
                 } => {
                     out.persistence.guest_storage_sync = true;
+                    let rev = self.dual_rev.is_effective_reverse();
+                    let graceful = matches!(reason, ShutdownReason::AccOff | ShutdownReason::User);
+                    if graceful && !rev && self.is_display_modeset_ready() {
+                        let fade_armed = self.backlight.begin_power_sleep_fade(now_ms);
+                        self.power.set_quiesce_fade_pending(fade_armed);
+                    } else {
+                        self.backlight.snap_power_sleep_dark();
+                        self.power.set_quiesce_fade_pending(false);
+                    }
                     out.desired_pwm = Some(self.effective_lvds_pwm());
                     self.audio.tau_gate.on_acc_off();
                     self.clear_hud_for_safety("shutdown", now_ms, out);
                     self.hud_tx.on_power_sleep();
-                    if !self.dual_rev.is_effective_reverse() {
+                    if !rev {
                         self.audio.set_stealth_muted(true);
                         out.audio_hw = Some(self.audio.hw_target());
                         if self.audio.is_bose() {
@@ -86,6 +90,8 @@ impl MzdCoreEngine {
                         .on_shutdown_requested(now_ms, &mut self.flight, out);
                 }
                 PowerAction::SignalPowerdownReady => {
+                    self.backlight.snap_power_sleep_dark();
+                    out.desired_pwm = Some(self.effective_lvds_pwm());
                     out.persistence.guest_storage_sync = true;
                     out.bus_tx.push(HwBusCommand::PowerdownReady);
                     self.record_power_diag(
@@ -103,7 +109,11 @@ impl MzdCoreEngine {
                     stealth_dark,
                     stealth_muted,
                 } => {
-                    self.backlight.set_stealth_dark(stealth_dark);
+                    if stealth_dark {
+                        self.backlight.set_stealth_dark(true);
+                    } else {
+                        self.backlight.wake_from_stealth_dark(now_ms);
+                    }
                     self.audio.set_stealth_muted(stealth_muted);
                     if stealth_dark {
                         self.clear_hud_for_safety("stealth", now_ms, out);
@@ -135,20 +145,30 @@ impl MzdCoreEngine {
             let prev_phase = self.power.power_phase();
             let prev_display_mode = self.power.display_power_mode();
             let was_display_asleep = !prev_display_mode.is_awake();
+            let was_fading_lit =
+                self.backlight.is_power_sleep_fading_out() && self.backlight.hardware_pwm() > 0;
+            let need_rev_wake =
+                rev_now && was_display_asleep && !was_fading_lit && self.is_display_modeset_ready();
             let was_quiescing = self.power.is_quiescing();
             if self.backlight.set_reverse(rev_now, now_ms) {
                 out.desired_pwm = Some(self.effective_lvds_pwm());
-                if rev_now && was_display_asleep && self.is_display_modeset_ready() {
+                if need_rev_wake {
                     out.lvds_wake_requested = true;
                 }
                 out.hal_events
                     .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
             }
             let p_acts = self.power.on_reverse_changed(rev_now, now_ms);
+            if rev_now && self.power.display_power_mode().is_awake() {
+                // Reverse paused a non-stealth Quiescing back to AccOffDebounce (Awake):
+                // clear power_sleep underneath Reverse so Reverse exit into deferred AccOff
+                // glides smoothly through fade-out instead of hard-cutting 5000 -> 0.
+                let _ = self.backlight.wake_from_power_sleep(now_ms);
+            }
             let now_display_asleep = !self.power.display_power_mode().is_awake();
             if (rev_now && was_display_asleep) || now_display_asleep != was_display_asleep {
                 out.desired_pwm = Some(self.effective_lvds_pwm());
-                if rev_now && was_display_asleep && self.is_display_modeset_ready() {
+                if need_rev_wake {
                     out.lvds_wake_requested = true;
                 }
             }
@@ -158,6 +178,12 @@ impl MzdCoreEngine {
                 || self.power.is_quiescing() != was_quiescing;
             if !p_acts.is_empty() {
                 self.apply_power_actions(p_acts, now_ms, out);
+            }
+            if !rev_now
+                && prev_display_mode.is_awake()
+                && self.power.power_phase() == PowerPhase::PowerHold
+            {
+                self.on_display_power_sleep(now_ms, out);
             }
             if power_changed {
                 out.hal_events.push(self.power.to_hal_event(now_ms));
@@ -203,12 +229,6 @@ impl MzdCoreEngine {
                 self.flight
                     .record(now_ms, "power", "acc_on cancelled_shutdown rearm_tau=true");
             }
-            if was_display_asleep {
-                out.desired_pwm = Some(self.effective_lvds_pwm());
-                if self.is_display_modeset_ready() {
-                    out.lvds_wake_requested = true;
-                }
-            }
             // TAU & Bose external amp power down during Door-Open Stealth Pre-Wake,
             // ACC-OFF PowerHold, and Quiescing. Arm the post-ACC wake window instead of
             // firing CMUMEDIA at `T_acc + 0 ms` while the amp is still powered off.
@@ -227,25 +247,53 @@ impl MzdCoreEngine {
             self.oem.settings.clear_pending_tx();
             self.clear_hud_for_safety("acc_off", now_ms, out);
             self.hud_tx.on_power_sleep();
-            if !self.power.display_power_mode().is_awake() {
+            if prev_display_mode.is_awake() && self.power.power_phase() == PowerPhase::PowerHold {
+                self.on_display_power_sleep(now_ms, out);
+            } else if !self.power.display_power_mode().is_awake() {
                 out.desired_pwm = Some(self.effective_lvds_pwm());
             }
         }
-        // Keep backlight wake tied strictly to physical ACC-ON (`self.power.acc_on()`), not
-        // `is_tau_audio_allowed()`.
-        if !was_acc && self.power.acc_on() {
-            if self.backlight.on_acc_on(now_ms) {
+        // Keep backlight wake tied strictly to physical ACC-ON / Awake display recovery.
+        if self.power.display_power_mode().is_awake()
+            && ((!was_acc && self.power.acc_on()) || was_display_asleep)
+        {
+            let was_fading_lit =
+                self.backlight.is_power_sleep_fading_out() && self.backlight.hardware_pwm() > 0;
+            if self.backlight.wake_from_power_sleep(now_ms) {
+                out.desired_pwm = Some(self.effective_lvds_pwm());
+            }
+            if !was_acc && self.power.acc_on() && self.backlight.on_acc_on(now_ms) {
                 out.desired_pwm = Some(self.effective_lvds_pwm());
                 out.hal_events
                     .push(self.backlight.to_hal_event(self.is_drm_failover_active()));
             }
             if was_display_asleep {
                 out.desired_pwm = Some(self.effective_lvds_pwm());
-                if self.is_display_modeset_ready() {
+                if self.is_display_modeset_ready() && !was_fading_lit {
                     out.lvds_wake_requested = true;
                 }
             }
         }
+    }
+
+    fn record_acc_off_debounce_cancel(
+        &mut self,
+        source: &str,
+        prev_acc_off_since: Option<u64>,
+        now_ms: u64,
+        out: &mut EngineStepOutput,
+    ) {
+        let elapsed = prev_acc_off_since
+            .map(|t0| now_ms.saturating_sub(t0))
+            .unwrap_or(0);
+        self.record_power_diag(
+            now_ms,
+            format!(
+                "acc_off_debounce_cancel src={source} elapsed_ms={elapsed} batt_mv={:?}",
+                self.power.battery_mv()
+            ),
+            out,
+        );
     }
 
     pub(super) fn apply_acc_changed(
@@ -287,17 +335,7 @@ impl MzdCoreEngine {
                 out,
             );
         } else if prev_phase == PowerPhase::AccOffDebounce && new_phase == PowerPhase::Running {
-            let elapsed = prev_acc_off_since
-                .map(|t0| now_ms.saturating_sub(t0))
-                .unwrap_or(0);
-            self.record_power_diag(
-                now_ms,
-                format!(
-                    "acc_off_debounce_cancel src={source} elapsed_ms={elapsed} batt_mv={:?}",
-                    self.power.battery_mv()
-                ),
-                out,
-            );
+            self.record_acc_off_debounce_cancel(source, prev_acc_off_since, now_ms, out);
         }
         if was_ss_pending
             && !self.power.is_safe_shutdown_pending()
@@ -346,17 +384,7 @@ impl MzdCoreEngine {
         let had_actions = !acts.is_empty();
         let new_phase = self.power.power_phase();
         if prev_phase == PowerPhase::AccOffDebounce && new_phase == PowerPhase::Running {
-            let elapsed = prev_acc_off_since
-                .map(|t0| now_ms.saturating_sub(t0))
-                .unwrap_or(0);
-            self.record_power_diag(
-                now_ms,
-                format!(
-                    "acc_off_debounce_cancel src=ign elapsed_ms={elapsed} batt_mv={:?}",
-                    self.power.battery_mv()
-                ),
-                out,
-            );
+            self.record_acc_off_debounce_cancel("ign", prev_acc_off_since, now_ms, out);
         }
         self.apply_power_actions(acts, now_ms, out);
         self.sync_audio_and_display_on_acc_transition(
@@ -416,6 +444,10 @@ impl MzdCoreEngine {
             );
         }
         self.apply_power_actions(acts, now_ms, out);
+        if !rev && self.power.quiesce_reason() == Some(ShutdownReason::LowVoltage) {
+            self.backlight.snap_power_sleep_dark();
+            out.desired_pwm = Some(self.effective_lvds_pwm());
+        }
         out.hal_events.push(self.power.to_hal_event(now_ms));
         self.evaluate_drm_failover(now_ms, out);
     }
@@ -534,10 +566,7 @@ impl MzdCoreEngine {
             self.apply_power_actions(p_acts, now_ms, out);
         }
         if prev_display_mode.is_awake() && !new_display_mode.is_awake() {
-            out.desired_pwm = Some(self.effective_lvds_pwm());
-            self.clear_hud_for_safety("power_sleep", now_ms, out);
-            self.hud_tx.on_power_sleep();
-            self.sync_camera_power(now_ms, out);
+            self.on_display_power_sleep(now_ms, out);
         }
         if power_changed {
             out.hal_events.push(self.power.to_hal_event(now_ms));

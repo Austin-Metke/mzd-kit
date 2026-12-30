@@ -4,15 +4,15 @@
 use super::*;
 
 #[test]
-fn smooth_380ms_dim_and_300ms_wake_curves() {
+fn smooth_380ms_dim_and_340ms_wake_curves() {
     assert_eq!(DIM_FADE_MS, 380);
-    assert_eq!(WAKE_RAMP_MS, 300);
+    assert_eq!(WAKE_RAMP_MS, 340);
 
     let mut bl = BacklightController::new(false);
     assert_eq!(bl.hardware_pwm(), 5_000);
     assert_eq!(bl.scrim_alpha(), 0);
 
-    // 1. Smooth 380 ms easeOutCubic dim-to-black + easeInQuad scrim (no double-darkening cliff).
+    // 1. Smooth 380 ms perceptual gamma-2.0 dim-to-black + easeInQuad scrim (no cliff).
     bl.set_screen_off(true, 1_000);
     assert!(bl.is_ramping());
     let mut prev_pwm = bl.hardware_pwm();
@@ -26,12 +26,12 @@ fn smooth_380ms_dim_and_300ms_wake_curves() {
         prev_pwm = pwm;
         prev_scrim = scrim;
     }
-    // At t = 190 ms (midpoint, t=0.5): easeOutCubic PWM = 5000 - (4990 * 0.875) = 634;
-    // easeInQuad scrim = 255 * 0.25 = 64 (smooth perceptual pairing).
+    // At t = 190 ms (midpoint, t=0.5): perceptual gamma-2.0 midpoint between 5000 and 10 is
+    // ((sqrt(5000) + sqrt(10)) / 2)^2 = 1364; easeInQuad scrim = 255 * 0.25 = 64.
     let mut bl_mid = BacklightController::new(false);
     bl_mid.set_screen_off(true, 1_000);
     assert!(bl_mid.tick(1_190));
-    assert_eq!((bl_mid.hardware_pwm(), bl_mid.scrim_alpha()), (634, 64));
+    assert_eq!((bl_mid.hardware_pwm(), bl_mid.scrim_alpha()), (1_364, 64));
 
     // Finishes cleanly at +380 ms with true LED-off (0) and full scrim (255).
     assert!(bl.tick(1_380));
@@ -41,13 +41,13 @@ fn smooth_380ms_dim_and_300ms_wake_curves() {
     );
     assert!(!bl.is_ramping());
 
-    // 2. First touch consumes wake and runs smooth 300 ms easeOutCubic ramp (monotonic, no flicker).
+    // 2. First touch consumes wake and runs smooth 340 ms perceptual gamma-2.0 ramp.
     assert!(bl.on_user_input("touch", 2_000));
     assert!(bl.is_ramping());
     let mut prev_w_pwm = bl.hardware_pwm();
     let mut prev_w_scrim = bl.scrim_alpha();
     let mut wake_changes = 0usize;
-    for dt in (10..300).step_by(10) {
+    for dt in (10..340).step_by(10) {
         if bl.tick(2_000 + dt) {
             wake_changes += 1;
         }
@@ -58,8 +58,8 @@ fn smooth_380ms_dim_and_300ms_wake_curves() {
         prev_w_pwm = pwm;
         prev_w_scrim = scrim;
     }
-    assert!(wake_changes >= 20, "expected smooth multi-step wake ramp");
-    let _ = bl.tick(2_300);
+    assert!(wake_changes >= 25, "expected smooth multi-step wake ramp");
+    let _ = bl.tick(2_340);
     assert_eq!(
         (bl.hardware_pwm(), bl.backlight_pct(), bl.scrim_alpha()),
         (5_000, 50, 0)
@@ -69,21 +69,22 @@ fn smooth_380ms_dim_and_300ms_wake_curves() {
 
 #[test]
 fn mid_wake_redim_and_0ms_reverse_override() {
-    // Midpoint (t=150 ms): 0 -> 5000 eased by 0.875 = 4375 PWM, scrim 255 -> 32.
+    // Midpoint (t=170 ms of 340 ms): perceptual gamma-2.0 mirror of DimmingToOff = 1364 PWM,
+    // scrim 255 -> 64 (zero harsh bottom-end pop).
     let mut bl = BacklightController::new(false);
     bl.set_screen_off(true, 1_000);
     let _ = bl.tick(1_380);
     assert!(bl.on_user_input("touch", 2_000));
-    assert!(bl.tick(2_150));
-    assert_eq!((bl.hardware_pwm(), bl.scrim_alpha()), (4_375, 32));
+    assert!(bl.tick(2_170));
+    assert_eq!((bl.hardware_pwm(), bl.scrim_alpha()), (1_364, 64));
 
     // Mid-wake re-dim preserves current scrim without snapping back to 0!
-    bl.set_screen_off(true, 2_150);
-    let _ = bl.tick(2_160);
-    assert!(bl.scrim_alpha() >= 32);
+    bl.set_screen_off(true, 2_170);
+    let _ = bl.tick(2_180);
+    assert!(bl.scrim_alpha() >= 64);
 
     // FMVSS 111 Reverse: 0 ms unconditional instant-on bypass from screen-off AND stealth!
-    let _ = bl.tick(2_530);
+    let _ = bl.tick(2_550);
     assert_eq!(bl.hardware_pwm(), 0);
     assert!(bl.set_reverse(true, 2_900));
     assert_eq!((bl.hardware_pwm(), bl.scrim_alpha()), (5_000, 0));
@@ -101,21 +102,22 @@ fn mid_wake_redim_and_0ms_reverse_override() {
 }
 
 #[test]
-fn transient_scale_day_ease_out_cubic_and_monotonic_ramp_up() {
-    // 1. Day 28% @ 380 ms (`5000 -> 1400`) with exact easeOutCubic midpoint (`t=0.5 -> 0.875`).
+fn transient_scale_day_perceptual_gamma_and_monotonic_ramp_up() {
+    // 1. Day 28% @ 380 ms (`5000 -> 1400`) with exact perceptual gamma-2.0 midpoint
+    //    (((sqrt(100000) + sqrt(28000)) / 2)^2 = 58.458% -> 2923 PWM).
     let mut bl = BacklightController::new(false);
     assert_eq!(bl.hardware_pwm(), 5_000);
     assert!(!bl.has_active_ramp());
     bl.set_transient_scale(28, 380, 1_000, true);
     assert!(bl.has_active_ramp());
     assert_eq!(bl.hardware_pwm(), 5_000); // starts from current 100% at t=0
-    let mid = bl.tick_detailed(1_190); // elapsed=190ms (t=0.5): 100% - (72% * 0.875) = 37.0% -> 1850
+    let mid = bl.tick_detailed(1_190);
     assert!(mid.pwm_changed);
     assert!(
         !mid.display_event_changed,
         "100 Hz scale ramp must emit zero HalEvent::Display IPC chatter"
     );
-    assert_eq!(bl.hardware_pwm(), 1_850);
+    assert_eq!(bl.hardware_pwm(), 2_923);
     assert!(bl.has_active_ramp());
 
     // Ramp completes cleanly at 1380 ms -> exact 1400 PWM, user day_percent stays 50%.
@@ -462,4 +464,220 @@ fn nav_wake_final_leg_arrive_with_nonzero_distance_is_distance_gated() {
     assert!(bl.is_screen_off());
     assert!(!bl.on_nav_maneuver("Arrive", 0, 54_000));
     assert!(bl.is_screen_off());
+}
+
+#[test]
+fn perceptual_gamma_day_wake_reveal_has_no_bottom_pop() {
+    assert_eq!(POWER_SLEEP_FADE_MS, 180);
+    assert_eq!(POWER_SLEEP_SETTLE_MS, 30);
+
+    // Day +3 (7440 PWM) transient scale 0% -> 100% over 320 ms (CarPlay wake reveal):
+    // strictly monotonic, convex in PWM space (midpoint 1860 = 25% PWM = 50% perceived),
+    // zero harsh bottom-end jump at +10 ms (10 PWM vs old 677 PWM!).
+    let mut bl = BacklightController::new(false);
+    bl.set_stock_step(3, 100);
+    assert_eq!(bl.hardware_pwm(), 7_440);
+    bl.set_transient_scale(0, 0, 200, true);
+    assert_eq!(bl.hardware_pwm(), 0);
+    bl.set_transient_scale(100, 320, 300, true);
+    let _ = bl.tick_detailed(310);
+    assert_eq!(bl.hardware_pwm(), MIN_HW_DUTY);
+    let _ = bl.tick_detailed(460);
+    assert_eq!(bl.hardware_pwm(), 1_860);
+    let _ = bl.tick_detailed(620);
+    assert_eq!(bl.hardware_pwm(), 7_440);
+}
+
+#[test]
+fn power_sleep_fade_out_blocks_guest_scale_reset_and_handles_night_curve() {
+    // 1. Power-sleep fade-out from Day 7440: smooth 180 ms descent, zero HalEvent::Display spam,
+    //    blocks Guest scale=100% reset, CAN illumination, set_percent, and touch input!
+    let mut bl = BacklightController::new(false);
+    bl.set_stock_step(3, 100);
+    assert!(bl.begin_power_sleep_fade(1_000));
+    assert!(bl.is_power_sleep_fading_out());
+    assert!(bl.has_active_ramp());
+    let mut prev_pwm = bl.hardware_pwm();
+    for dt in (10..POWER_SLEEP_FADE_MS).step_by(10) {
+        if dt == 30 {
+            bl.set_transient_scale(100, 0, 1_030, true);
+            let _ = bl.reset_transient_scale();
+            bl.set_percent(100, 1_030);
+            let _ = bl.on_can_illumination(false, 100, 1_030);
+            assert!(bl.on_user_input("touch", 1_030));
+        }
+        let step = bl.tick_detailed(1_000 + dt);
+        assert!(!step.display_event_changed);
+        let cur = bl.hardware_pwm();
+        assert!(cur < prev_pwm && cur >= MIN_HW_DUTY);
+        prev_pwm = cur;
+    }
+
+    // At +180 ms: hits PWM=0 and enters 30 ms SettlingSleep; at +210 ms settles Asleep.
+    let done_fade = bl.tick_detailed(1_000 + POWER_SLEEP_FADE_MS);
+    assert!(done_fade.pwm_changed && !done_fade.display_event_changed);
+    assert_eq!(bl.hardware_pwm(), 0);
+    assert!(!bl.is_power_sleep_fading_out() && bl.is_power_sleep_settling());
+    bl.set_transient_scale(100, 0, 1_190, true);
+    assert_eq!(bl.hardware_pwm(), 0);
+    let _ = bl.tick_detailed(1_000 + POWER_SLEEP_FADE_MS + POWER_SLEEP_SETTLE_MS);
+    assert!(!bl.is_power_sleep_busy() && !bl.has_active_ramp());
+    assert!(!bl.begin_power_sleep_fade(2_000));
+
+    // 2. Night 150 PWM fade-out steps smoothly across MIN_HW_DUTY to 0 without cliffs.
+    let mut bl_n = BacklightController::new(false);
+    assert!(bl_n.on_can_illumination(true, 0, 100));
+    assert!(bl_n.begin_power_sleep_fade(1_000));
+    let mut prev_n = 150u16;
+    for dt in (10..POWER_SLEEP_FADE_MS).step_by(10) {
+        let _ = bl_n.tick_detailed(1_000 + dt);
+        let cur = bl_n.hardware_pwm();
+        assert!(cur <= prev_n && cur >= MIN_HW_DUTY);
+        prev_n = cur;
+    }
+    let _ = bl_n.tick_detailed(1_000 + POWER_SLEEP_FADE_MS);
+    assert_eq!(bl_n.hardware_pwm(), 0);
+}
+
+#[test]
+fn can_night_to_day_mid_wake_ramp_reanchors_without_flash() {
+    // Night -> Day CAN 0x00E0 flip mid-ScreenRamp::Waking (e.g. BCM wakes at ACC-ON + 30 ms):
+    // stays C0-continuous from live Night PWM (zero 5000 PWM flash) and converges smoothly to 5000.
+    let mut bl = BacklightController::new(true);
+    assert!(bl.on_can_illumination(true, 0, 500));
+    bl.wake_from_stealth_dark(1_000);
+    assert_eq!(bl.hardware_pwm(), 0);
+    let _ = bl.tick_detailed(1_020);
+    let pwm_before = bl.hardware_pwm();
+    assert!((MIN_HW_DUTY..30).contains(&pwm_before));
+
+    assert!(bl.on_can_illumination(false, 100, 1_030));
+    let pwm_at_flip = bl.hardware_pwm();
+    assert!((pwm_before..50).contains(&pwm_at_flip));
+    assert!(bl.scrim_alpha() > 0 && bl.has_active_ramp());
+    let mut prev = pwm_at_flip;
+    for dt in (10..=WAKE_RAMP_MS).step_by(10) {
+        let _ = bl.tick_detailed(1_030 + dt);
+        let cur = bl.hardware_pwm();
+        assert!(cur >= prev && cur <= 5_000);
+        prev = cur;
+    }
+    assert_eq!((bl.hardware_pwm(), bl.scrim_alpha()), (5_000, 0));
+    assert!(!bl.has_active_ramp());
+}
+
+#[test]
+fn can_day_to_night_mid_wake_ramp_reanchors_smoothly() {
+    // 1. Early low-PWM Day -> Night flip (< 150) climbs monotonically to Night 150.
+    let mut bl_early = BacklightController::new(false);
+    bl_early.snap_power_sleep_dark();
+    assert!(bl_early.wake_from_power_sleep(2_000));
+    let _ = bl_early.tick_detailed(2_030);
+    let early_pwm = bl_early.hardware_pwm();
+    assert!((MIN_HW_DUTY..150).contains(&early_pwm));
+    assert!(bl_early.on_can_illumination(true, 0, 2_030));
+    assert_eq!(bl_early.hardware_pwm(), early_pwm);
+    assert!(bl_early.has_active_ramp());
+    let mut prev_e = early_pwm;
+    for dt in (10..=WAKE_RAMP_MS).step_by(10) {
+        let _ = bl_early.tick_detailed(2_030 + dt);
+        let cur = bl_early.hardware_pwm();
+        assert!(cur >= prev_e && cur <= 150);
+        prev_e = cur;
+    }
+    assert_eq!(bl_early.hardware_pwm(), 150);
+
+    // 2. Late high-PWM Day -> Night flip (> 150) descends smoothly to Night 150 with zero cliff.
+    let mut bl_late = BacklightController::new(false);
+    bl_late.snap_power_sleep_dark();
+    assert!(bl_late.wake_from_power_sleep(3_000));
+    let _ = bl_late.tick_detailed(3_170);
+    let late_pwm = bl_late.hardware_pwm();
+    assert_eq!(late_pwm, 1_364);
+    assert!(bl_late.on_can_illumination(true, 0, 3_170));
+    assert_eq!(bl_late.hardware_pwm(), late_pwm);
+    assert!(bl_late.has_active_ramp());
+    let mut prev_l = late_pwm;
+    for dt in (10..=WAKE_RAMP_MS).step_by(10) {
+        let _ = bl_late.tick_detailed(3_170 + dt);
+        let cur = bl_late.hardware_pwm();
+        assert!(cur <= prev_l && cur >= 150);
+        prev_l = cur;
+    }
+    assert_eq!(bl_late.hardware_pwm(), 150);
+}
+
+#[test]
+fn unchanged_can_illumination_during_wake_or_scale_ramp_never_swallows_final_tick() {
+    // 1. Periodic unchanged 0x0118/0x00E0 arriving at start_ms + WAKE_RAMP_MS strictly BEFORE
+    //    tick_detailed() must return false without mutating self.ramp/self.output, so
+    //    tick_detailed() still reports both pwm_changed and display_event_changed!
+    let mut bl = BacklightController::new(true);
+    bl.wake_from_stealth_dark(1_000);
+    let _ = bl.tick_detailed(1_170);
+    assert!(bl.scrim_alpha() > 0 && bl.hardware_pwm() < 5_000);
+
+    let done_ms = 1_000 + WAKE_RAMP_MS;
+    assert!(!bl.on_can_illumination(false, 0, done_ms));
+    assert!(bl.has_active_ramp());
+    let tick = bl.tick_detailed(done_ms);
+    assert!(
+        tick.pwm_changed,
+        "final wake PWM update must not be swallowed"
+    );
+    assert!(
+        tick.display_event_changed,
+        "final HalEvent::Display (scrim_alpha=0) must not be swallowed"
+    );
+    assert_eq!(
+        (bl.hardware_pwm(), bl.backlight_pct(), bl.scrim_alpha()),
+        (5_000, 50, 0)
+    );
+    assert!(!bl.has_active_ramp());
+
+    // 2. Forced Day policy with opposing CAN night=true also leaves wake ramp untouched.
+    let mut bl_forced = BacklightController::new(true);
+    bl_forced.set_night_policy(NightModePolicy::Day, 500);
+    bl_forced.wake_from_stealth_dark(2_000);
+    let _ = bl_forced.tick_detailed(2_170);
+    assert!(!bl_forced.on_can_illumination(true, 0, 2_000 + WAKE_RAMP_MS));
+    let forced_tick = bl_forced.tick_detailed(2_000 + WAKE_RAMP_MS);
+    assert!(forced_tick.pwm_changed && forced_tick.display_event_changed);
+    assert_eq!(
+        (bl_forced.hardware_pwm(), bl_forced.scrim_alpha()),
+        (5_000, 0)
+    );
+
+    // 3. Periodic unchanged 0x0118/0x00E0 at TransientScaleState completion preserves pwm_changed.
+    let mut bl_sc = BacklightController::new(false);
+    bl_sc.set_transient_scale(0, 0, 100, true);
+    bl_sc.set_transient_scale(100, 320, 200, true);
+    let _ = bl_sc.tick_detailed(360);
+    assert!(!bl_sc.on_can_illumination(false, 0, 520));
+    let sc_tick = bl_sc.tick_detailed(520);
+    assert!(sc_tick.pwm_changed);
+    assert_eq!(bl_sc.hardware_pwm(), 5_000);
+}
+
+#[test]
+fn dimmer_only_can_illumination_during_wake_ramp_preserves_final_tick() {
+    let mut bl = BacklightController::new(true);
+    bl.wake_from_stealth_dark(1_000);
+    let _ = bl.tick_detailed(1_170);
+    let mid_scrim = bl.scrim_alpha();
+    assert!(mid_scrim > 0 && bl.hardware_pwm() < 5_000);
+
+    let done_ms = 1_000 + WAKE_RAMP_MS;
+    assert!(bl.on_can_illumination(false, 40, done_ms));
+    assert_eq!(bl.dimmer_level(), 40);
+    assert_eq!(bl.scrim_alpha(), mid_scrim);
+    assert!(bl.has_active_ramp());
+
+    let tick = bl.tick_detailed(done_ms);
+    assert!(tick.pwm_changed && tick.display_event_changed);
+    assert_eq!(
+        (bl.hardware_pwm(), bl.backlight_pct(), bl.scrim_alpha()),
+        (5_000, 50, 0)
+    );
+    assert!(!bl.has_active_ramp());
 }

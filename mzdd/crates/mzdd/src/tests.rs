@@ -534,19 +534,42 @@ fn power_teardown_controller_skips_ap_recovery_when_hostapd_never_started() {
 #[test]
 fn lvds_sleep_dark_matrix_covers_stealth_power_hold_quiescing_and_reverse() {
     // `compute_lvds_sleep_dark` holds Mode 6 SleepDark for non-Awake DisplayPowerMode
-    // (StealthDark PreWake, PowerHold, Quiescing) unless FMVSS 111 Reverse is engaged.
-    assert!(!compute_lvds_sleep_dark(DisplayPowerMode::Awake, false));
-    assert!(!compute_lvds_sleep_dark(DisplayPowerMode::Awake, true));
-    assert!(compute_lvds_sleep_dark(
-        DisplayPowerMode::StealthDark,
+    // (StealthDark PreWake, PowerHold, Quiescing) unless FMVSS 111 Reverse is engaged or a
+    // graceful ACC-OFF / PowerHold fade-out is still actively descending toward 0.
+    assert!(!compute_lvds_sleep_dark(
+        DisplayPowerMode::Awake,
+        false,
         false
     ));
-    assert!(compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, false));
+    assert!(!compute_lvds_sleep_dark(
+        DisplayPowerMode::Awake,
+        true,
+        false
+    ));
+    assert!(compute_lvds_sleep_dark(
+        DisplayPowerMode::StealthDark,
+        false,
+        false
+    ));
+    assert!(compute_lvds_sleep_dark(
+        DisplayPowerMode::Quiescing,
+        false,
+        false
+    ));
+    assert!(
+        !compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, false, true),
+        "SleepMode(6) must hold off while graceful power-sleep fade-out is descending"
+    );
     assert!(!compute_lvds_sleep_dark(
         DisplayPowerMode::StealthDark,
-        true
+        true,
+        false
     ));
-    assert!(!compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, true));
+    assert!(!compute_lvds_sleep_dark(
+        DisplayPowerMode::Quiescing,
+        true,
+        false
+    ));
 }
 
 #[test]
@@ -556,7 +579,7 @@ fn lvds_sleep_dark_preserves_quiescing_and_defers_wake_until_after_dispatch() {
     let stealth = AtomicBool::new(false);
     let pwm = AtomicU16::new(2_500);
     let wake_gen = AtomicU32::new(1);
-    let q_dark = compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, false);
+    let q_dark = compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, false, false);
     assert!(q_dark);
     pre_dispatch_lvds_blank(&stealth, &pwm, q_dark, 0);
     assert!(stealth.load(Ordering::Acquire));
@@ -571,7 +594,7 @@ fn lvds_sleep_dark_preserves_quiescing_and_defers_wake_until_after_dispatch() {
 
     // 2. FMVSS 111 Reverse override during PowerHold/Quiescing wakes post-dispatch cleanly,
     //    and re-entering PowerHold blanks immediately pre-dispatch.
-    let rev_dark = compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, true);
+    let rev_dark = compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, true, false);
     assert!(!rev_dark);
     post_dispatch_lvds_sync(&stealth, &pwm, &wake_gen, rev_dark, 2_500, true);
     assert!(!stealth.load(Ordering::Acquire));
@@ -584,7 +607,7 @@ fn lvds_sleep_dark_preserves_quiescing_and_defers_wake_until_after_dispatch() {
     // 3. Post-PowerHold / post-quiesce ACC-ON recovery: pre-dispatch MUST NOT wake PWM or bump
     //    `lvds_wake_gen` before `server.dispatch_outputs()` delivers `EvtPower` / `EvtDisplay`
     //    to Guests; post-dispatch clears `stealth_dark`, restores PWM, and bumps `lvds_wake_gen`!
-    let r_dark = compute_lvds_sleep_dark(DisplayPowerMode::Awake, false);
+    let r_dark = compute_lvds_sleep_dark(DisplayPowerMode::Awake, false, false);
     assert!(!r_dark);
     pre_dispatch_lvds_blank(&stealth, &pwm, r_dark, 2_500);
     assert!(

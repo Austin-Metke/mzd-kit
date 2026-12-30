@@ -50,6 +50,23 @@ impl PowerSupervisor {
             return self.ensure_hw_power_hold_if(true);
         }
         self.release_client_hold_state();
+        if let PowerLifecycle::Quiescing {
+            ref mut reason,
+            guest_acked,
+            ref mut flush_pending,
+            ref mut fade_pending,
+            ..
+        } = self.lifecycle
+        {
+            // Emergency LowVoltage preempts any in-flight AccOff fade or diag flush immediately.
+            *reason = ShutdownReason::LowVoltage;
+            *flush_pending = false;
+            *fade_pending = false;
+            if guest_acked {
+                return self.finish_powerdown();
+            }
+            return Vec::new();
+        }
         self.begin_quiesce(ShutdownReason::LowVoltage, now_ms)
     }
 
@@ -135,6 +152,36 @@ impl PowerSupervisor {
         }
     }
 
+    /// Arm or clear graceful LVDS power-sleep fade gating inside the existing `250 ms` quiesce
+    /// budget. Strictly permitted for normal `AccOff` / `User` shutdowns; emergency `LowVoltage`
+    /// and `Thermal` shutdowns unconditionally force `fade_pending = false` (`0 ms` delay).
+    pub fn set_quiesce_fade_pending(&mut self, pending: bool) {
+        if let PowerLifecycle::Quiescing {
+            reason,
+            ref mut fade_pending,
+            ..
+        } = self.lifecycle
+        {
+            *fade_pending =
+                pending && matches!(reason, ShutdownReason::AccOff | ShutdownReason::User);
+        }
+    }
+
+    /// Clear `fade_pending` once the LVDS fade-out and `SleepMode(6)` settle complete (or
+    /// immediately on non-graceful shutdown reasons).
+    pub fn poll_quiesce_fade(&mut self, done: bool) {
+        if let PowerLifecycle::Quiescing {
+            reason,
+            ref mut fade_pending,
+            ..
+        } = self.lifecycle
+        {
+            if done || !matches!(reason, ShutdownReason::AccOff | ShutdownReason::User) {
+                *fade_pending = false;
+            }
+        }
+    }
+
     /// Retract a `PowerdownReady` / `PowerHold(false)` transition that never entered the VIP TX
     /// FIFO because a GPIO ACC-ON or Reverse edge intervened during the synchronous storage
     /// barrier, preserving the original quiesce reason and deadline for the next hardware drain.
@@ -151,6 +198,7 @@ impl PowerSupervisor {
                 started_ms,
                 guest_acked,
                 flush_pending: false,
+                fade_pending: false,
                 stealth_dark,
             };
             self.hw_power_hold = held;
@@ -173,11 +221,12 @@ impl PowerSupervisor {
         if let PowerLifecycle::Quiescing {
             ref mut guest_acked,
             flush_pending,
+            fade_pending,
             ..
         } = self.lifecycle
         {
             *guest_acked = true;
-            if !flush_pending {
+            if !flush_pending && !fade_pending {
                 return Ok(self.finish_powerdown());
             }
         }
@@ -244,11 +293,12 @@ impl PowerSupervisor {
             started_ms,
             guest_acked,
             flush_pending,
+            fade_pending,
             ..
         } = self.lifecycle
         {
             let timed_out = now_ms.saturating_sub(started_ms) >= u64::from(GUEST_QUIESCE_BUDGET_MS);
-            if (guest_acked && !flush_pending) || timed_out {
+            if (guest_acked && !flush_pending && !fade_pending) || timed_out {
                 actions.extend(self.finish_powerdown());
             }
         }
@@ -430,6 +480,7 @@ impl PowerSupervisor {
             started_ms: now_ms,
             guest_acked: false,
             flush_pending: false,
+            fade_pending: false,
             stealth_dark,
         };
         vec![PowerAction::EmitShutdown {

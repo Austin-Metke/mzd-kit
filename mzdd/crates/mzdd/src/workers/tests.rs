@@ -100,3 +100,61 @@ fn lvds_sync_state_cold_boot_zero_flash_crest_veil_ramp() {
     );
     veil.record_brightness_applied(1_400);
 }
+
+#[test]
+fn lvds_sync_state_graceful_start_stop_fade_orders_sleep_mode_strictly_after_pwm_zero() {
+    use crate::lvds_sync::compute_lvds_sleep_dark;
+    use mzd_protocol::DisplayPowerMode;
+
+    let mut sync = LvdsSyncState::default();
+    // 1. Start in SleepMode(6) after Stealth Pre-Wake.
+    assert_eq!(sync.next_action(0, 1, true), LvdsSyncAction::SleepDark);
+    sync.record_sleep_applied();
+
+    // 2. ACC-ON bumps wake_gen 1 -> 2 at PWM=0 (zero flash), then perceptual wake steps climb!
+    let awake_dark = compute_lvds_sleep_dark(DisplayPowerMode::Awake, false, false);
+    assert!(!awake_dark);
+    assert_eq!(sync.next_action(0, 2, awake_dark), LvdsSyncAction::None);
+    assert_eq!(
+        sync.next_action(27, 2, awake_dark),
+        LvdsSyncAction::ColdWakeAndSetBrightness(27)
+    );
+    sync.record_brightness_applied(27);
+    for pwm in [123u16, 1_364, 5_000] {
+        assert_eq!(
+            sync.next_action(pwm, 2, awake_dark),
+            LvdsSyncAction::SetBrightness(pwm)
+        );
+        sync.record_brightness_applied(pwm);
+    }
+
+    // 3. Car stop Quiescing while power_sleep_fading_out == true: SleepMode(6) holds off while
+    //    SetBrightness smoothly descends to MIN_HW_DUTY.
+    let fading_dark = compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, false, true);
+    assert!(!fading_dark);
+    for pwm in [3_534u16, 1_364, 118, 53] {
+        assert_eq!(
+            sync.next_action(pwm, 2, fading_dark),
+            LvdsSyncAction::SetBrightness(pwm)
+        );
+        sync.record_brightness_applied(pwm);
+    }
+
+    // 4. Mid-fade-out ACC-ON reversal (wake_gen unchanged, PWM climbs back): SetBrightness ONLY,
+    //    never ColdWakeAndSetBrightness (zero 40 ms blanking blink).
+    assert_eq!(
+        sync.next_action(600, 2, awake_dark),
+        LvdsSyncAction::SetBrightness(600)
+    );
+    sync.record_brightness_applied(600);
+
+    // 5. Complete stop: once PWM reaches 0 and power_sleep_fading_out flips false, SleepDark fires!
+    let settled_dark = compute_lvds_sleep_dark(DisplayPowerMode::Quiescing, false, false);
+    assert!(settled_dark);
+    assert_eq!(
+        sync.next_action(0, 2, settled_dark),
+        LvdsSyncAction::SleepDark
+    );
+    sync.record_sleep_applied();
+    assert_eq!(sync.next_action(0, 2, settled_dark), LvdsSyncAction::None);
+}

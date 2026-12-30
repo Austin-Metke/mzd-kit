@@ -5,57 +5,45 @@
 //! Night (`10..=1500`, NP0=150), and Reverse Camera (`>= 233` Night / `>= 1500` Day / `>= 2500`
 //! stealth pre-wake) LVDS UART1 PWM tables (`0..=10000`) behind a clean `0..=100` percentage API!
 //!
-//! - Smooth `380 ms` `easeOutCubic` fade (`backlight_pct` + `scrim_alpha 0..=255`) to true LED-off (`0`).
-//! - Smooth `300 ms` `easeOutCubic` wake on Commander/Touch/Nav/Call/Daylight with first-blip wake consumption (`0 ms` Reverse bypass).
+//! - Smooth `380 ms` perceptual gamma-2.0 fade (`backlight_pct` + `scrim_alpha 0..=255`) to true LED-off (`0`).
+//! - Smooth `340 ms` perceptual gamma-2.0 wake on Commander/Touch/Nav/Call/Daylight/ACC-ON (`0 ms` Reverse bypass).
+//! - Smooth `180 ms` perceptual gamma-2.0 power-sleep fade-out + `30 ms` `SleepMode(6)` settle on ACC-OFF / dark `PowerHold`.
 //! - Unconditional `0 ms` FMVSS 111 Reverse override (never consumed, never dark).
 
+mod blanking;
 mod curves;
+mod power_sleep;
+mod profile;
 #[cfg(test)]
 mod tests;
 
 pub use curves::{
     apply_transient_scale_to_pwm, percent_to_stock_pwm, stock_step_to_percent,
-    BACKLIGHT_SCALE_MAX_RAMP_MS, BACKLIGHT_SCALE_UNIT, DEFAULT_DAY_BRIGHTNESS,
-    DEFAULT_NIGHT_BRIGHTNESS, DIM_FADE_MS, ILLUMINATION_VEIL_RAMP_MS, LVDS_BRIGHTNESS_MAX,
-    MIN_HW_DUTY, NAV_WAKE_APPROACH_DIST_M, PREWAKE_REVERSE_MIN_PWM, REVERSE_MIN_DAY_PWM,
-    REVERSE_MIN_NIGHT_PWM, STOCK_DAY_CAMERA_CURVE, STOCK_DAY_CURVE, STOCK_NIGHT_CAMERA_CURVE,
-    STOCK_NIGHT_CURVE, WAKE_RAMP_MS,
+    BacklightTickOutcome, BACKLIGHT_SCALE_MAX_RAMP_MS, BACKLIGHT_SCALE_UNIT,
+    DEFAULT_DAY_BRIGHTNESS, DEFAULT_NIGHT_BRIGHTNESS, DIM_FADE_MS, ILLUMINATION_VEIL_RAMP_MS,
+    LVDS_BRIGHTNESS_MAX, MIN_HW_DUTY, NAV_WAKE_APPROACH_DIST_M, PREWAKE_REVERSE_MIN_PWM,
+    REVERSE_MIN_DAY_PWM, REVERSE_MIN_NIGHT_PWM, STOCK_DAY_CAMERA_CURVE, STOCK_DAY_CURVE,
+    STOCK_NIGHT_CAMERA_CURVE, STOCK_NIGHT_CURVE, WAKE_RAMP_MS,
 };
+pub use power_sleep::{POWER_SLEEP_FADE_MS, POWER_SLEEP_SETTLE_MS};
 
 use crate::prefs::HwPrefs;
-use curves::{
-    AutoScreenOffConfig, IlluminationInputs, NavWakeTracker, RampSample, ScreenBlankMode,
-    ScreenRamp, TransientScaleState,
-};
+use blanking::ScreenBlanking;
+use curves::{RampSample, ScreenRamp};
 use mzd_protocol::{HalEvent, NightModePolicy};
+use power_sleep::PowerSleepState;
+use profile::{BrightnessProfile, IlluminationDelta};
 
-/// Outcome of a single [`BacklightController::tick_detailed`] step, distinguishing silent 100 Hz
-/// hardware PWM updates from observable `HalEvent::Display` state changes (zero Guest IPC chatter!).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BacklightTickOutcome {
-    pub pwm_changed: bool,
-    pub display_event_changed: bool,
-}
-
-/// Normalized Day/Night & smooth screen-off backlight controller.
+/// Normalized Day/Night, power-sleep fade, and smooth screen-off backlight controller.
 #[derive(Debug, Clone)]
 pub struct BacklightController {
-    day_percent: u8,
-    night_percent: u8,
-    night_trim_step: Option<i8>,
-    illumination: IlluminationInputs,
-    auto_off: AutoScreenOffConfig,
-    blank_mode: ScreenBlankMode,
-    nav_wake: NavWakeTracker,
+    profile: BrightnessProfile,
+    blanking: ScreenBlanking,
     stealth_dark: bool,
     reverse_active: bool,
-    last_activity_ms: u64,
-    last_wake: Option<&'static str>,
     ramp: ScreenRamp,
-    scale: TransientScaleState,
-    current_pwm: u16,
-    current_pct: u8,
-    scrim_alpha: u8,
+    power_sleep: PowerSleepState,
+    output: RampSample,
 }
 
 impl Default for BacklightController {
@@ -67,29 +55,17 @@ impl Default for BacklightController {
 impl BacklightController {
     pub fn new(stealth_dark: bool) -> Self {
         let mut s = Self {
-            day_percent: 50,   // Stock DP0 = 5000 PWM
-            night_percent: 50, // Stock NP0 = 150 PWM
-            night_trim_step: Some(0),
-            illumination: IlluminationInputs {
-                policy: NightModePolicy::Auto,
-                can_night_mode: false,
-                dimmer_level: 0,
-            },
-            auto_off: AutoScreenOffConfig {
-                timeout_s: 0,
-                wake_for_nav: true,
-            },
-            blank_mode: ScreenBlankMode::Awake,
-            nav_wake: NavWakeTracker::default(),
+            profile: BrightnessProfile::default(),
+            blanking: ScreenBlanking::default(),
             stealth_dark,
             reverse_active: false,
-            last_activity_ms: 0,
-            last_wake: None,
             ramp: ScreenRamp::None,
-            scale: TransientScaleState::default(),
-            current_pwm: 0,
-            current_pct: 0,
-            scrim_alpha: if stealth_dark { 255 } else { 0 },
+            power_sleep: PowerSleepState::Awake,
+            output: if stealth_dark {
+                RampSample::BLANKED
+            } else {
+                RampSample::default()
+            },
         };
         if !stealth_dark {
             s.snap_awake();
@@ -98,126 +74,99 @@ impl BacklightController {
     }
 
     pub fn effective_night_mode(&self) -> bool {
-        self.illumination.effective_night_mode()
+        self.profile.effective_night_mode()
     }
 
     pub fn active_percent_setting(&self) -> u8 {
-        if self.effective_night_mode() {
-            self.night_percent
-        } else {
-            self.day_percent
-        }
+        self.profile.active_percent_setting()
     }
 
     pub fn night_policy(&self) -> NightModePolicy {
-        self.illumination.policy
+        self.profile.night_policy()
     }
 
     pub fn day_percent(&self) -> u8 {
-        self.day_percent
+        self.profile.day_percent()
     }
 
     pub fn night_percent(&self) -> u8 {
-        self.night_percent
+        self.profile.night_percent()
     }
 
     pub fn night_trim_step(&self) -> Option<i8> {
-        self.night_trim_step
+        self.profile.night_trim_step()
     }
 
     pub fn auto_off_timeout_s(&self) -> u16 {
-        self.auto_off.timeout_s
+        self.blanking.auto_off_timeout_s()
     }
 
     pub fn wake_for_nav(&self) -> bool {
-        self.auto_off.wake_for_nav
+        self.blanking.wake_for_nav()
     }
 
     /// Hydrate display preferences from persisted [`HwPrefs`].
     pub fn apply_prefs(&mut self, prefs: &HwPrefs) {
-        self.illumination.policy = prefs.night_mode;
-        self.day_percent = prefs.day_pct.min(100);
-        self.night_percent = prefs.night_pct.min(100);
-        self.night_trim_step = prefs.night_trim_step.map(|s| s.clamp(-5, 5));
-        self.auto_off.timeout_s = prefs.screen_off_timeout_s;
-        self.auto_off.wake_for_nav = prefs.wake_for_nav;
-        if !self.blank_mode.is_off() && (!self.stealth_dark || self.reverse_active) {
+        self.profile.apply_prefs(prefs);
+        self.blanking.apply_prefs(prefs);
+        if self.is_display_allowed_lit() {
             self.snap_awake();
         }
     }
 
-    fn base_awake_pwm(&self) -> u16 {
-        let is_night = self.effective_night_mode();
-        let pwm = if is_night {
-            if let Some(step) = self.night_trim_step {
-                let idx = (step.clamp(-5, 5) + 5) as usize;
-                if self.reverse_active {
-                    STOCK_NIGHT_CAMERA_CURVE[idx].max(REVERSE_MIN_NIGHT_PWM)
-                } else {
-                    STOCK_NIGHT_CURVE[idx]
-                }
-            } else {
-                percent_to_stock_pwm(self.night_percent, true, self.reverse_active)
-            }
-        } else {
-            percent_to_stock_pwm(self.day_percent, false, self.reverse_active)
-        };
-        if self.reverse_active && self.stealth_dark {
-            pwm.max(PREWAKE_REVERSE_MIN_PWM)
-        } else {
-            pwm
-        }
-    }
-
     fn target_awake_pwm(&self) -> u16 {
-        let base = self.base_awake_pwm();
-        if self.reverse_active {
-            // FMVSS 111: Reverse unconditionally bypasses transient scale (100% + Reverse floor).
-            base
-        } else {
-            self.scale.apply_to_pwm(base)
-        }
-    }
-
-    fn refresh_awake_pwm_if_idle(&mut self) {
-        if !self.blank_mode.is_off()
-            && (!self.stealth_dark || self.reverse_active)
-            && !self.ramp.is_active()
-        {
-            self.current_pwm = self.target_awake_pwm();
-        }
+        self.profile
+            .target_awake_pwm(self.reverse_active, self.stealth_dark)
     }
 
     fn target_awake_pct(&self) -> u8 {
-        let pct = self.active_percent_setting();
-        if self.reverse_active {
-            pct.max(25)
-        } else {
-            pct
+        self.profile.target_awake_pct(self.reverse_active)
+    }
+
+    #[inline]
+    fn is_display_allowed_lit(&self) -> bool {
+        self.reverse_active
+            || (!self.blanking.is_off() && !self.stealth_dark && self.power_sleep.is_awake())
+    }
+
+    fn refresh_awake_pwm_if_idle(&mut self) {
+        if self.is_display_allowed_lit() && !self.ramp.is_active() {
+            self.output.pwm = self.target_awake_pwm();
         }
     }
 
     fn snap_awake(&mut self) {
         self.ramp = ScreenRamp::None;
-        self.current_pwm = self.target_awake_pwm();
-        self.current_pct = self.target_awake_pct();
-        self.scrim_alpha = 0;
+        self.output = RampSample::awake(self.target_awake_pwm(), self.target_awake_pct());
+    }
+
+    fn snap_blanked(&mut self) {
+        self.ramp = ScreenRamp::None;
+        self.output = RampSample::BLANKED;
+    }
+
+    fn arm_wake_ramp(&mut self, now_ms: u64) {
+        self.ramp = ScreenRamp::waking(now_ms, self.output);
+    }
+
+    fn arm_dim_ramp(&mut self, now_ms: u64) {
+        self.ramp = ScreenRamp::dimming(now_ms, self.output);
     }
 
     pub fn hardware_pwm(&self) -> u16 {
-        self.current_pwm
+        self.output.pwm
     }
 
     pub fn backlight_pct(&self) -> u8 {
-        self.current_pct
+        self.output.pct
     }
 
     pub fn scrim_alpha(&self) -> u8 {
-        self.scrim_alpha
+        self.output.scrim_alpha
     }
 
     pub fn is_screen_off(&self) -> bool {
-        self.blank_mode.is_off() || (self.stealth_dark && !self.reverse_active)
+        self.blanking.is_off() || (self.stealth_dark && !self.reverse_active)
     }
 
     pub fn is_reverse_override(&self) -> bool {
@@ -225,21 +174,101 @@ impl BacklightController {
     }
 
     pub fn dimmer_level(&self) -> u8 {
-        self.illumination.dimmer_level
+        self.profile.dimmer_level()
     }
 
     /// Instantaneous transient backlight scale in thousandths of a percent (`0..=100_000`).
     pub fn transient_scale_x1000(&self) -> u32 {
-        self.scale.cur_x1000()
+        self.profile.transient_scale_x1000()
     }
 
     /// Target transient backlight scale percentage (`0..=100`).
     pub fn transient_scale_target_pct(&self) -> u8 {
-        self.scale.target_pct()
+        self.profile.transient_scale_target_pct()
+    }
+
+    /// True while a graceful ACC-OFF / dark `PowerHold` LVDS fade-out is actively descending
+    /// toward `0` (before `SleepMode(6)` asserts). Always `false` during FMVSS 111 Reverse.
+    pub fn is_power_sleep_fading_out(&self) -> bool {
+        !self.reverse_active && self.power_sleep.is_fading_out()
+    }
+
+    /// True while hardware PWM has reached `0` and `mzd-lvds` is completing `SleepMode(6)`.
+    pub fn is_power_sleep_settling(&self) -> bool {
+        !self.reverse_active && self.power_sleep.is_settling()
+    }
+
+    /// True while either `FadingOut` or `SettlingSleep` is active outside Reverse.
+    pub fn is_power_sleep_busy(&self) -> bool {
+        !self.reverse_active && self.power_sleep.is_busy()
+    }
+
+    /// Arm or continue a graceful `180 ms` perceptual fade-out followed by `30 ms` `SleepMode(6)`
+    /// settle. Returns `true` when fade or settle work remains active, or `false` when already
+    /// dark (`0 ms` fast path) or inhibited by Reverse.
+    pub fn begin_power_sleep_fade(&mut self, now_ms: u64) -> bool {
+        if self.reverse_active {
+            return false;
+        }
+        self.ramp = ScreenRamp::None;
+        if self.stealth_dark {
+            self.power_sleep = PowerSleepState::Asleep;
+            self.output.pwm = 0;
+            return false;
+        }
+        self.power_sleep.begin_fade(self.output.pwm, now_ms)
+    }
+
+    /// Immediately cut power-sleep backlight to `0` (`Asleep`) with `0 ms` delay for emergency
+    /// `LowVoltage` / `Thermal` shutdowns or final `SignalPowerdownReady`.
+    pub fn snap_power_sleep_dark(&mut self) {
+        self.power_sleep = PowerSleepState::Asleep;
+        if !self.reverse_active {
+            self.ramp = ScreenRamp::None;
+            self.output.pwm = 0;
+        }
+    }
+
+    pub fn wake_from_power_sleep(&mut self, now_ms: u64) -> bool {
+        if self.power_sleep.is_awake() {
+            return false;
+        }
+        self.power_sleep = PowerSleepState::Awake;
+        if self.reverse_active || self.stealth_dark || self.blanking.is_off() {
+            return false;
+        }
+        self.blanking.note_activity(now_ms);
+        let (target_pwm, target_pct) = (self.target_awake_pwm(), self.target_awake_pct());
+        if target_pwm == 0 {
+            self.ramp = ScreenRamp::None;
+            self.output.pwm = 0;
+        } else if self.output == RampSample::awake(target_pwm, target_pct) {
+            self.ramp = ScreenRamp::None;
+        } else {
+            self.arm_wake_ramp(now_ms);
+        }
+        true
+    }
+
+    /// Exit Door-Open Stealth Pre-Wake (`stealth_dark: true -> false`) on ACC-ON.
+    /// Honors a Guest `scale == 0%` pre-wake pin with `0` PWM; otherwise ramps over `WAKE_RAMP_MS`.
+    pub fn wake_from_stealth_dark(&mut self, now_ms: u64) {
+        self.stealth_dark = false;
+        self.power_sleep = PowerSleepState::Awake;
+        if self.reverse_active {
+            self.snap_awake();
+        } else if !self.blanking.is_off() {
+            self.blanking.note_activity(now_ms);
+            if self.target_awake_pwm() == 0 {
+                self.snap_awake();
+            } else {
+                self.arm_wake_ramp(now_ms);
+            }
+        }
     }
 
     /// Apply a strictly transient hardware backlight PWM multiplier (`0..=100%`) with optional
-    /// `easeOutCubic` ramp (`0..=3000 ms`). Never mutates user Day/Night settings or `HwPrefs`.
+    /// perceptual gamma-2.0 ramp (`0..=3000 ms`). Never mutates user Day/Night settings or `HwPrefs`.
     pub fn set_transient_scale(
         &mut self,
         scale_pct: u8,
@@ -247,14 +276,18 @@ impl BacklightController {
         now_ms: u64,
         modeset_ready: bool,
     ) {
-        self.scale.set(scale_pct, ramp_ms, now_ms, modeset_ready);
+        self.profile
+            .set_transient_scale(scale_pct, ramp_ms, now_ms, modeset_ready);
         self.refresh_awake_pwm_if_idle();
     }
 
     /// Called strictly when `CmdGuestReady` unlocks DRM/LVDS modeset so any pre-ready
     /// `CmdSetBacklightScale` starts its smooth `0 -> target` ramp right at Frame 0 reveal.
     pub fn on_display_modeset_ready(&mut self, now_ms: u64) {
-        if self.scale.on_modeset_ready(self.reverse_active, now_ms) {
+        if self
+            .profile
+            .on_display_modeset_ready(self.reverse_active, now_ms)
+        {
             self.refresh_awake_pwm_if_idle();
         }
     }
@@ -262,22 +295,20 @@ impl BacklightController {
     /// Unconditionally reset transient scale back to `100%` (`ramp_ms = 0`, immediate) so Guest
     /// crash/disconnect or DRM failover can NEVER strand the LCD dim or dark.
     pub fn reset_transient_scale(&mut self) -> bool {
-        let prev_pwm = self.current_pwm;
-        let had_non_default = self.scale.reset();
+        let prev_pwm = self.output.pwm;
+        let had_non_default = self.profile.reset_transient_scale();
         self.refresh_awake_pwm_if_idle();
-        had_non_default || prev_pwm != self.current_pwm
+        had_non_default || prev_pwm != self.output.pwm
     }
 
     pub fn set_stealth_dark(&mut self, dark: bool) {
         self.stealth_dark = dark;
+        self.power_sleep = PowerSleepState::Awake;
         if self.reverse_active {
             self.snap_awake();
         } else if dark {
-            self.ramp = ScreenRamp::None;
-            self.current_pwm = 0;
-            self.current_pct = 0;
-            self.scrim_alpha = 255;
-        } else if !self.blank_mode.is_off() {
+            self.snap_blanked();
+        } else if !self.blanking.is_off() {
             self.snap_awake();
         }
     }
@@ -289,15 +320,18 @@ impl BacklightController {
         }
         self.reverse_active = engaged;
         if engaged {
-            self.last_wake = Some("reverse");
+            if self.power_sleep.is_busy() {
+                self.power_sleep = PowerSleepState::Asleep;
+            }
+            self.blanking.record_reverse_wake();
             self.snap_awake();
-        } else if self.stealth_dark || self.blank_mode.is_off() {
+        } else if self.stealth_dark || self.blanking.is_off() {
+            self.snap_blanked();
+        } else if !self.power_sleep.is_awake() {
             self.ramp = ScreenRamp::None;
-            self.current_pwm = 0;
-            self.current_pct = 0;
-            self.scrim_alpha = 255;
+            self.output.pwm = 0;
         } else {
-            self.last_activity_ms = now_ms;
+            self.blanking.note_activity(now_ms);
             self.snap_awake();
         }
         true
@@ -305,15 +339,9 @@ impl BacklightController {
 
     /// Set normalized brightness `0..=100` for the current Day/Night regime.
     pub fn set_percent(&mut self, percent: u8, now_ms: u64) {
-        let clamped = percent.min(100);
-        if self.effective_night_mode() {
-            self.night_percent = clamped;
-            self.night_trim_step = None;
-        } else {
-            self.day_percent = clamped;
-        }
-        self.last_activity_ms = now_ms;
-        if !self.blank_mode.is_off() && (!self.stealth_dark || self.reverse_active) {
+        self.profile.set_percent(percent);
+        self.blanking.note_activity(now_ms);
+        if self.is_display_allowed_lit() {
             self.snap_awake();
         }
     }
@@ -331,101 +359,100 @@ impl BacklightController {
     /// Set dedicated Stock `74.00.324A` Night brightness trim step (`-5..=+5`, `STOCK_NIGHT_CURVE`)
     /// without altering the Day brightness setting.
     pub fn set_night_trim_step(&mut self, step: i8, now_ms: u64) {
-        let clamped = step.clamp(-5, 5);
-        self.night_trim_step = Some(clamped);
-        self.night_percent = stock_step_to_percent(clamped);
-        self.last_activity_ms = now_ms;
-        if self.effective_night_mode()
-            && !self.blank_mode.is_off()
-            && (!self.stealth_dark || self.reverse_active)
-        {
+        self.profile.set_night_trim_step(step);
+        self.blanking.note_activity(now_ms);
+        if self.effective_night_mode() && self.is_display_allowed_lit() {
             self.snap_awake();
         }
     }
 
-    fn apply_effective_night_transition(&mut self, prev_pwm: u16, now_ms: u64) {
-        if !self.reverse_active && !self.stealth_dark && !self.blank_mode.is_off() {
-            let new_base = self.base_awake_pwm();
-            self.scale
-                .reanchor_for_base_change(prev_pwm, new_base, now_ms);
+    fn apply_effective_night_transition(
+        &mut self,
+        prev_pwm: u16,
+        preserve_wake_ramp: bool,
+        now_ms: u64,
+    ) {
+        if preserve_wake_ramp && !self.reverse_active && self.ramp.is_waking() {
+            self.arm_wake_ramp(now_ms);
+            return;
+        }
+        if !self.reverse_active && self.is_display_allowed_lit() {
+            self.profile.reanchor_for_base_change(
+                prev_pwm,
+                self.reverse_active,
+                self.stealth_dark,
+                now_ms,
+            );
         }
         self.snap_awake();
     }
 
-    pub fn set_night_policy(&mut self, policy: NightModePolicy, now_ms: u64) {
-        self.scale.advance(now_ms);
-        self.refresh_awake_pwm_if_idle();
-        let was_night = self.effective_night_mode();
-        let prev_pwm = self.current_pwm;
-        self.illumination.policy = policy;
-        let is_night = self.effective_night_mode();
-        if was_night && !is_night && self.blank_mode.is_off() && !self.stealth_dark {
+    fn apply_illumination_delta(
+        &mut self,
+        delta: IlluminationDelta,
+        prev_pwm: u16,
+        snap_unchanged: bool,
+        now_ms: u64,
+    ) -> bool {
+        if delta.was_night
+            && !delta.is_night
+            && self.blanking.is_off()
+            && !self.stealth_dark
+            && self.power_sleep.is_awake()
+        {
             self.wake("daylight", now_ms);
-        } else if !self.blank_mode.is_off() && (!self.stealth_dark || self.reverse_active) {
-            if was_night != is_night {
-                self.apply_effective_night_transition(prev_pwm, now_ms);
-            } else {
+            return true;
+        }
+        let changed = delta.was_night != delta.is_night || delta.dimmer_changed;
+        if (changed || snap_unchanged) && self.is_display_allowed_lit() {
+            if delta.was_night != delta.is_night {
+                self.apply_effective_night_transition(prev_pwm, !snap_unchanged, now_ms);
+            } else if snap_unchanged {
                 self.snap_awake();
+            } else {
+                self.refresh_awake_pwm_if_idle();
             }
         }
+        changed
+    }
+
+    pub fn set_night_policy(&mut self, policy: NightModePolicy, now_ms: u64) {
+        self.profile.advance_scale(now_ms);
+        self.refresh_awake_pwm_if_idle();
+        let prev_pwm = self.output.pwm;
+        let delta = self.profile.set_night_policy(policy);
+        let _ = self.apply_illumination_delta(delta, prev_pwm, true, now_ms);
     }
 
     pub fn on_can_illumination(&mut self, night_mode: bool, dimmer_level: u8, now_ms: u64) -> bool {
-        self.scale.advance(now_ms);
-        self.refresh_awake_pwm_if_idle();
-        let old_night = self.effective_night_mode();
-        let old_dimmer = self.illumination.dimmer_level;
-        let prev_pwm = self.current_pwm;
-        self.illumination.can_night_mode = night_mode;
-        self.illumination.dimmer_level = dimmer_level;
-        let new_night = self.effective_night_mode();
-        if old_night && !new_night && self.blank_mode.is_off() && !self.stealth_dark {
-            self.wake("daylight", now_ms);
-            return true;
-        }
-        if old_night != new_night || old_dimmer != dimmer_level {
-            if !self.blank_mode.is_off() && (!self.stealth_dark || self.reverse_active) {
-                if old_night != new_night {
-                    self.apply_effective_night_transition(prev_pwm, now_ms);
-                } else {
-                    self.refresh_awake_pwm_if_idle();
-                }
+        if self.profile.will_flip_can_night(night_mode) && self.is_display_allowed_lit() {
+            self.profile.advance_scale(now_ms);
+            if self.ramp.is_waking() {
+                self.advance_ramp_step(now_ms);
             }
-            return true;
+            self.refresh_awake_pwm_if_idle();
         }
-        false
+        let prev_pwm = self.output.pwm;
+        let delta = self.profile.set_can_illumination(night_mode, dimmer_level);
+        self.apply_illumination_delta(delta, prev_pwm, false, now_ms)
     }
 
     /// Update the reported instrument-cluster dimmer level (`0..=100` from HEC `0x0118`)
     /// without altering the authoritative CAN day/night state (`0x00E0`).
     pub fn on_can_dimmer_level(&mut self, dimmer_level: u8) -> bool {
-        if self.illumination.dimmer_level == dimmer_level {
-            return false;
-        }
-        self.illumination.dimmer_level = dimmer_level;
-        true
+        self.profile.set_can_dimmer_level(dimmer_level)
     }
 
     pub fn set_screen_off(&mut self, off: bool, now_ms: u64) {
         if self.reverse_active {
             // FMVSS 111: screen-off is recorded for post-Reverse, never darkens Reverse.
-            self.blank_mode = if off {
-                ScreenBlankMode::ManualOff
-            } else {
-                ScreenBlankMode::Awake
-            };
+            self.blanking.set_manual_mode_for_reverse(off);
             return;
         }
         if off {
-            let was_off = self.blank_mode.is_off();
-            self.blank_mode = ScreenBlankMode::ManualOff;
-            if !was_off {
-                self.ramp = ScreenRamp::DimmingToOff {
-                    start_ms: now_ms,
-                    start_pwm: self.current_pwm,
-                    start_pct: self.current_pct,
-                    start_scrim: self.scrim_alpha,
-                };
+            if self.blanking.enter_manual_off() && !self.stealth_dark && self.power_sleep.is_awake()
+            {
+                self.arm_dim_ramp(now_ms);
             }
         } else {
             self.wake("manual", now_ms);
@@ -433,24 +460,21 @@ impl BacklightController {
     }
 
     pub fn set_auto_screen_off(&mut self, timeout_s: u16, wake_for_nav: Option<bool>, now_ms: u64) {
-        self.auto_off.timeout_s = timeout_s;
-        if let Some(w) = wake_for_nav {
-            self.auto_off.wake_for_nav = w;
-        }
-        self.last_activity_ms = now_ms;
+        self.blanking
+            .set_auto_screen_off(timeout_s, wake_for_nav, now_ms);
     }
 
     /// Notify of user physical input (Commander/Touch). Returns `true` if the event was
     /// consumed solely to wake a sleeping/fading screen (never consumed during Reverse).
     pub fn on_user_input(&mut self, reason: &'static str, now_ms: u64) -> bool {
-        self.last_activity_ms = now_ms;
+        self.blanking.note_activity(now_ms);
         if self.reverse_active {
             return false;
         }
-        if self.stealth_dark {
+        if self.stealth_dark || !self.power_sleep.is_awake() {
             return true;
         }
-        if self.blank_mode.is_off() || self.ramp.is_dimming() {
+        if self.blanking.is_off() || self.ramp.is_dimming() {
             self.wake(reason, now_ms);
             return true;
         }
@@ -459,7 +483,11 @@ impl BacklightController {
 
     /// Wake screen cleanly when ACC transitions OFF -> ON if dimmed/blanked during ACC-OFF hold.
     pub fn on_acc_on(&mut self, now_ms: u64) -> bool {
-        if self.blank_mode.is_off() && !self.stealth_dark && !self.reverse_active {
+        if self.blanking.is_off()
+            && !self.stealth_dark
+            && !self.reverse_active
+            && self.power_sleep.is_awake()
+        {
             self.wake("acc_on", now_ms);
             return true;
         }
@@ -468,7 +496,7 @@ impl BacklightController {
 
     /// Reset nav-wake edge tracking when active turn-by-turn guidance clears.
     pub fn on_nav_cleared(&mut self) {
-        self.nav_wake.clear();
+        self.blanking.clear_nav();
     }
 
     /// Approach-gated nav wake and mid-turn keep-awake:
@@ -478,42 +506,29 @@ impl BacklightController {
     ///   `"rerouting"` / `"arrived"` edges, and refreshes activity while awake during an
     ///   approaching turn so the display does not auto-dim mid-intersection.
     pub fn on_nav_maneuver(&mut self, maneuver: &str, distance_m: u32, now_ms: u64) -> bool {
-        let approaching = self.nav_wake.evaluate(maneuver, distance_m);
-        if !approaching || !self.auto_off.wake_for_nav || self.stealth_dark || self.reverse_active {
-            return false;
+        let can_wake = !self.stealth_dark && self.power_sleep.is_awake() && !self.reverse_active;
+        if self
+            .blanking
+            .evaluate_nav_wake(maneuver, distance_m, can_wake, now_ms)
+        {
+            self.wake("nav", now_ms);
+            return true;
         }
-        match self.blank_mode {
-            ScreenBlankMode::AutoOff => {
-                self.wake("nav", now_ms);
-                true
-            }
-            ScreenBlankMode::Awake => {
-                self.last_activity_ms = now_ms;
-                false
-            }
-            ScreenBlankMode::ManualOff => false,
-        }
+        false
     }
 
     fn wake(&mut self, reason: &'static str, now_ms: u64) {
-        self.blank_mode = ScreenBlankMode::Awake;
-        self.last_activity_ms = now_ms;
-        self.last_wake = Some(reason);
-        if self.stealth_dark && !self.reverse_active {
+        self.blanking.record_wake(reason, now_ms);
+        if (self.stealth_dark || !self.power_sleep.is_awake()) && !self.reverse_active {
             return;
         }
-        self.ramp = ScreenRamp::Waking {
-            start_ms: now_ms,
-            start_pwm: self.current_pwm,
-            start_pct: self.current_pct,
-            start_scrim: self.scrim_alpha,
-        };
+        self.arm_wake_ramp(now_ms);
     }
 
-    /// Returns `true` while an active smooth ramp (screen-off dim, wake, or transient scale)
-    /// requires a 100 Hz (`10 ms`) reactor tick.
+    /// Returns `true` while an active smooth ramp (screen-off dim, wake, power-sleep fade/settle,
+    /// or transient scale) requires a 100 Hz (`10 ms`) reactor tick.
     pub fn has_active_ramp(&self) -> bool {
-        self.ramp.is_active() || self.scale.is_ramping()
+        self.ramp.is_active() || self.profile.is_scale_ramping() || self.is_power_sleep_busy()
     }
 
     /// Backwards-compatible alias for [`Self::has_active_ramp`].
@@ -521,66 +536,66 @@ impl BacklightController {
         self.has_active_ramp()
     }
 
-    /// Advance auto-screen-off timer, 100 Hz transient scale ramp, and smooth 380 ms / 300 ms ramps.
+    /// Advance auto-screen-off timer, 100 Hz transient scale, power-sleep fade, and screen ramps.
     pub fn tick(&mut self, now_ms: u64) -> bool {
         let o = self.tick_detailed(now_ms);
         o.pwm_changed || o.display_event_changed
     }
 
+    fn display_event_key(&self) -> (u8, u8, bool) {
+        (
+            self.output.pct,
+            self.output.scrim_alpha,
+            self.blanking.is_off(),
+        )
+    }
+
     /// Detailed tick separating silent 100 Hz hardware PWM updates from `HalEvent::Display` changes.
     pub fn tick_detailed(&mut self, now_ms: u64) -> BacklightTickOutcome {
-        let prev_pwm = self.current_pwm;
-        let prev_display = (self.current_pct, self.scrim_alpha, self.blank_mode.is_off());
+        let prev_pwm = self.output.pwm;
+        let prev_display = self.display_event_key();
 
-        self.scale.advance(now_ms);
+        self.profile.advance_scale(now_ms);
         self.refresh_awake_pwm_if_idle();
 
-        if !self.reverse_active
-            && !self.stealth_dark
-            && !self.blank_mode.is_off()
-            && self.effective_night_mode()
-            && self.auto_off.timeout_s > 0
-            && now_ms.saturating_sub(self.last_activity_ms)
-                >= u64::from(self.auto_off.timeout_s) * 1_000
-        {
-            self.blank_mode = ScreenBlankMode::AutoOff;
-            self.ramp = ScreenRamp::DimmingToOff {
-                start_ms: now_ms,
-                start_pwm: self.current_pwm,
-                start_pct: self.current_pct,
-                start_scrim: self.scrim_alpha,
-            };
-        }
-
-        let target_pwm = self.target_awake_pwm();
-        let target_pct = self.target_awake_pct();
-        if let Some(RampSample {
-            pwm,
-            pct,
-            scrim_alpha,
-        }) = self.ramp.advance(now_ms, target_pwm, target_pct)
-        {
-            self.current_pwm = pwm;
-            self.current_pct = pct;
-            self.scrim_alpha = scrim_alpha;
+        if !self.reverse_active && !self.power_sleep.is_awake() {
+            if let Some(pwm) = self.power_sleep.advance(now_ms) {
+                self.output.pwm = pwm;
+            }
+        } else {
+            if !self.reverse_active
+                && !self.stealth_dark
+                && self
+                    .blanking
+                    .check_auto_off_timeout(self.effective_night_mode(), now_ms)
+            {
+                self.arm_dim_ramp(now_ms);
+            }
+            self.advance_ramp_step(now_ms);
         }
 
         BacklightTickOutcome {
-            pwm_changed: prev_pwm != self.current_pwm,
-            display_event_changed: prev_display
-                != (self.current_pct, self.scrim_alpha, self.blank_mode.is_off()),
+            pwm_changed: prev_pwm != self.output.pwm,
+            display_event_changed: prev_display != self.display_event_key(),
+        }
+    }
+
+    fn advance_ramp_step(&mut self, now_ms: u64) {
+        let (target_pwm, target_pct) = (self.target_awake_pwm(), self.target_awake_pct());
+        if let Some(sample) = self.ramp.advance(now_ms, target_pwm, target_pct) {
+            self.output = sample;
         }
     }
 
     pub fn to_hal_event(&self, drm_failover: bool) -> HalEvent {
         HalEvent::Display {
-            backlight_pct: self.current_pct,
-            scrim_alpha: self.scrim_alpha,
+            backlight_pct: self.output.pct,
+            scrim_alpha: self.output.scrim_alpha,
             night_mode: self.effective_night_mode(),
             screen_off: self.is_screen_off(),
             drm_failover,
             reverse_override: self.reverse_active,
-            last_wake: self.last_wake.map(String::from),
+            last_wake: self.blanking.last_wake().map(String::from),
         }
     }
 }
@@ -593,7 +608,6 @@ fn stock_74_00_324a_curves_map_normalized_percent_verbatim() {
     assert_eq!(percent_to_stock_pwm(100, false, false), 9_800); // Stock DP5
     assert_eq!(percent_to_stock_pwm(50, true, false), 150); // Stock NP0
     assert_eq!(percent_to_stock_pwm(100, true, false), 1_500); // Stock NP5
-                                                               // Reverse camera minimum floors strictly enforced even at 0%
     assert!(percent_to_stock_pwm(0, true, true) >= REVERSE_MIN_NIGHT_PWM);
     assert!(percent_to_stock_pwm(0, false, true) >= REVERSE_MIN_DAY_PWM);
 }

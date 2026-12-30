@@ -44,6 +44,7 @@ impl LvdsAtomics {
             stealth_dark: Arc::new(AtomicBool::new(compute_lvds_sleep_dark(
                 engine.power.display_power_mode(),
                 engine.dual_rev.is_effective_reverse(),
+                engine.backlight.is_power_sleep_fading_out(),
             ))),
             wake_gen: Arc::new(AtomicU32::new(0)),
             sleep_on_stop: Arc::new(AtomicBool::new(false)),

@@ -1159,15 +1159,30 @@ fn assert_prewake_acc_wake_and_normal_cold_boot(eng: &mut MzdCoreEngine) {
     assert!(!eng.power.is_stealth_dark());
     assert!(eng.power.acc_on());
     assert!(wake_out.lvds_wake_requested);
-    assert!(eng.effective_lvds_pwm() > 0);
-    assert_eq!(wake_out.desired_pwm, Some(eng.effective_lvds_pwm()));
+    // Graceful wake starts cleanly at PWM=0 (zero 1-frame bright flash) and climbs smoothly
+    // along the perceptual gamma-2.0 curve over WAKE_RAMP_MS (340 ms).
+    assert_eq!(eng.effective_lvds_pwm(), 0);
+    assert_eq!(wake_out.desired_pwm, Some(0));
+    assert!(eng.backlight.has_active_ramp());
     assert!(wake_out.bus_tx.contains(&HwBusCommand::CameraPower(true)));
     assert_eq!(eng.snapshot(4_000).flags & MzdFlags::STEALTH_DARK, 0);
     assert_eq!(eng.snapshot(4_000).flags & MzdFlags::PREWAKE_ACTIVE, 0);
 
+    let step10 = eng.tick(4_010);
+    assert!(step10.desired_pwm.unwrap_or(0) >= crate::backlight::MIN_HW_DUTY);
+    assert!(
+        eng.effective_lvds_pwm() < 100,
+        "first 10 ms wake step must rise gently off black (got {})",
+        eng.effective_lvds_pwm()
+    );
+
     // Duplicate GPIO106 / VIP ACC ON confirmation is a clean idempotent no-op (no duplicate cold-wake).
     let dup_out = eng.on_bus_events(&[HwBusEvent::AccChanged(true)], 4_100);
     assert!(!dup_out.lvds_wake_requested);
+
+    let _ = eng.tick(4_000 + crate::backlight::WAKE_RAMP_MS);
+    assert_eq!(eng.effective_lvds_pwm(), 5_000);
+    assert!(!eng.backlight.has_active_ramp());
 
     // 2. Normal ACC-ON boot (prewake_enabled=true, init_acc_on=true): zero regression!
     let normal_cfg = EngineConfig {
@@ -1401,7 +1416,9 @@ fn cmd_set_backlight_scale_zero_flash_cold_reveal_reverse_bypass_and_disconnect_
         let pwm = eng.effective_lvds_pwm();
         assert!(pwm <= 1_400);
         if step == 190 {
-            assert!(pwm > 1_000 && pwm < 1_400);
+            // Perceptual gamma-2.0 midpoint (t=0.5) on 0 -> 1400 is 1400 * 0.25 = 350 PWM
+            // (convex perceptual ramp, eliminating the harsh bottom-end pop).
+            assert_eq!(pwm, 350);
             saw_mid = true;
         }
     }

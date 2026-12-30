@@ -785,7 +785,15 @@ fn post_drive_power_hold_stale_atod_and_calibrated_50s_wake_release_over_mzd_api
         assert!(b.server.engine.effective_lvds_pwm() > 0);
         b.tick(1_000 + ACC_OFF_DEBOUNCE_MS);
         assert_eq!(b.server.engine.power.power_phase(), PowerPhase::PowerHold);
+        assert!(b.server.engine.backlight.is_power_sleep_fading_out());
+        b.tick(1_000 + ACC_OFF_DEBOUNCE_MS + mzdd_core::backlight::POWER_SLEEP_FADE_MS);
         assert_eq!(b.server.engine.effective_lvds_pwm(), 0);
+        b.tick(
+            1_000
+                + ACC_OFF_DEBOUNCE_MS
+                + mzdd_core::backlight::POWER_SLEEP_FADE_MS
+                + mzdd_core::backlight::POWER_SLEEP_SETTLE_MS,
+        );
         let _ = b.drain_hal_events();
 
         // Feed fresh 12.6 V every 10 s: still holding at 46 s (> 45 s uncalibrated cap)!

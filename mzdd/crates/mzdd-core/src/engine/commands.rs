@@ -388,10 +388,7 @@ impl MzdCoreEngine {
             Ok(acts) => {
                 self.apply_power_actions(acts, now_ms, out);
                 if prev_display_mode.is_awake() && !self.power.display_power_mode().is_awake() {
-                    out.desired_pwm = Some(self.effective_lvds_pwm());
-                    self.clear_hud_for_safety("power_sleep", now_ms, out);
-                    self.hud_tx.on_power_sleep();
-                    self.sync_camera_power(now_ms, out);
+                    self.on_display_power_sleep(now_ms, out);
                 }
                 out.hal_events.push(self.power.to_hal_event(now_ms));
                 ok_ack("power hold updated", false)

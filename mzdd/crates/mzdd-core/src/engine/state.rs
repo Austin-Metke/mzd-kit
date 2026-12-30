@@ -288,13 +288,14 @@ impl MzdCoreEngine {
     /// `<= 20 ms` while a cooperative `EvtYieldDrmMaster` / post-ACC TAU wake / deadline is armed
     /// (clamped to the shorter of ramp cadence and earliest deadline), `100 ms` when idle.
     pub fn next_poll_timeout_ms(&self, now_ms: u64) -> i32 {
-        let mut base: i32 = if self.power.awaiting_quiesce_flush() {
-            5
-        } else if self.backlight.has_active_ramp() {
-            10
-        } else {
-            100
-        };
+        let mut base: i32 =
+            if self.power.awaiting_quiesce_flush() || self.backlight.is_power_sleep_settling() {
+                5
+            } else if self.backlight.has_active_ramp() {
+                10
+            } else {
+                100
+            };
         if let Some(deadline) = self.power.quiesce_deadline_ms() {
             base = base.min(deadline.saturating_sub(now_ms).clamp(1, 100) as i32);
         }
@@ -385,14 +386,16 @@ impl MzdCoreEngine {
     }
 
     /// Effective hardware LVDS PWM gated strictly on post-DRM modeset (`0` until `CmdGuestReady`
-    /// or `DRM_FAILOVER`, and `0` whenever `display_power_mode()` is not `Awake` (i.e. `PreWake`,
-    /// post-drive `PowerHold`, `Quiescing`, or `PoweringDown`) unless FMVSS 111 Reverse is
-    /// engaged).
+    /// or `DRM_FAILOVER`, and `0` whenever `display_power_mode()` is not `Awake` unless FMVSS 111
+    /// Reverse is engaged or an ACC-OFF / `PowerHold` graceful fade-out is actively descending).
     pub fn effective_lvds_pwm(&self) -> u16 {
         if !self.is_display_modeset_ready() {
             return 0;
         }
-        if !self.power.display_power_mode().is_awake() && !self.dual_rev.is_effective_reverse() {
+        if !self.power.display_power_mode().is_awake()
+            && !self.dual_rev.is_effective_reverse()
+            && !self.backlight.is_power_sleep_fading_out()
+        {
             return 0;
         }
         self.backlight.hardware_pwm()

@@ -49,8 +49,11 @@ impl ReactorCtx {
         // `lvds_wake_gen` bumps until strictly AFTER `server.dispatch_outputs(&mut agg)` so
         // Guests receive `EvtPower` / `EvtDisplay` ahead of Display MCU backlight wake!
         let eff_reverse = self.server.engine.dual_rev.is_effective_reverse();
-        let pre_lvds_sleep_dark =
-            compute_lvds_sleep_dark(self.server.engine.power.display_power_mode(), eff_reverse);
+        let pre_lvds_sleep_dark = compute_lvds_sleep_dark(
+            self.server.engine.power.display_power_mode(),
+            eff_reverse,
+            self.server.engine.backlight.is_power_sleep_fading_out(),
+        );
         pre_dispatch_lvds_blank(
             &self.lvds.stealth_dark,
             &self.lvds.desired_pwm,
@@ -337,6 +340,7 @@ impl ReactorCtx {
             compute_lvds_sleep_dark(
                 self.server.engine.power.display_power_mode(),
                 self.server.engine.dual_rev.is_effective_reverse(),
+                self.server.engine.backlight.is_power_sleep_fading_out(),
             ),
             Ordering::Release,
         );

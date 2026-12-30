@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Owning rear backup camera signal controller (`CameraSignalState`, persistence latch, and HAL events).
 
+use super::state::MzdCoreEngine;
 use super::types::EngineStepOutput;
+use crate::bus::HwBusCommand;
 use crate::flight::FlightRecorder;
 use mzd_protocol::{CameraSignalState, HalEvent, VideoStandard};
 
@@ -92,5 +94,26 @@ impl CameraController {
         self.standard = standard;
         self.power_good = power_good;
         out.hal_events.push(self.to_hal_event());
+    }
+}
+
+impl MzdCoreEngine {
+    pub(super) fn sync_camera_power(&mut self, now_ms: u64, out: &mut EngineStepOutput) {
+        let rev = self.dual_rev.is_effective_reverse();
+        let detected = self.cam.is_detected();
+        let camera_power_sleep = !self.power.display_power_mode().is_awake()
+            || (self.power.is_safe_shutdown_seen() && !self.power.is_safe_shutdown_pending());
+        let speed_x10 = self.telem.speed_kph_x10();
+        if let Some(en) =
+            self.cam_pwr
+                .evaluate(now_ms, rev, camera_power_sleep, detected, speed_x10)
+        {
+            self.flight.record(
+                now_ms,
+                "camera",
+                &format!("power_en={en} rev={rev} detected={detected} speed_x10={speed_x10}"),
+            );
+            out.bus_tx.push(HwBusCommand::CameraPower(en));
+        }
     }
 }

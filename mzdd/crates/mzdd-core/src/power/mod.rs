@@ -111,6 +111,7 @@ pub enum PowerLifecycle {
         started_ms: u64,
         guest_acked: bool,
         flush_pending: bool,
+        fade_pending: bool,
         stealth_dark: bool,
     },
     /// `PowerdownReady` already sent to VIP and hardware power hold released.

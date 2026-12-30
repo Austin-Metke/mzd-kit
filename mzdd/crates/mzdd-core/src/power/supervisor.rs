@@ -189,6 +189,17 @@ impl PowerSupervisor {
     }
 
     #[inline]
+    pub const fn awaiting_quiesce_fade(&self) -> bool {
+        matches!(
+            self.lifecycle,
+            PowerLifecycle::Quiescing {
+                fade_pending: true,
+                ..
+            }
+        )
+    }
+
+    #[inline]
     pub const fn quiesce_deadline_ms(&self) -> Option<u64> {
         match self.lifecycle {
             PowerLifecycle::Quiescing { started_ms, .. } => {
