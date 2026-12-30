@@ -188,6 +188,21 @@ Wired live in `PROTOCOL_V1` via `EvtEnergyEconomy` (`0x001E`, opt-in `GUEST_CAP_
 
 **Fuel Economy & i-DM TX Commands:** `0x0131 [0xDD, 0x4F, 0|1]` (Reset Avg Fuel), `0x012F` (`[0xDD, 0x76, 0x01, 0xDD, 0x80, 0..=2]` HEC customize or 3 B `[0xDD, 0x80, 0..=2]`, Sync Trip A & Avg Fuel), `0x012F` (`[0xDD, 0x76, 0x01, 0xDD, 0x7F, 0..=2]` or 3 B `[0xDD, 0x7F, 0..=2]`, i-DM Cluster LED Bar), `0x0131 [0xDD, 0x49, driver 0..=5, 0xFF, 0xFF, 0xFF]` (Driver ID reliable delivery), `0x0132 [0xFE, 0xAF, score 0..=50, 0xFF×5]` (Post i-DM score to HEC).
 
+### 5.1 Empirical i-ELOOP Two-Stage Behavior & 12V Battery Telemetry
+
+Live multi-drive vehicle captures show that i-ELOOP operates in two distinct electrical stages governed by 12V battery state of charge, with an important deceleration fuel cut-off (DFCO) reporting subtlety in Stage 1:
+
+1. **Stage 1 (Direct-Connect Bypass Closed: `0x0153 DirCnnctRlyCtl = 1`, `DcdcSocChrgOver_U_Rq = 17` / low 12V SOC):**
+   - The EDLC supercapacitor is physically bypassed; `0x0112 CapaSOC` rests around `35..=38%` (`1 LSB` = `1.72%` of the `[36..=94]` usable span, producing `36 <-> 37` parked/bypassed quantization flaps).
+   - The alternator holds a steady `~14.2 to 14.5 V` (`DcdcOut_U_Rq = 158..=180`, `0x0123 0xC000 p[7]` measured `14.25 to 14.50 V`) across both cruise and deceleration, supplying cabin load (`0x0149 PwrCons_IEL`) plus steady constant-voltage 12V battery recharge.
+   - **DFCO reporting pitfall (empirically verified on real drives):** during deceleration fuel cut-off (`0x0107 FuelPulse` flat), the ECU still reports `0x0149 RgnGrtPwr_IEL` (`~300 to 687 W`, roughly matching cabin load and sometimes `< PwrCons_IEL`) and illuminates `0x0147 RgnPwr_Lvl_D_Actl` regen bars, even though measured bus voltage (`14.29 V` cruise vs `14.28 V` decel) and 12V `BATT_SOC` charge rate (`0x015E w2`: median `14.6 s` cruise vs `15.7 s` decel per `+0.1%` SOC) do not increase during deceleration. In Stage 1, `RgnGrtPwr_IEL` reflects fuel-cut alternator generation at existing bus voltage, NOT active EDLC capture or boosted 12V surge charging.
+2. **Stage 2 (Active EDLC Supercapacitor: `0x0153 DirCnnctRlyCtl = 0`, `DcdcSocChrgOver_U_Rq = 31`):**
+   - Engages once 12V SOC recovers (`~65.5%+` observed); `DcdcOut_U_Rq` steps down (`~156..=158`) as the DC-DC converter regulates the 12V rail from the EDLC.
+   - Deceleration captures true high-power bursts (`0x0149 RgnGrtPwr_IEL = 1,000 to 2,827 W`, `+750 to +2,400 W` above cabin load), visibly charging `0x0112 CapaSOC` (`40% -> 94%`), followed by `0x0147 CapToElc_B_Actl = 1` capacitor-supplied cabin load.
+3. **12V Battery / IBS Signals Observed vs Verified Absent on Gen-1 VIP SPI:**
+   - **Present:** `0x015E` (`mask=0x01`, `9 B`, `w2 = u16 LE p[5..=6]`) = `BATT_SOC` (`0.1%/LSB`, `0..=1000`, updating on every `0.1%` tick every `~3.8 to 18 s` while charging; paired with `0x0123 0xBF00 p[6]` at `0.5%/LSB`); `0x015E` (`mask=0x01`, `w1 = u16 LE p[3..=4]`) = monotonic cumulative Ah throughput (`~1 Ah/LSB`); `0x015F` (`mask=0x01`, `w1 = u16 LE p[3..=4]`) = rested open-circuit voltage OCV (`mV`); `0x015F` (`mask=0x01`, `w2 = u16 LE p[5..=6]`) = battery temperature candidate; `0x0123 0xC000 p[7]` = CMU supply voltage (`250 mV/LSB`) alongside calibrated ATOD ADC `battery_mv`.
+   - **Verified absent on Gen-1 VIP SPI:** no fast instantaneous signed 12V battery current (`I_batt` in Amps) exists on any Gen-1 VIP SPI frame across the 31-drive live corpus (`0x015D`, `0x016B`, and `0x014E` remain constant; `0x017B` carries a `0/1` flag; `0x0117` reports ignition-off soak time).
+
 ---
 
 ## 6. Maintenance, Flexible Oil Life & Warning Bitmap (`0x011E`, `0x0121`, `0x0143`, `0x0157`, `0x0106`, `0x0131`, `0x0145`, `0x017E`)
