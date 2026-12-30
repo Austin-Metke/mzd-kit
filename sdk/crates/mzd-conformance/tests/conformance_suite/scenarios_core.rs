@@ -423,6 +423,34 @@ pub fn scenario_bluetooth_pairing_coex_override_and_unicast_flight_recorder(
         ctx,
     );
     assert!(!shm.read().is_bt_pairing_active(), "[{ctx}]");
+
+    // 1b. CmdEvictWifiSta accepts AP client IPv4 (192.168.100.100..=200) and 0.0.0.0 clear-all,
+    //     and rejects gateway/non-AP IPv4 fail-closed with BadRequest.
+    send_cmd_expect(
+        &mut guest,
+        6,
+        HalCommand::EvictWifiSta {
+            ipv4: [192, 168, 100, 103],
+        },
+        AckStatus::Ok,
+        ctx,
+    );
+    send_cmd_expect(
+        &mut guest,
+        7,
+        HalCommand::EvictWifiSta { ipv4: [0, 0, 0, 0] },
+        AckStatus::Ok,
+        ctx,
+    );
+    send_cmd_expect(
+        &mut guest,
+        8,
+        HalCommand::EvictWifiSta {
+            ipv4: [192, 168, 100, 1],
+        },
+        AckStatus::BadRequest,
+        ctx,
+    );
     while matches!(guest.try_recv(), Ok(Some(_))) {}
 
     // 2. Secondary diagnostic utility client pulls unicast flight recorder BEFORE Ack::Ok,

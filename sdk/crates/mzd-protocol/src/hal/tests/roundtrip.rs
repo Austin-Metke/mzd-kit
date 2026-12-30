@@ -456,6 +456,14 @@ fn roundtrip_hal_commands_bluetooth_power_and_lifecycle() {
                 wifi_priority: true,
             },
         ),
+        cmd_frame(
+            134,
+            true,
+            HalCommand::EvictWifiSta {
+                ipv4: [192, 168, 100, 103],
+            },
+        ),
+        cmd_frame(135, true, HalCommand::EvictWifiSta { ipv4: [0, 0, 0, 0] }),
         cmd_frame(26, true, HalCommand::PowerHold { hold: true }),
         cmd_frame(
             27,
@@ -669,5 +677,23 @@ fn roundtrip_sim_inject_commands_part2() {
 
     for frame in frames {
         roundtrip(frame);
+    }
+
+    // Truncated CmdEvictWifiSta payloads (0..=3 B) must fail closed with ProtocolError::Truncated.
+    for short_len in [0usize, 1, 3] {
+        let payload = vec![0u8; short_len];
+        let wire = super::super::codec_frame::finish_frame(
+            HalOpcode::CmdEvictWifiSta,
+            HalFlags::CMD | HalFlags::WANT_ACK,
+            0,
+            77,
+            &payload,
+        )
+        .expect("header framing succeeds");
+        let err = HalFrame::decode(&wire).expect_err("truncated CmdEvictWifiSta must fail");
+        assert!(
+            matches!(err, ProtocolError::Truncated),
+            "expected Truncated for len={short_len}, got {err:?}"
+        );
     }
 }

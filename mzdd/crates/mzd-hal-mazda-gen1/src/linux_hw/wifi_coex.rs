@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TI WL1285Q SoftGemini BT/Wi-Fi coex sysfs writer and displaced idle Wi-Fi STA eviction worker.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
@@ -8,8 +9,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Primary Mazda Connect Gen-1 TI WL1285Q SoftGemini BT/Wi-Fi coex sysfs control node.
@@ -121,7 +121,12 @@ pub fn is_valid_wifi_sta_mac(mac: &str) -> bool {
             return false;
         }
     }
-    !mac.eq_ignore_ascii_case("00:00:00:00:00:00") && !mac.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff")
+    let Ok(first_octet) = u8::from_str_radix(&mac[0..2], 16) else {
+        return false;
+    };
+    (first_octet & 1) == 0
+        && !mac.eq_ignore_ascii_case("00:00:00:00:00:00")
+        && !mac.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff")
 }
 
 /// Parsed per-station snapshot from `/usr/bin/iw dev <iface> station dump`.
@@ -188,13 +193,15 @@ pub fn parse_iw_station_dump(output: &str) -> Vec<WifiStationInfo> {
 /// Select displaced idle Wi-Fi STAs to evict from an isolated local AP (`wlan0`).
 ///
 /// Safety invariants:
-/// - Never evicts when `< 2` STAs are associated (solo phone is strictly untouched).
+/// - Never evicts when `< 2` STAs are associated (solo peer is strictly untouched).
 /// - Never evicts unless at least one STA is actively streaming (`inactive_ms <= active_ceiling_ms`).
-/// - Evicts only OTHER STAs whose explicitly reported `inactive_ms >= idle_threshold_ms`.
-pub fn select_idle_wifi_stas_to_evict(
+/// - Evicts only OTHER STAs whose explicitly reported `inactive_ms >= idle_threshold_ms` and
+///   whose MAC is not listed in `protected_macs` (active `:80` HTTP / `:22` SSH peers).
+pub fn select_idle_wifi_stas_to_evict_excluding(
     stations: &[WifiStationInfo],
     idle_threshold_ms: u64,
     active_ceiling_ms: u64,
+    protected_macs: &BTreeSet<String>,
 ) -> Vec<String> {
     if stations.len() < 2 {
         return Vec::new();
@@ -221,9 +228,37 @@ pub fn select_idle_wifi_stas_to_evict(
         .iter()
         .enumerate()
         .filter(|(i, s)| {
-            *i != active_idx && s.inactive_ms.is_some_and(|ms| ms >= idle_threshold_ms)
+            *i != active_idx
+                && !protected_macs.contains(&s.mac)
+                && s.inactive_ms.is_some_and(|ms| ms >= idle_threshold_ms)
         })
         .map(|(_, s)| s.mac.clone())
+        .collect()
+}
+
+/// Backwards-compatible wrapper with an empty protected-MAC set.
+pub fn select_idle_wifi_stas_to_evict(
+    stations: &[WifiStationInfo],
+    idle_threshold_ms: u64,
+    active_ceiling_ms: u64,
+) -> Vec<String> {
+    select_idle_wifi_stas_to_evict_excluding(
+        stations,
+        idle_threshold_ms,
+        active_ceiling_ms,
+        &BTreeSet::new(),
+    )
+}
+
+/// Select every associated local AP STA except peers in `protected_macs` (active `:80`/`:22` TCP).
+pub fn select_all_non_service_wifi_stas_to_evict(
+    stations: &[WifiStationInfo],
+    protected_macs: &BTreeSet<String>,
+) -> Vec<String> {
+    stations
+        .iter()
+        .filter(|s| !protected_macs.contains(&s.mac))
+        .map(|s| s.mac.clone())
         .collect()
 }
 
@@ -232,6 +267,12 @@ impl Drop for EphemeralSockCleanup {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
+}
+
+/// Returns `true` iff `ctrl_sock` exists as a regular non-symlink UNIX socket (live AP active).
+pub fn is_live_hostapd_ctrl_sock(ctrl_sock: &Path) -> bool {
+    fs::symlink_metadata(ctrl_sock)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_socket())
 }
 
 /// Evict a single MAC via `hostapd`'s UNIX `SOCK_DGRAM` control socket (`DEAUTHENTICATE <mac> reason=4`).
@@ -283,7 +324,7 @@ pub fn hostapd_deauth_sta(ctrl_sock: &Path, mac: &str) -> io::Result<()> {
     }
 }
 
-fn iw_del_wifi_sta(iface: &str, mac: &str) -> bool {
+pub(super) fn iw_del_wifi_sta(iface: &str, mac: &str) -> bool {
     if !is_valid_wifi_sta_mac(mac) {
         return false;
     }
@@ -293,9 +334,7 @@ fn iw_del_wifi_sta(iface: &str, mac: &str) -> bool {
         .is_ok_and(|st| st.success())
 }
 
-/// Inspect `wlan0` STAs and evict any displaced idle peer(s) while an active peer is streaming.
-/// Uses `hostapd` `DEAUTHENTICATE <mac> reason=4` first, falling back to `iw dev <iface> station del`.
-pub fn evict_idle_wifi_stas(iface: &str, ctrl_sock: &Path) -> Vec<String> {
+pub(super) fn dump_wifi_stations(iface: &str) -> Vec<WifiStationInfo> {
     let Ok(out) = Command::new("/usr/bin/iw")
         .args(["dev", iface, "station", "dump"])
         .output()
@@ -305,111 +344,5 @@ pub fn evict_idle_wifi_stas(iface: &str, ctrl_sock: &Path) -> Vec<String> {
     if !out.status.success() {
         return Vec::new();
     }
-    let dump = String::from_utf8_lossy(&out.stdout);
-    let stations = parse_iw_station_dump(&dump);
-    let targets = select_idle_wifi_stas_to_evict(
-        &stations,
-        IDLE_STA_EVICT_THRESHOLD_MS,
-        ACTIVE_STA_CEILING_MS,
-    );
-    let mut evicted = Vec::new();
-    for mac in targets {
-        if hostapd_deauth_sta(ctrl_sock, &mac).is_ok() || iw_del_wifi_sta(iface, &mac) {
-            evicted.push(mac);
-        }
-    }
-    evicted
-}
-
-#[derive(Default)]
-struct WifiStaCleanerState {
-    sweep_requested: bool,
-    stop: bool,
-    evicted: Vec<String>,
-}
-
-/// Non-blocking single-thread background sweeper that evicts displaced idle STAs on `wlan0`
-/// without ever stalling `mzdd`'s 200 Hz VIP/GPIO/input reactor.
-pub struct AsyncWifiStaCleaner {
-    shared: Arc<(Mutex<WifiStaCleanerState>, Condvar)>,
-}
-
-impl AsyncWifiStaCleaner {
-    pub fn spawn_default() -> Self {
-        Self::spawn(
-            WIFI_AP_IFACE.to_string(),
-            PathBuf::from(HOSTAPD_WLAN0_CTRL_SOCK),
-        )
-    }
-
-    pub fn spawn(iface: String, ctrl_sock: PathBuf) -> Self {
-        let shared = Arc::new((Mutex::new(WifiStaCleanerState::default()), Condvar::new()));
-        let bg = Arc::clone(&shared);
-        if let Err(e) = thread::Builder::new()
-            .name("mzd-wifi-sta".into())
-            .spawn(move || {
-                let (lock, cvar) = &*bg;
-                loop {
-                    {
-                        let Ok(mut g) = lock.lock() else { return };
-                        while !g.sweep_requested && !g.stop {
-                            let Ok(next) = cvar.wait(g) else { return };
-                            g = next;
-                        }
-                        if g.stop {
-                            return;
-                        }
-                        g.sweep_requested = false;
-                    }
-                    let evicted = evict_idle_wifi_stas(&iface, &ctrl_sock);
-                    if !evicted.is_empty() {
-                        for mac in &evicted {
-                            eprintln!(
-                                "mzdd: evicted displaced idle Wi-Fi STA {mac} on {iface} (dual-STA PS guard)"
-                            );
-                        }
-                        if let Ok(mut g) = lock.lock() {
-                            const MAX_QUEUED: usize = 16;
-                            for mac in evicted {
-                                if g.evicted.len() < MAX_QUEUED {
-                                    g.evicted.push(mac);
-                                }
-                            }
-                        }
-                    }
-                }
-            })
-        {
-            eprintln!("mzd-wifi-sta: failed to spawn Wi-Fi STA cleaner thread: {e}");
-        }
-        Self { shared }
-    }
-
-    /// Wake the background cleaner thread (O(1), non-blocking; coalesces back-to-back requests).
-    pub fn request_sweep(&self) {
-        let (lock, cvar) = &*self.shared;
-        if let Ok(mut g) = lock.lock() {
-            g.sweep_requested = true;
-            cvar.notify_one();
-        }
-    }
-
-    /// Drain recently evicted MACs for `mzdd` flight-recorder logging (O(1) when empty).
-    pub fn drain_evicted(&self) -> Vec<String> {
-        let (lock, _) = &*self.shared;
-        match lock.try_lock() {
-            Ok(mut g) if !g.evicted.is_empty() => std::mem::take(&mut g.evicted),
-            _ => Vec::new(),
-        }
-    }
-}
-
-impl Drop for AsyncWifiStaCleaner {
-    fn drop(&mut self) {
-        let (lock, cvar) = &*self.shared;
-        if let Ok(mut g) = lock.lock() {
-            g.stop = true;
-            cvar.notify_one();
-        }
-    }
+    parse_iw_station_dump(&String::from_utf8_lossy(&out.stdout))
 }

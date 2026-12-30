@@ -910,6 +910,7 @@ pub enum HalOpcode {
     CmdBtForget = 0x0155,
     CmdBtClearAll = 0x0156,
     CmdSetRadioCoex = 0x0157,
+    CmdEvictWifiSta = 0x0158,
     CmdPowerHold = 0x0160,
     CmdGuestReady = 0x0161,
     CmdPowerdownReady = 0x0162,
@@ -2288,6 +2289,8 @@ pub enum HalCommand {
     BtForget { address: String },
     BtClearAll,
     SetRadioCoex { wifi_priority: bool },
+    /// Local AP (`wlan0`) STA eviction (`0x0158`): client IPv4 `192.168.100.100..=200`, or `0.0.0.0` for all non-service STAs.
+    EvictWifiSta { ipv4: [u8; 4] },
     PowerHold { hold: bool },
     GuestReady { caps: u32 },
     PowerdownReady,

@@ -70,6 +70,18 @@ fn cli_parses_standard_commands_and_negative_values() {
             wifi_priority: true,
         },
     );
+    assert_cmd(
+        &["evict-wifi-sta", "192.168.100.103"],
+        HalCommand::EvictWifiSta {
+            ipv4: [192, 168, 100, 103],
+        },
+    );
+    assert_cmd(
+        &["evict-wifi-sta", "all"],
+        HalCommand::EvictWifiSta { ipv4: [0, 0, 0, 0] },
+    );
+    assert!(parse_args(&svec(&["evict-wifi-sta"])).is_err());
+    assert!(parse_args(&svec(&["evict-wifi-sta", "not-an-ip"])).is_err());
     assert_eq!(parse_args(&svec(&["diag"])).unwrap().action, Action::Diag);
     assert_cmd(
         &["theme", "night"],

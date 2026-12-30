@@ -235,6 +235,9 @@ pub struct EngineStepOutput {
     pub persistence: StepPersistence,
     pub healthy_file_state: Option<bool>,
     pub radio_coex_wifi_priority: Option<bool>,
+    /// Queued local AP (`wlan0`) STA eviction targets (`[0,0,0,0]` = all non-service STAs,
+    /// `192.168.100.100..=200` = targeted AP client IPv4).
+    pub wifi_sta_evicts: Vec<[u8; 4]>,
     pub evict_guest_pid: Option<libc::pid_t>,
     pub lifecycle_request: Option<LifecycleRequest>,
     /// 1-byte ASCII Commander tokens (`+`/`-`/`u`/`d`/`l`/`r`/`p`/`o`/`b`) forwarded to

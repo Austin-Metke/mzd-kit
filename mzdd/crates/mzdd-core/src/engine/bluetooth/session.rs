@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Typed Bluetooth [`PairingSession`] state machine and Wi-Fi/BT [`RadioCoexController`] arbiter.
 
-use super::super::types::{ok_ack, EngineStepOutput};
+use super::super::types::{err_ack, ok_ack, EngineStepOutput};
 use crate::flight::FlightRecorder;
-use mzd_protocol::HalAck;
+use mzd_protocol::{AckStatus, HalAck};
 
 #[derive(Debug, Default)]
 pub(super) enum PairingSession {
@@ -92,6 +92,41 @@ impl RadioCoexController {
         } else {
             ok_ack("radio coex updated", false)
         }
+    }
+
+    pub(in super::super) fn queue_wifi_sta_evict(
+        ipv4: [u8; 4],
+        now_ms: u64,
+        flight: &mut FlightRecorder,
+        out: &mut EngineStepOutput,
+    ) -> HalAck {
+        let is_all = ipv4 == [0, 0, 0, 0];
+        let is_ap_client =
+            ipv4[0] == 192 && ipv4[1] == 168 && ipv4[2] == 100 && (100..=200).contains(&ipv4[3]);
+        if !is_all && !is_ap_client {
+            return err_ack(
+                AckStatus::BadRequest,
+                "ipv4 must be 0.0.0.0 or 192.168.100.100..=200",
+            );
+        }
+        out.wifi_sta_evicts.push(ipv4);
+        if is_all {
+            flight.record(
+                now_ms,
+                "coex",
+                "evict wlan0 STA requested (all non-service)",
+            );
+        } else {
+            flight.record(
+                now_ms,
+                "coex",
+                &format!(
+                    "evict wlan0 STA requested (ip={}.{}.{}.{})",
+                    ipv4[0], ipv4[1], ipv4[2], ipv4[3]
+                ),
+            );
+        }
+        ok_ack("wifi sta eviction queued", false)
     }
 
     pub(super) fn sync(

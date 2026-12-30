@@ -178,6 +178,26 @@ pub(super) fn parse_coex(args: &[&str]) -> Result<HalCommand, ParseError> {
     Ok(HalCommand::SetRadioCoex { wifi_priority })
 }
 
+pub(super) fn parse_evict_wifi_sta(args: &[&str]) -> Result<HalCommand, ParseError> {
+    if args.len() != 1 {
+        return Err(err("usage: mzdctl evict-wifi-sta <ipv4|all>"));
+    }
+    let ipv4 = if args[0].eq_ignore_ascii_case("all") {
+        [0, 0, 0, 0]
+    } else {
+        args[0]
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.octets())
+            .map_err(|_| {
+                err(format!(
+                    "invalid evict-wifi-sta target '{}' (expected IPv4 or all)",
+                    args[0]
+                ))
+            })?
+    };
+    Ok(HalCommand::EvictWifiSta { ipv4 })
+}
+
 pub(super) fn parse_theme(args: &[&str]) -> Result<HalCommand, ParseError> {
     if args.len() != 1 {
         return Err(err("usage: mzdctl theme <day|night|auto>"));

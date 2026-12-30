@@ -536,6 +536,7 @@ pub fn merge_step(dst: &mut EngineStepOutput, mut src: EngineStepOutput) {
     if src.radio_coex_wifi_priority.is_some() {
         dst.radio_coex_wifi_priority = src.radio_coex_wifi_priority;
     }
+    dst.wifi_sta_evicts.append(&mut src.wifi_sta_evicts);
     if src.evict_guest_pid.is_some() {
         dst.evict_guest_pid = src.evict_guest_pid;
     }

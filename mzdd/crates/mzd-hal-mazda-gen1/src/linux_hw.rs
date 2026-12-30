@@ -11,9 +11,13 @@ mod bt_mgmt;
 mod gpio;
 mod serial_rtc;
 mod wifi_coex;
+mod wifi_sta_net;
+mod wifi_sta_worker;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wifi_sta_tests;
 
 pub use alsa::{
     AlsaControlDevice, AsyncAlsaWorker, ALSA_CONTROL_DEV, ALSA_CTL_LINE_PLAYBACK_SWITCH,
@@ -34,9 +38,25 @@ pub use serial_rtc::{
     UART3_GNSS_DEV, UART5_RDS_DEV,
 };
 pub use wifi_coex::{
-    evict_idle_wifi_stas, hostapd_deauth_sta, is_valid_wifi_sta_mac, parse_iw_station_dump,
-    select_idle_wifi_stas_to_evict, write_bt_coex_to_path, write_wl12xx_bt_coex,
-    write_wl12xx_bt_coex_cached, AsyncWifiStaCleaner, WifiStationInfo, ACTIVE_STA_CEILING_MS,
-    HOSTAPD_WLAN0_CTRL_SOCK, IDLE_STA_EVICT_THRESHOLD_MS, WIFI_AP_IFACE,
-    WL12XX_BT_COEX_DEFAULT_PATH,
+    hostapd_deauth_sta, is_live_hostapd_ctrl_sock, is_valid_wifi_sta_mac, parse_iw_station_dump,
+    select_all_non_service_wifi_stas_to_evict, select_idle_wifi_stas_to_evict,
+    select_idle_wifi_stas_to_evict_excluding, write_bt_coex_to_path, write_wl12xx_bt_coex,
+    write_wl12xx_bt_coex_cached, WifiStationInfo, ACTIVE_STA_CEILING_MS, HOSTAPD_WLAN0_CTRL_SOCK,
+    IDLE_STA_EVICT_THRESHOLD_MS, WIFI_AP_IFACE, WL12XX_BT_COEX_DEFAULT_PATH,
+};
+pub use wifi_sta_net::{
+    format_ipv4, is_clear_all_non_service_ipv4, is_valid_ap_client_ipv4, lookup_ipv4_mac_in_tables,
+    parse_ap_client_ipv4, parse_dumpleases_output, parse_proc_net_arp_for_iface,
+    parse_proc_net_tcp_service_state, parse_udhcpd_conf_static_leases,
+    read_proc_net_tcp_service_state, resolve_ap_client_mac_with_paths,
+    resolve_protected_sta_macs_from_tables, resolve_protected_sta_macs_with_paths,
+    ProcNetTcpServiceState, ProtectedStaResolution, PROC_NET_ARP_PATH, PROC_NET_TCP_PATH,
+    PROTECTED_HTTP_PORT, PROTECTED_SSH_PORT, UDHCPD_CONF_PATH, UDHCPD_LEASES_PATH,
+    WIFI_AP_CLIENT_OCTET_MAX, WIFI_AP_CLIENT_OCTET_MIN, WIFI_AP_GATEWAY_IPV4,
+    WIFI_EVICT_ALL_NON_SERVICE_IPV4,
+};
+pub use wifi_sta_worker::{
+    evict_all_non_service_wifi_stas, evict_all_non_service_wifi_stas_with, evict_idle_wifi_stas,
+    evict_idle_wifi_stas_with, evict_wifi_sta_by_ipv4, evict_wifi_sta_by_ipv4_with,
+    AsyncWifiStaCleaner, WifiStaEvictReason, WifiStaEvicted,
 };

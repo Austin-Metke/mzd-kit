@@ -558,6 +558,9 @@ impl MzdCoreEngine {
                 self.coex
                     .set_requested_wifi_priority(wifi_priority, p, t, f, o)
             }
+            C::EvictWifiSta { ipv4 } => {
+                super::bluetooth::RadioCoexController::queue_wifi_sta_evict(ipv4, t, f, o)
+            }
             C::ClaimDrmMaster => self.handle_claim_drm_master(pid, cid, t, o),
             C::DrmYielded => self.handle_drm_yielded(pid, cid, rev, t, o),
             C::GuestReady { caps } => self.handle_guest_ready(caps, pid, cid, t, o),

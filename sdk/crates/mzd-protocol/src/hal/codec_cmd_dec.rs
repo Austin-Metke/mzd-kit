@@ -244,6 +244,12 @@ pub(super) fn decode_command(op: HalOpcode, payload: &[u8]) -> Result<HalCommand
                 wifi_priority: payload[0] != 0,
             })
         }
+        HalOpcode::CmdEvictWifiSta => {
+            require_len(payload, 4)?;
+            Ok(HalCommand::EvictWifiSta {
+                ipv4: [payload[0], payload[1], payload[2], payload[3]],
+            })
+        }
         HalOpcode::CmdPowerHold => {
             require_len(payload, 4)?;
             Ok(HalCommand::PowerHold {

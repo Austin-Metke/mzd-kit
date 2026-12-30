@@ -358,6 +358,7 @@ struct mzd_input_event {
 #define MZD_OP_CMD_BT_FORGET          0x0155u
 #define MZD_OP_CMD_BT_CLEAR_ALL       0x0156u
 #define MZD_OP_CMD_SET_RADIO_COEX     0x0157u
+#define MZD_OP_CMD_EVICT_WIFI_STA     0x0158u
 #define MZD_OP_CMD_POWER_HOLD         0x0160u
 #define MZD_OP_CMD_GUEST_READY        0x0161u
 #define MZD_OP_CMD_POWERDOWN_READY    0x0162u
@@ -1345,6 +1346,10 @@ struct mzd_cmd_radio_coex {
     uint8_t _pad[3];       /* 1..4 0 */
 };
 
+struct mzd_cmd_evict_wifi_sta {
+    uint8_t ipv4[4]; /* 0..4 AP client IPv4 (192.168.100.100..=200), or 0.0.0.0 for all non-service STAs */
+};
+
 struct mzd_cmd_guest_ready {
     uint32_t caps; /* 0..4 MZD_GUEST_CAP_* (fail-safe default: 0) */
 };
@@ -1690,6 +1695,7 @@ MZD_STATIC_ASSERT(sizeof(struct mzd_cmd_set_backlight_scale) == 4, "mzd_cmd_set_
 MZD_STATIC_ASSERT(offsetof(struct mzd_cmd_set_backlight_scale, scale_pct) == 0, "scale_pct offset must be 0");
 MZD_STATIC_ASSERT(offsetof(struct mzd_cmd_set_backlight_scale, ramp_ms) == 2, "ramp_ms offset must be 2");
 MZD_STATIC_ASSERT(sizeof(struct mzd_cmd_radio_coex) == 4, "mzd_cmd_radio_coex must be 4 bytes");
+MZD_STATIC_ASSERT(sizeof(struct mzd_cmd_evict_wifi_sta) == 4, "mzd_cmd_evict_wifi_sta must be 4 bytes");
 MZD_STATIC_ASSERT(sizeof(struct mzd_cmd_guest_ready) == 4, "mzd_cmd_guest_ready must be 4 bytes");
 MZD_STATIC_ASSERT(sizeof(struct mzd_cmd_tune_radio) == 8, "mzd_cmd_tune_radio must be 8 bytes");
 MZD_STATIC_ASSERT(sizeof(struct mzd_cmd_hud_nav) == 8, "mzd_cmd_hud_nav must be 8 bytes");

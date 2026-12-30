@@ -225,6 +225,7 @@ pub(super) fn encode_command(
         HalCommand::SetRadioCoex { wifi_priority } => {
             cmd_byte(HalOpcode::CmdSetRadioCoex, f, id, u8::from(*wifi_priority))
         }
+        HalCommand::EvictWifiSta { ipv4 } => cmd_frame(HalOpcode::CmdEvictWifiSta, f, id, ipv4),
         HalCommand::PowerHold { hold } => cmd_byte(HalOpcode::CmdPowerHold, f, id, u8::from(*hold)),
         HalCommand::GuestReady { caps } => {
             cmd_frame(HalOpcode::CmdGuestReady, f, id, &caps.to_le_bytes())

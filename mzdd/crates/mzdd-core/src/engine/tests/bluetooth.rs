@@ -1259,3 +1259,49 @@ fn sim_inject_bt_ssp_tracks_ssp_active_and_bonds_on_respond_ssp() {
         } if mac == "02:00:00:00:00:AB" && name == "Injected Phone"
     )));
 }
+
+#[test]
+fn cmd_evict_wifi_sta_validates_ap_client_range_and_queues_async_evictions() {
+    let mut eng = MzdCoreEngine::new(EngineConfig::default(), Arc::new(DualSourceReverse::new()));
+
+    // Boundary AP client IPs (192.168.100.100..=200) and clear-all sentinel (0.0.0.0) succeed.
+    for (idx, ip) in [
+        [192, 168, 100, 100],
+        [192, 168, 100, 103],
+        [192, 168, 100, 200],
+        [0, 0, 0, 0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (ack, out) = eng.handle_command(
+            HalCommand::EvictWifiSta { ipv4: ip },
+            1_000 + (idx as u64) * 50,
+        );
+        assert_eq!(ack.status, AckStatus::Ok, "expected Ok for {ip:?}");
+        assert_eq!(out.wifi_sta_evicts, vec![ip]);
+    }
+
+    // Gateway (.1), out-of-pool (.99, .201, .255), loopback, and non-AP subnets fail closed.
+    for bad in [
+        [192, 168, 100, 1],
+        [192, 168, 100, 99],
+        [192, 168, 100, 201],
+        [192, 168, 100, 255],
+        [127, 0, 0, 1],
+        [10, 94, 70, 12],
+        [255, 255, 255, 255],
+    ] {
+        let (ack, out) = eng.handle_command(HalCommand::EvictWifiSta { ipv4: bad }, 2_000);
+        assert_eq!(
+            ack.status,
+            AckStatus::BadRequest,
+            "expected BadRequest for {bad:?}"
+        );
+        assert!(out.wifi_sta_evicts.is_empty());
+    }
+
+    let dump = eng.flight.dump_text();
+    assert!(dump.contains("evict wlan0 STA requested (ip=192.168.100.103)"));
+    assert!(dump.contains("evict wlan0 STA requested (all non-service)"));
+}

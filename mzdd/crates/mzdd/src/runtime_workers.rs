@@ -172,7 +172,7 @@ impl LinuxWorkers {
             }
             self.dispatch_bt_commands(server, agg, now_ms);
             self.sync_wl12xx_coex(server, agg, now_ms);
-            self.sweep_idle_wifi_sta(server, now_ms);
+            self.sweep_idle_wifi_sta(server, agg, now_ms);
         }
         #[cfg(not(target_os = "linux"))]
         let _ = (server, agg, now_ms);
@@ -281,7 +281,15 @@ impl LinuxWorkers {
     }
 
     #[cfg(target_os = "linux")]
-    fn sweep_idle_wifi_sta(&mut self, server: &mut MzdRuntimeServer, now_ms: u64) {
+    fn sweep_idle_wifi_sta(
+        &mut self,
+        server: &mut MzdRuntimeServer,
+        agg: &mut EngineStepOutput,
+        now_ms: u64,
+    ) {
+        for ipv4 in agg.wifi_sta_evicts.drain(..) {
+            self.wifi_sta_cleaner.request_evict(ipv4);
+        }
         if server.engine.effective_wifi_priority() {
             if self.wifi_sta_next_sweep_ms.is_some_and(|due| now_ms >= due) {
                 self.wifi_sta_cleaner.request_sweep();
@@ -290,11 +298,12 @@ impl LinuxWorkers {
         } else {
             self.wifi_sta_next_sweep_ms = None;
         }
-        for mac in self.wifi_sta_cleaner.drain_evicted() {
-            server
-                .engine
-                .flight
-                .record(now_ms, "coex", &format!("evicted idle wlan0 STA {mac}"));
+        for rec in self.wifi_sta_cleaner.drain_evicted() {
+            server.engine.flight.record(
+                now_ms,
+                "coex",
+                &rec.format_log(mzd_hal_mazda_gen1::linux_hw::WIFI_AP_IFACE),
+            );
         }
     }
 

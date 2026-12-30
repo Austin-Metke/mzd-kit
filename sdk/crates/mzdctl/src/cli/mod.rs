@@ -6,8 +6,8 @@ mod inject;
 mod inject_ext;
 
 use commands::{
-    parse_backlight_scale, parse_brightness, parse_bt, parse_coex, parse_eq, parse_mute,
-    parse_night_trim, parse_seek, parse_theme, parse_tune, parse_usb_update, parse_vol,
+    parse_backlight_scale, parse_brightness, parse_bt, parse_coex, parse_eq, parse_evict_wifi_sta,
+    parse_mute, parse_night_trim, parse_seek, parse_theme, parse_tune, parse_usb_update, parse_vol,
     parse_watch,
 };
 use inject::parse_inject;
@@ -92,6 +92,7 @@ COMMANDS:
   bt <info|pair|cancel|clear|connect <addr>|disconnect <addr>|forget <addr>>
                                       Inspect or control Bluetooth adapter/devices (alias: bt-info)
   coex <wifi|bt>                      Set WL1285Q radio coex priority
+  evict-wifi-sta <ipv4|all>           Evict local AP wlan0 STA (IPv4 or all non-service)
   reboot-stock                        Request safe reboot to Stock OS
   enter-boot-menu                     Request safe entry into standalone mzd-boot menu
   uninstall                           Request interlock-guarded uninstall to Stock OS
@@ -161,6 +162,7 @@ fn dispatch_subcommand(cmd: &str, sub: &[&str]) -> Result<Action, ParseError> {
             }
         }
         "coex" | "radio-coex" => Ok(Action::Commands(vec![parse_coex(sub)?])),
+        "evict-wifi-sta" => Ok(Action::Commands(vec![parse_evict_wifi_sta(sub)?])),
         "reboot-stock" => {
             require_no_args("reboot-stock", sub)?;
             Ok(Action::Commands(vec![HalCommand::RebootStock]))

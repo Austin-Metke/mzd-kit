@@ -587,6 +587,7 @@ static void emit_constants_and_layouts(void) {
     ADD_U64("MZD_OP_CMD_BT_FORGET", MZD_OP_CMD_BT_FORGET);
     ADD_U64("MZD_OP_CMD_BT_CLEAR_ALL", MZD_OP_CMD_BT_CLEAR_ALL);
     ADD_U64("MZD_OP_CMD_SET_RADIO_COEX", MZD_OP_CMD_SET_RADIO_COEX);
+    ADD_U64("MZD_OP_CMD_EVICT_WIFI_STA", MZD_OP_CMD_EVICT_WIFI_STA);
     ADD_U64("MZD_OP_CMD_POWER_HOLD", MZD_OP_CMD_POWER_HOLD);
     ADD_U64("MZD_OP_CMD_GUEST_READY", MZD_OP_CMD_GUEST_READY);
     ADD_U64("MZD_OP_CMD_POWERDOWN_READY", MZD_OP_CMD_POWERDOWN_READY);
@@ -1080,6 +1081,7 @@ static void emit_constants_and_layouts(void) {
     ADD_U64("off_cmd_backlight_scale_pct", offsetof(mzd_cmd_set_backlight_scale_t, scale_pct));
     ADD_U64("off_cmd_backlight_ramp_ms", offsetof(mzd_cmd_set_backlight_scale_t, ramp_ms));
     ADD_U64("sizeof_cmd_radio_coex", sizeof(struct mzd_cmd_radio_coex));
+    ADD_U64("sizeof_cmd_evict_wifi_sta", sizeof(struct mzd_cmd_evict_wifi_sta));
     ADD_U64("sizeof_cmd_guest_ready", sizeof(struct mzd_cmd_guest_ready));
     ADD_U64("sizeof_setting_payload", sizeof(struct mzd_setting_payload));
     ADD_U64("sizeof_dmabuf_reg_v1", sizeof(struct mzd_dmabuf_reg_v1));
@@ -2079,6 +2081,14 @@ static void emit_hal_commands(void) {
     struct mzd_cmd_radio_coex rc = { 1u, { 0u, 0u, 0u } };
     emit_hal_frame("cmd_set_radio_coex", MZD_OP_CMD_SET_RADIO_COEX, cack, 0u, 29u,
                    (const uint8_t *)&rc, sizeof(rc));
+
+    struct mzd_cmd_evict_wifi_sta ev_one = { { 192u, 168u, 100u, 103u } };
+    emit_hal_frame("cmd_evict_wifi_sta_ip", MZD_OP_CMD_EVICT_WIFI_STA, cack, 0u, 48u,
+                   (const uint8_t *)&ev_one, sizeof(ev_one));
+
+    struct mzd_cmd_evict_wifi_sta ev_all = { { 0u, 0u, 0u, 0u } };
+    emit_hal_frame("cmd_evict_wifi_sta_all", MZD_OP_CMD_EVICT_WIFI_STA, cack, 0u, 49u,
+                   (const uint8_t *)&ev_all, sizeof(ev_all));
 
     /* 0x0160..0x0168 Power, Lifecycle, GuestReady & Flight Recorder */
     emit_hal_frame("cmd_power_hold", MZD_OP_CMD_POWER_HOLD, cack, 0u, 30u, b1, 4u);
@@ -3155,6 +3165,10 @@ const EXPECTED_CONSTANTS: &[(&str, u64)] = &[
         "MZD_OP_CMD_SET_RADIO_COEX",
         HalOpcode::CmdSetRadioCoex as u64,
     ),
+    (
+        "MZD_OP_CMD_EVICT_WIFI_STA",
+        HalOpcode::CmdEvictWifiSta as u64,
+    ),
     ("MZD_OP_CMD_POWER_HOLD", HalOpcode::CmdPowerHold as u64),
     ("MZD_OP_CMD_GUEST_READY", HalOpcode::CmdGuestReady as u64),
     (
@@ -4069,6 +4083,7 @@ const EXPECTED_CONSTANTS: &[(&str, u64)] = &[
     ("off_cmd_backlight_scale_pct", 0),
     ("off_cmd_backlight_ramp_ms", 2),
     ("sizeof_cmd_radio_coex", 4),
+    ("sizeof_cmd_evict_wifi_sta", 4),
     ("sizeof_cmd_guest_ready", 4),
     ("sizeof_setting_payload", 8),
     ("sizeof_dmabuf_reg_v1", size_of::<DmabufRegV1>() as u64),
@@ -5254,6 +5269,20 @@ fn assert_command_frames_part2(records: &mut HashMap<String, Vec<u8>>) {
 
 fn assert_command_frames_part3(records: &mut HashMap<String, Vec<u8>>) {
     let cmd_cases: Vec<(&str, u32, bool, HalCommand)> = vec![
+        (
+            "cmd_evict_wifi_sta_ip",
+            48,
+            true,
+            HalCommand::EvictWifiSta {
+                ipv4: [192, 168, 100, 103],
+            },
+        ),
+        (
+            "cmd_evict_wifi_sta_all",
+            49,
+            true,
+            HalCommand::EvictWifiSta { ipv4: [0, 0, 0, 0] },
+        ),
         (
             "cmd_guest_ready_default",
             31,

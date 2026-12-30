@@ -424,6 +424,10 @@ pub enum HalCommand {
     SetRadioCoex {
         wifi_priority: bool,
     },
+    /// Local AP (`wlan0`) STA eviction (`0x0158`): client IPv4 `192.168.100.100..=200`, or `0.0.0.0` for all non-service STAs.
+    EvictWifiSta {
+        ipv4: [u8; 4],
+    },
     PowerHold {
         hold: bool,
     },
