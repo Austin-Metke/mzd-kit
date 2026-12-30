@@ -194,7 +194,7 @@ When an iPhone attaches to a FlexConnect CarPlay hub (`0424:4501`/`4504` + `0424
 | `UART4` | `0x021f0000` | Enabled (`serdev`, `115200 -> 3 Mbps`, RTS/CTS) | TI `WL1285Q` Bluetooth HCI (`ti,wl1285-st`, `gpio-112` `BT_EN`) |
 | `UART5` | `0x021f4000` | Enabled (`/dev/ttymxc4`, `500000 8N1`, RO) | TAU RS-485 SDLP link (`gpio-102` LOW) |
 | **`ECSPI2`** | `0x0200c000` | Enabled (`/dev/spidev1.0`, `4 MHz`, Mode 3, PIO) | Renesas VIP MCU (20-byte framing, IRQ `gpio-42`) |
-| **`USDHC2`** | `0x02194000` | Enabled (SDIO 4-bit, `25 MHz`) | TI `WL1285Q` Wi-Fi (`gpio-121` `WL_EN`, `gpio-122` IRQ, `26 MHz` TCXO) |
+| **`USDHC2`** | `0x02194000` | Enabled (SDIO 4-bit, `25 MHz`) | TI `WL1285Q` Wi-Fi (`gpio-121` `WL_EN`, `gpio-122` IRQ, `26 MHz` TCXO; **2.4 GHz-only PCB RF front-end**) |
 | **`ECSPI1`** | `0x02008000` | **PERMANENTLY DISABLED** | `mx25l6405d` 8 MiB SPI NOR factory bootloader (**zero-brick boundary**) |
 | **`GPMI`** | - | **PERMANENTLY DISABLED** | Stock NAND controller (**zero-brick boundary**) |
 | **`OCOTP`** | - | **PERMANENTLY DISABLED** | i.MX6 hardware security eFuses (**zero-brick boundary**) |
@@ -202,6 +202,8 @@ When an iPhone attaches to a FlexConnect CarPlay hub (`0424:4501`/`4504` + `0424
 | `GPU` / `VPU` | `0x00130000` / `0x02040000` | Enabled (`&pd_pu` always-on) | Vivante `GC2000` 3D + `GC320` 2D + `CODA960` H.264 VPU (`&gpu_vg` disabled) |
 
 *CPU Core Note:* Mazda's Gen-1 i.MX6Q die is fused **dual-core** (`cpu0`, `cpu1` only; `cpu2`/`cpu3` deleted in DTS). On live silicon, pinning `mmc1` (`USDHC2` SDIO) IRQ onto `CPU0` co-located with `wl12xx` IRQ eliminates ~70–91% of cross-core IPI traffic during 60 fps Wireless CarPlay streaming.
+
+*WL1285Q 2.4 GHz-Only RF Front-End Note:* Although `iw phy` advertises `Band 2` (5 GHz) silicon capability for the `WL128x` chip family, the Mazda Connect Gen-1 CMU PCB populates a **2.4 GHz-only RF front-end and antenna path** (`dual_mode_select = 0x00` in the board's `WL1285Q` NVS). Empirically confirmed on Gen-1 hardware, zero 5 GHz beacons can be transmitted or received; all SoftAP (`wlan0`), STA, and scan operations must stay on 2.4 GHz (`Band 1`).
 
 ### 7.2 Complete Physical GPIO Table
 
