@@ -13,12 +13,27 @@
 #![forbid(unsafe_code)]
 
 mod base;
+pub mod bsp_cmds;
 pub mod compat;
+pub mod cpio_merge;
+pub mod crc32;
+pub mod elf;
+pub mod json;
+mod layer1_override;
+pub mod layer_cmd;
+pub mod lz4_legacy;
 pub mod manifest;
 mod overlay;
+mod overlay_layers;
 mod pack;
+mod pack_stage;
+mod slot_base;
+pub mod slot_initramfs;
+pub mod stage1_cmd;
 pub mod tar;
-mod verify;
+pub mod tar_writer;
+pub mod verify;
+pub mod zip_writer;
 
 pub use base::{
     check_lock_bundle_compatibility, write_lock_for_bundle, write_lock_for_bundle_and_layers,
@@ -28,7 +43,10 @@ pub use overlay::{
     build_guest_overlay_cpio_with_binary, build_layers_overlay_cpio, validate_overlay_target_path,
 };
 pub use pack::pack_guest;
-pub use verify::{verify_live_usb_dir, verify_live_usb_dir_with_options};
+pub use verify::{
+    AuditReport, VerifyOptions, verify_consumer_stick, verify_live_usb_dir,
+    verify_live_usb_dir_with_options,
+};
 
 use crate::compat::CompatWarning;
 use crate::manifest::PackManifestError;
@@ -57,6 +75,20 @@ pub const MAX_STAGE2_OVERLAY_BYTES: usize = 12 * 1024 * 1024;
 /// Maximum size of an optional minimal Stage 1 `slot-initramfs` (`64 MiB`).
 pub const MAX_SLOT_INITRAMFS_BYTES: usize = 64 * 1024 * 1024;
 
+/// Compression profile for `mzd-pack` output archives (`Release` = deterministic `-19`, `Fast` = local dev `-3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompressionProfile {
+    #[default]
+    Release,
+    Fast,
+}
+
+impl CompressionProfile {
+    pub const fn is_fast(self) -> bool {
+        matches!(self, Self::Fast)
+    }
+}
+
 /// Output artifact format emitted by `mzd-pack`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -72,6 +104,16 @@ pub struct PackOptions {
     pub binary_override: Option<PathBuf>,
     pub base_bundle_override: Option<PathBuf>,
     pub layer_overrides: BTreeMap<String, PathBuf>,
+    pub layer_dir_overrides: BTreeMap<String, PathBuf>,
+    pub override_layer1_bins: BTreeMap<String, PathBuf>,
+    pub override_init_dir: Option<PathBuf>,
+    pub override_kernel: Option<PathBuf>,
+    pub override_dtb: Option<PathBuf>,
+    pub version_override: Option<String>,
+    pub diag_marker: bool,
+    pub compression: CompressionProfile,
+    pub out_tar_zst: Option<PathBuf>,
+    pub out_zip: Option<PathBuf>,
     pub out_dir: PathBuf,
     pub format: OutputFormat,
     /// Optional OS rootfs directory archived into `<live-usb>/rootfs.tar` (`TarTreePolicy::OsRootfs`)
@@ -95,6 +137,39 @@ pub struct PackOptions {
     /// without `rootfs.tar` (live-only test bundles that cannot run Mazda Boot OS install/update).
     /// Defaults to `false` (fail-closed).
     pub allow_live_only_no_rootfs: bool,
+}
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self {
+            guest_dir: PathBuf::from("."),
+            guest_manifest_path: PathBuf::from("mzd-guest.toml"),
+            lock_path: PathBuf::from("mzd-kit.lock"),
+            binary_override: None,
+            base_bundle_override: None,
+            layer_overrides: BTreeMap::new(),
+            layer_dir_overrides: BTreeMap::new(),
+            override_layer1_bins: BTreeMap::new(),
+            override_init_dir: None,
+            override_kernel: None,
+            override_dtb: None,
+            version_override: None,
+            diag_marker: false,
+            compression: CompressionProfile::Release,
+            out_tar_zst: None,
+            out_zip: None,
+            out_dir: PathBuf::from("dist"),
+            format: OutputFormat::LiveUsb,
+            rootfs_dir: None,
+            rootfs_tar: None,
+            stage1_bin: None,
+            stage2_overlay: None,
+            slot_initramfs: None,
+            allow_host_binary: false,
+            allow_bench_cmdline: false,
+            allow_live_only_no_rootfs: false,
+        }
+    }
 }
 
 /// Summary returned after a successful pack run.

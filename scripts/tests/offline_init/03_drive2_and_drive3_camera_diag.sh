@@ -42,11 +42,13 @@ else
 fi
 
 if ! grep -Fq 'usr/bin/bluetoothctl' "${BUILD_ALL[@]}" \
-    && grep -Fq '"libreadline"' "${BUILD_ALL[@]}" \
-    && grep -Fq '"libtinfo"' "${BUILD_ALL[@]}" \
-    && grep -Fq '"option-a2-ffx00"' "${REPO_DIR}/bsp/scripts/lib/base-image-container-pack.sh" \
+    && grep -Fq -- '--retired-gate' "${REPO_DIR}/bsp/scripts/lib/base-image-container-pack.sh" \
+    && grep -Fq '"libreadline"' "${REPO_DIR}/sdk/crates/mzd-check/src/sysroot.rs" \
+    && grep -Fq '"libtinfo"' "${REPO_DIR}/sdk/crates/mzd-check/src/sysroot.rs" \
+    && grep -Fq '"option-a2-ffx00"' "${REPO_DIR}/sdk/crates/mzd-check/src/sysroot.rs" \
     && ! grep -Fq '$STAGE/bin/option-a2-ffx00' "${BUILD_ALL[@]}" \
-    && grep -Fq 'add_entry("mzd-boot", 0o100755, 1, opt_a2)' "${REPO_DIR}/bsp/scripts/lib/base-image-stage2.sh" \
+    && grep -Fq 'stage2-overlay' "${REPO_DIR}/bsp/scripts/lib/base-image-stage2.sh" \
+    && grep -Fq 'push_cpio_entry(&mut raw, &mut ino, "mzd-boot", 0o100755, 1, &opt_a2)' "${REPO_DIR}/sdk/crates/mzd-pack/src/bsp_cmds.rs" \
     && grep -Fq 'usr/bin/media-ctl' "${BUILD_ALL[@]}" \
     && grep -Fq 'usr/bin/mzd-cam' "${BUILD_ALL[@]}" \
     && grep -Fq 'usr/bin/mzd-persist' "${BUILD_ALL[@]}" \

@@ -2,6 +2,7 @@
 //! `mzd-check` CLI — Static ABI/GLSL/manifest checker & live `PROTOCOL_V1` conformance suite.
 
 mod package;
+mod sysroot_cli;
 
 use mzd_check::elf::ELF_CHECK_RULES;
 use mzd_check::{
@@ -12,6 +13,10 @@ use mzd_pack::manifest::parse_guest_manifest;
 use package::{cmd_package, print_package_usage, read_toml_bounded};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use sysroot_cli::{
+    cmd_structure, cmd_sysroot_closure, print_structure_usage, print_sysroot_usage,
+    run_freestanding_slot_init_cli, run_static_busybox_cli, run_static_musl_cli,
+};
 
 fn print_usage() {
     println!(
@@ -19,11 +24,13 @@ fn print_usage() {
 mzd-check {} — ABI, GLSL ES 1.00 & Live PROTOCOL_V1 Conformance Checker
 
 USAGE:
-  mzd-check elf      <BINARY> [--max-glibc 2.34] [--layer1 | --abi-only]
-  mzd-check glsl     <FILE...>
-  mzd-check manifest <mzd-guest.toml>
-  mzd-check package  <mzd-guest.toml> [--binary <PATH>] [--lock <mzd-kit.lock>] [--max-glibc 2.34]
-  mzd-check live     [--run-dir <DIR>] [--max-shm-ns {:.0}] [--require-healthy] [--test-sim-interlocks]
+  mzd-check elf             <BINARY> [--max-glibc 2.34] [--layer1 | --abi-only | --static-musl | --static-busybox]
+  mzd-check glsl            <FILE...>
+  mzd-check manifest        <mzd-guest.toml>
+  mzd-check package         <mzd-guest.toml> [--binary <PATH>] [--lock <mzd-kit.lock>] [--max-glibc 2.34]
+  mzd-check live            [--run-dir <DIR>] [--max-shm-ns {:.0}] [--require-healthy] [--test-sim-interlocks]
+  mzd-check structure       --repo-root <DIR> [--ratchet <FILE>] [--dump-baseline]
+  mzd-check sysroot-closure --stage <DIR> [OPTIONS...]
 
 Run `mzd-check <subcommand> --help` for per-subcommand flags and enforced rules.
 ",
@@ -42,13 +49,16 @@ fn print_elf_usage() {
 mzd-check elf — Static ARMv7-A hard-float ELF & ABI conformance check
 
 USAGE:
-  mzd-check elf <BINARY> [--max-glibc 2.34] [--layer1 | --abi-only]
+  mzd-check elf <BINARY> [--max-glibc 2.34] [--layer1 | --abi-only | --static-musl | --static-busybox]
 
 OPTIONS:
-  --max-glibc <VER>   Maximum allowed GLIBC_* symbol version (default: 2.34)
-  --layer1            Layer-1 daemon profile (allows VIP spidev1.0; still forbids spidev0.0, MTD, X11, card0)
-  --abi-only          ABI-only audit (ARMv7-A hf, GLIBC ceiling, 0 libatomic, 0 X11; skips raw-path string scan for self-auditing mzd-check)
-  -h, --help          Show this help text
+  --max-glibc <VER>       Maximum allowed GLIBC_* symbol version (default: 2.34)
+  --layer1                Layer-1 daemon profile (allows VIP spidev1.0; still forbids spidev0.0, MTD, X11, card0)
+  --abi-only              ABI-only audit (ARMv7-A hf, GLIBC ceiling, 0 libatomic, 0 X11; skips raw-path string scan for self-auditing mzd-check)
+  --static-musl           Verify stripped static ARMv7 musl ELF (0 PT_INTERP, 0 DT_NEEDED, 0 symtab/debug, 0 __atomic_*_8)
+  --static-busybox        Verify static ARMv7 BusyBox ELF (--min-bytes N, --require-applets CSV, --link-nice-dir DIR)
+  --freestanding-slot-init Verify freestanding ARMv7 static ET_EXEC slot-init ELF (--max-bytes N, default 16384)
+  -h, --help              Show this help text
 
 ENFORCED RULES:"
     );
@@ -132,6 +142,51 @@ pub(crate) fn parse_glibc_arg(raw: &str) -> Result<GlibcVersion, String> {
     Ok(GlibcVersion(major, minor, patch))
 }
 
+fn report_standard_elf_check(
+    bin: &Path,
+    max_glibc: GlibcVersion,
+    layer1_daemon: bool,
+    abi_only: bool,
+) -> i32 {
+    if layer1_daemon && abi_only {
+        eprintln!("error: --layer1 and --abi-only cannot be combined");
+        return 2;
+    }
+    let result = if abi_only {
+        check_elf_file_abi_only(bin, max_glibc)
+    } else {
+        check_elf_file_with_options(
+            bin,
+            ElfCheckOptions {
+                max_glibc,
+                layer1_daemon,
+            },
+        )
+    };
+    match result {
+        Ok(rep) if rep.is_ok() => {
+            println!(
+                "MZD_CHECK_ELF_OK: {} cpu={:?} max_glibc={:?} needed={}",
+                bin.display(),
+                rep.cpu_name,
+                rep.max_glibc_found.map(|g| g.to_string()),
+                rep.needed_libs.len()
+            );
+            0
+        }
+        Ok(rep) => {
+            for v in &rep.violations {
+                eprintln!("MZD_CHECK_ELF_FAIL: {v}");
+            }
+            1
+        }
+        Err(e) => {
+            eprintln!("MZD_CHECK_ELF_FAIL: {e}");
+            1
+        }
+    }
+}
+
 fn cmd_elf(args: &[String]) -> i32 {
     if has_help_flag(args) {
         print_elf_usage();
@@ -141,6 +196,13 @@ fn cmd_elf(args: &[String]) -> i32 {
     let mut max_glibc = GlibcVersion(2, 34, 0);
     let mut layer1_daemon = false;
     let mut abi_only = false;
+    let mut static_musl = false;
+    let mut static_busybox = false;
+    let mut freestanding_slot_init = false;
+    let mut min_bytes = 250_000usize;
+    let mut max_bytes = 16_384usize;
+    let mut req_applets: Vec<String> = Vec::new();
+    let mut link_nice_dir: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -158,11 +220,47 @@ fn cmd_elf(args: &[String]) -> i32 {
                     }
                 }
             }
-            "--layer1" => {
-                layer1_daemon = true;
+            "--layer1" => layer1_daemon = true,
+            "--abi-only" => abi_only = true,
+            "--static-musl" => static_musl = true,
+            "--static-busybox" => static_busybox = true,
+            "--freestanding-slot-init" => freestanding_slot_init = true,
+            "--min-bytes" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) else {
+                    eprintln!("error: invalid --min-bytes");
+                    return 2;
+                };
+                min_bytes = v;
             }
-            "--abi-only" => {
-                abi_only = true;
+            "--max-bytes" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) else {
+                    eprintln!("error: invalid --max-bytes");
+                    return 2;
+                };
+                max_bytes = v;
+            }
+            "--require-applets" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("error: missing value for --require-applets");
+                    return 2;
+                };
+                for part in v.split(',') {
+                    let t = part.trim();
+                    if !t.is_empty() {
+                        req_applets.push(t.to_string());
+                    }
+                }
+            }
+            "--link-nice-dir" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("error: missing value for --link-nice-dir");
+                    return 2;
+                };
+                link_nice_dir = Some(PathBuf::from(v));
             }
             p if !p.starts_with('-') => bin = Some(PathBuf::from(p)),
             other => {
@@ -172,48 +270,27 @@ fn cmd_elf(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    if layer1_daemon && abi_only {
-        eprintln!("error: --layer1 and --abi-only cannot be combined");
-        return 2;
-    }
     let Some(bin) = bin else {
         eprintln!("error: missing ELF binary path");
         return 2;
     };
-    let result = if abi_only {
-        check_elf_file_abi_only(&bin, max_glibc)
-    } else {
-        check_elf_file_with_options(
-            &bin,
-            ElfCheckOptions {
-                max_glibc,
-                layer1_daemon,
-            },
-        )
-    };
-    match result {
-        Ok(rep) => {
-            if rep.is_ok() {
-                println!(
-                    "MZD_CHECK_ELF_OK: {} cpu={:?} max_glibc={:?} needed={}",
-                    bin.display(),
-                    rep.cpu_name,
-                    rep.max_glibc_found.map(|g| g.to_string()),
-                    rep.needed_libs.len()
-                );
-                0
-            } else {
-                for v in &rep.violations {
-                    eprintln!("MZD_CHECK_ELF_FAIL: {v}");
-                }
-                1
-            }
+    if freestanding_slot_init {
+        return run_freestanding_slot_init_cli(&bin, max_bytes);
+    }
+    if static_busybox {
+        return run_static_busybox_cli(&bin, min_bytes, &req_applets, link_nice_dir.as_deref());
+    }
+    if static_musl {
+        if abi_only {
+            eprintln!("error: --static-musl and --abi-only cannot be combined");
+            return 2;
         }
-        Err(e) => {
-            eprintln!("MZD_CHECK_ELF_FAIL: {e}");
-            1
+        let code = run_static_musl_cli(&bin);
+        if code != 0 || !layer1_daemon {
+            return code;
         }
     }
+    report_standard_elf_check(&bin, max_glibc, layer1_daemon, abi_only)
 }
 
 fn cmd_glsl(args: &[String]) -> i32 {
@@ -383,6 +460,8 @@ fn main() -> ExitCode {
             Some("manifest") => print_manifest_usage(),
             Some("package") => print_package_usage(),
             Some("live") => print_live_usage(),
+            Some("structure") => print_structure_usage(),
+            Some("sysroot-closure") => print_sysroot_usage(),
             Some(other) => {
                 eprintln!("error: unknown subcommand `{other}`");
                 print_usage();
@@ -401,6 +480,8 @@ fn main() -> ExitCode {
         "manifest" => cmd_manifest(&args[1..]),
         "package" => cmd_package(&args[1..]),
         "live" => cmd_live(&args[1..]),
+        "structure" => cmd_structure(&args[1..]),
+        "sysroot-closure" => cmd_sysroot_closure(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand `{other}`");
             print_usage();

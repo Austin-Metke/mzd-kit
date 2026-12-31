@@ -27,57 +27,19 @@ for app in sh ash ls cat echo printf date mount umount mkdir rm cp mv chmod chow
   ln -sf busybox "$STAGE/bin/$app"
 done
 ln -sf busybox "$STAGE/bin/["
-# Fail-closed check: Path A mmcblk0p3 switch_root and PID-1 handoff require switch_root & sha256sum applets in busybox.
-python3 - "$STAGE/bin/busybox" << "REQ_APPLETS_PYEOF"
-import sys
-data = open(sys.argv[1], "rb").read()
-missing = [app for app in ("switch_root", "sha256sum") if (b"\x00" + app.encode("ascii") + b"\x00") not in data]
-if missing:
-    raise SystemExit("ERROR: initramfs busybox missing required Path A applets: " + ", ".join(missing))
-REQ_APPLETS_PYEOF
+# Fail-closed check: Path A mmcblk0p3 switch_root, PID-1 handoff, udhcpd-lease-sync,
+# and run_low_prio require static ARMv7 BusyBox with switch_root, sha256sum, dumpleases,
+# and real applet_names nice/renice inspection (never raw \x00nice\x00 matching).
+"$HOST_MZD_CHECK" elf "$STAGE/bin/busybox" --static-busybox --min-bytes 100000 \
+  --require-applets "switch_root,sha256sum,dumpleases" \
+  --link-nice-dir "$STAGE/bin"
 # Issue #4 P1-3: Link BusyBox udhcpc applet when present; fail closed under --with-postdrive-sta if unavailable.
-if python3 - "$STAGE/bin/busybox" << "UDHCPC_PYEOF"
-import sys
-data = open(sys.argv[1], "rb").read()
-sys.exit(0 if b"\x00udhcpc\x00" in data else 1)
-UDHCPC_PYEOF
-then
+if "$HOST_MZD_CHECK" elf "$STAGE/bin/busybox" --static-busybox --min-bytes 100000 --require-applets udhcpc >/dev/null 2>&1; then
   ln -sf busybox "$STAGE/bin/udhcpc"
 elif [ "${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}" = "1" ] && [ ! -x "$OVL/usr/sbin/udhcpc" ]; then
   echo "ERROR: postdrive-sta requires udhcpc (absent from initramfs busybox and ARMv7 sysroot)" >&2
   exit 1
 fi
-# Link BusyBox nice/renice strictly from the real BusyBox applet_names table (never raw
-# \x00nice\x00 substring matching, which falsely matches ps nice column header in
-# Debian Bookworm busybox-static where nice is omitted and renice is compiled in!).
-python3 - "$STAGE/bin/busybox" "$STAGE/bin" << "NICE_PYEOF"
-import os, sys
-data = open(sys.argv[1], "rb").read()
-bin_dir = sys.argv[2]
-start = data.find(b"\x00[\x00[[\x00")
-if start == -1:
-    raise SystemExit("ERROR: unable to locate BusyBox applet_names table in " + sys.argv[1])
-end = data.find(b"\x00\x00", start + 1)
-if end == -1:
-    raise SystemExit("ERROR: unterminated BusyBox applet_names table in " + sys.argv[1])
-applets = set(data[start + 1:end].decode("ascii", "replace").split("\x00"))
-has_nice = "nice" in applets
-has_renice = "renice" in applets
-has_dumpleases = "dumpleases" in applets
-if not has_nice and not has_renice:
-    raise SystemExit("ERROR: initramfs busybox compiles neither nice nor renice applet for run_low_prio")
-if not has_dumpleases:
-    raise SystemExit("ERROR: initramfs busybox omits dumpleases applet required by udhcpd-lease-sync.sh")
-if has_nice:
-    dst = os.path.join(bin_dir, "nice")
-    if os.path.lexists(dst):
-        os.unlink(dst)
-    os.symlink("busybox", dst)
-if not has_renice:
-    dst = os.path.join(bin_dir, "renice")
-    if os.path.lexists(dst):
-        os.unlink(dst)
-NICE_PYEOF
 
 # Minimal glibc runtime for single-stage /bin/mzdd, /bin/mzd-guest, & /bin/mzd-carrier (UsrMerge-safe!)
 cp -L "$LD_LINUX" "$STAGE/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3"
@@ -169,29 +131,8 @@ if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
     echo "ERROR: --fastboot-emmc-boot1 requires static ARMv7 musl /preview/option-a2-ffx00 (pass --option-a2-bin <MUSL_BIN>)!" >&2
     exit 1
   fi
-  # Fail-closed static ARM32 ELF gate (0 PT_INTERP, 0 DT_NEEDED)
-  python3 - /preview/option-a2-ffx00 << "A2_STAGE_PYEOF"
-import struct, subprocess, sys
-p = sys.argv[1]
-data = open(p, "rb").read()
-if len(data) < 52 or data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
-    raise SystemExit(f"ERROR: {p} is not a 32-bit little-endian ELF!")
-_, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIIIIIHHH", data, 16)
-if e_machine != 40 or e_phoff == 0 or e_phnum == 0:
-    raise SystemExit(f"ERROR: {p} is not an ARM32 ELF (e_machine={e_machine})!")
-for i in range(e_phnum):
-    off = e_phoff + i * e_phentsize
-    if off + 4 > len(data):
-        raise SystemExit(f"ERROR: truncated program header in {p}")
-    p_type = struct.unpack_from("<I", data, off)[0]
-    if p_type == 3:
-        raise SystemExit(f"ERROR: {p} has PT_INTERP (dynamic glibc ELF rejected for Stock 3.0.35 PID-1 flash-helper!)")
-out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-d", p], text=True, stderr=subprocess.DEVNULL)
-needed = [line.split("[")[1].split("]")[0] for line in out.splitlines() if "(NEEDED)" in line and "[" in line]
-if needed:
-    raise SystemExit(f"ERROR: {p} has DT_NEEDED entries (must be static musl!): {needed}")
-print(f"Fast-Boot Stage-2 /preview/option-a2-ffx00 static ARM32 ELF gate PASS ({len(data)} B, 0 PT_INTERP, 0 DT_NEEDED; omitted from runtime rootfs)")
-A2_STAGE_PYEOF
+  # Fail-closed static ARM32 ELF gate (0 PT_INTERP, 0 DT_NEEDED, stripped, 0 __atomic_*_8)
+  "$HOST_MZD_CHECK" elf /preview/option-a2-ffx00 --static-musl
 fi
 
 # Required T=0 configs & assets (D-Bus system.conf + bluetooth.conf, ALSA cards, Mazda OEM icons)
@@ -244,20 +185,15 @@ for nss_lib in libnss_files.so.2 libnss_dns.so.2; do
   fi
 done
 
-# Lean Mesa etnaviv+kmsro GLES2 runtime (Bookworm Mesa 22.3.6 DRI OR Trixie Mesa 25/26 direct-Gallium!)
-# Packed straight into single-stage initramfs so mzd-guest boots into 60 FPS GLES2 at T=0!
+# Lean Bookworm Mesa etnaviv+kmsro GLES2 runtime (packed straight into single-stage initramfs
+# so mzd-guest boots into 60 FPS GLES2 at T=0).
 if [ "${INCLUDE_ETNAVIV:-1}" = "1" ]; then
-  MESA_LAYOUT=""
-  if [ -f /etnaviv/usr/lib/arm-linux-gnueabihf/gbm/dri_gbm.so ] && \
-     [ -n "$(find /etnaviv/usr/lib/arm-linux-gnueabihf -maxdepth 1 -type f -name "libgallium-*.so" -print -quit 2>/dev/null)" ]; then
-    MESA_LAYOUT="direct-gallium"
-  elif [ -f /etnaviv/usr/lib/arm-linux-gnueabihf/dri/etnaviv_dri.so ] && \
-       [ -f /etnaviv/usr/lib/arm-linux-gnueabihf/dri/imx-drm_dri.so ]; then
-    MESA_LAYOUT="dri-megadriver"
-  else
-    echo "ERROR: INCLUDE_ETNAVIV=1 but neither Mesa 22 DRI (etnaviv_dri.so + imx-drm_dri.so) nor Mesa 25/26 direct-Gallium (libgallium-*.so + gbm/dri_gbm.so) found in /etnaviv!" >&2
+  if [ ! -f /etnaviv/usr/lib/arm-linux-gnueabihf/dri/etnaviv_dri.so ] || \
+     [ ! -f /etnaviv/usr/lib/arm-linux-gnueabihf/dri/imx-drm_dri.so ]; then
+    echo "ERROR: INCLUDE_ETNAVIV=1 but etnaviv_dri.so + imx-drm_dri.so not found in /etnaviv!" >&2
     exit 1
   fi
+  MESA_LAYOUT="dri-megadriver"
   mkdir -p "$STAGE/usr/lib/arm-linux-gnueabihf"
   cp -a /etnaviv/lib/arm-linux-gnueabihf/. "$STAGE/lib/arm-linux-gnueabihf/" 2>/dev/null || true
   cp -a /etnaviv/usr/lib/arm-linux-gnueabihf/. "$STAGE/usr/lib/arm-linux-gnueabihf/"
@@ -275,13 +211,8 @@ if [ "${INCLUDE_ETNAVIV:-1}" = "1" ]; then
     cp -a /etnaviv/usr/share/drirc.d/. "$STAGE/usr/share/drirc.d/"
   fi
 
-  # Stage libstdc++.so.6 + glibc compat stubs into single-stage initramfs so Mesa loads at T=0!
-  # Under Trixie profile, prefer $ROOT armhf libs BEFORE /preview so stale Bookworm libstdc++ never shadows GCC 14!
-  if [ "${GREENLIGHT_SYSROOT_PROFILE:-bookworm}" = "trixie" ]; then
-    LIB_SEARCH_ORDER=("$ROOT/usr/lib/arm-linux-gnueabihf" "$ROOT/lib/arm-linux-gnueabihf" "/preview")
-  else
-    LIB_SEARCH_ORDER=("/preview" "$ROOT/lib/arm-linux-gnueabihf" "$ROOT/usr/lib/arm-linux-gnueabihf")
-  fi
+  # Stage libstdc++.so.6 + glibc compat stubs into single-stage initramfs so Mesa loads at T=0.
+  LIB_SEARCH_ORDER=("/preview" "$ROOT/lib/arm-linux-gnueabihf" "$ROOT/usr/lib/arm-linux-gnueabihf")
   for lib in libstdc++.so.6 libdl.so.2 libpthread.so.0 librt.so.1; do
     for d in "${LIB_SEARCH_ORDER[@]}"; do
       if [ -e "$d/$lib" ]; then

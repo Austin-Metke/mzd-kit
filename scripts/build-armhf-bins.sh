@@ -153,8 +153,15 @@ reject_darwin_tmp_path() {
   else
     abs="$(pwd -P)/${raw}"
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    abs="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${abs}")"
+  local probe="${abs}" tail=""
+  while [[ ! -e "${probe}" && "${probe}" != "/" ]]; do
+    tail="/$(basename "${probe}")${tail}"
+    probe="$(dirname "${probe}")"
+  done
+  if [[ -d "${probe}" ]]; then
+    abs="$(cd -P "${probe}" && pwd -P)${tail}"
+  elif [[ -e "${probe}" ]]; then
+    abs="$(cd -P "$(dirname "${probe}")" && pwd -P)/$(basename "${probe}")${tail}"
   fi
   case "${abs}" in
     /tmp|/tmp/*|/private/tmp|/private/tmp/*)
@@ -277,15 +284,7 @@ run_in_container_build() {
         "${mzd_check}" elf "${out_root}/${t}" --max-glibc "${MAX_GLIBC}" --layer1
         ;;
       mzd-boot|mzd-carrier|option-a2-ffx00)
-        "${mzd_check}" elf "${out_root}/${t}" --max-glibc "${MAX_GLIBC}" --layer1
-        if arm-linux-gnueabihf-readelf -lW "${out_root}/${t}" | grep -Fq "INTERP"; then
-          echo "ERROR: static musl target '${t}' unexpectedly has PT_INTERP" >&2
-          exit 1
-        fi
-        if arm-linux-gnueabihf-readelf -d "${out_root}/${t}" 2>/dev/null | grep -Fq "(NEEDED)"; then
-          echo "ERROR: static musl target '${t}' unexpectedly has DT_NEEDED" >&2
-          exit 1
-        fi
+        "${mzd_check}" elf "${out_root}/${t}" --static-musl --max-glibc "${MAX_GLIBC}" --layer1
         ;;
       mzd-check)
         "${mzd_check}" elf "${out_root}/${t}" --max-glibc "${MAX_GLIBC}" --abi-only

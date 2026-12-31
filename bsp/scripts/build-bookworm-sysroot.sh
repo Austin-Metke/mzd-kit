@@ -21,6 +21,8 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=bsp/scripts/lib/host-tools.sh
+source "${REPO_DIR}/bsp/scripts/lib/host-tools.sh"
 OUT_DIR="$REPO_DIR/work/sysroot"
 DOCKER_IMAGE="${DOCKER_IMAGE:-debian:bookworm-slim}"
 BLOBS_DIR=""
@@ -155,7 +157,7 @@ elif [ -f /etc/apt/sources.list ]; then
 fi
 dpkg --add-architecture armhf
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends python3 binutils-arm-linux-gnueabihf cpio gzip >/dev/null
+apt-get install -y -qq --no-install-recommends binutils-arm-linux-gnueabihf cpio gzip >/dev/null
 
 SEED_PKGS=(
   libc6:armhf
@@ -180,61 +182,78 @@ SEED_PKGS=(
 )
 
 echo "[1/4] Resolving Debian Bookworm (12) armhf transitive runtime package closure..."
-python3 - "${SEED_PKGS[@]}" << "PYEOF" > /tmp/pkg-list.txt
-import subprocess, sys
-
-seeds = list(sys.argv[1:])
-skip_prefixes = (
-    "debconf", "dpkg", "perl", "init-system-helpers", "sysvinit", "systemd",
-    "udev", "kmod", "adduser", "passwd", "base-passwd", "media-types",
-    "openssl", "sensible-utils", "whiptail", "dialog", "lsof",
-    "procps", "psmisc", "netbase", "lsb-base",
+SKIP_PREFIXES=(
+  debconf dpkg perl init-system-helpers sysvinit systemd
+  udev kmod adduser passwd base-passwd media-types
+  openssl sensible-utils whiptail dialog lsof
+  procps psmisc netbase lsb-base
 )
-seen = set()
-queue = list(seeds)
-resolved = []
-
-while queue:
-    pkg = queue.pop(0)
-    if pkg in seen:
+declare -A SEEN_PKGS=()
+declare -A SEED_MAP=()
+declare -A RESOLVED_PKGS=()
+for s in "${SEED_PKGS[@]}"; do
+  SEED_MAP["$s"]=1
+done
+QUEUE=("${SEED_PKGS[@]}")
+q_idx=0
+while [ "$q_idx" -lt "${#QUEUE[@]}" ]; do
+  pkg="${QUEUE[$q_idx]}"
+  q_idx=$((q_idx + 1))
+  if [ -n "${SEEN_PKGS[$pkg]+x}" ]; then
+    continue
+  fi
+  SEEN_PKGS["$pkg"]=1
+  base="${pkg%%:*}"
+  if [ -z "${SEED_MAP[$pkg]+x}" ]; then
+    skip_it=0
+    for sp in "${SKIP_PREFIXES[@]}"; do
+      if [ "$base" = "$sp" ] || [[ "$base" == "${sp}-"* ]]; then
+        skip_it=1
+        break
+      fi
+    done
+    [ "$skip_it" -eq 1 ] && continue
+  fi
+  cand="$(apt-cache policy "$pkg" 2>/dev/null || true)"
+  if [[ "$cand" != *"Candidate:"* ]] || [[ "$cand" == *"Candidate: (none)"* ]]; then
+    if [[ "$pkg" == *:armhf ]]; then
+      alt="$base"
+      cand2="$(apt-cache policy "$alt" 2>/dev/null || true)"
+      if [[ "$cand2" == *"Candidate:"* ]] && [[ "$cand2" != *"Candidate: (none)"* ]]; then
+        pkg="$alt"
+      else
         continue
-    seen.add(pkg)
-    base = pkg.split(":")[0]
-    if any(base == s or base.startswith(s + "-") for s in skip_prefixes) and pkg not in seeds:
-        continue
-    cand = subprocess.run(["apt-cache", "policy", pkg], capture_output=True, text=True)
-    if "Candidate: (none)" in cand.stdout or "Candidate:" not in cand.stdout:
-        if pkg.endswith(":armhf"):
-            alt = base
-            cand2 = subprocess.run(["apt-cache", "policy", alt], capture_output=True, text=True)
-            if "Candidate:" in cand2.stdout and "Candidate: (none)" not in cand2.stdout:
-                pkg = alt
-            else:
-                continue
-        else:
-            continue
-    resolved.append(pkg)
-    out = subprocess.run(
-        ["apt-cache", "depends", "--no-recommends", "--no-suggests",
-         "--no-conflicts", "--no-breaks", "--no-replaces", "--no-enhances", pkg],
-        capture_output=True, text=True,
-    )
-    for line in out.stdout.splitlines():
-        line = line.strip()
-        if line.startswith(("Depends:", "PreDepends:")):
-            dep = line.split(":", 1)[1].strip()
-            if dep.startswith("<") and dep.endswith(">"):
-                dep_name = dep[1:-1].split()[0].split(":")[0]
-            else:
-                dep_name = dep.split()[0]
-                if ":" not in dep_name:
-                    dep_name = dep_name + ":armhf"
-            if dep_name and dep_name not in seen:
-                queue.append(dep_name)
-
-for p in sorted(set(resolved)):
-    print(p)
-PYEOF
+      fi
+    else
+      continue
+    fi
+  fi
+  RESOLVED_PKGS["$pkg"]=1
+  while IFS= read -r dline; do
+    dline="${dline#"${dline%%[![:space:]]*}"}"
+    case "$dline" in
+      Depends:*|PreDepends:*)
+        dep="${dline#*:}"
+        dep="${dep#"${dep%%[![:space:]]*}"}"
+        if [[ "$dep" == \<*\> ]]; then
+          dep="${dep#<}"
+          dep="${dep%>}"
+          dep_name="${dep%% *}"
+          dep_name="${dep_name%%:*}"
+        else
+          dep_name="${dep%% *}"
+          if [[ -n "$dep_name" && "$dep_name" != *:* ]]; then
+            dep_name="${dep_name}:armhf"
+          fi
+        fi
+        if [ -n "$dep_name" ] && [ -z "${SEEN_PKGS[$dep_name]+x}" ]; then
+          QUEUE+=("$dep_name")
+        fi
+        ;;
+    esac
+  done < <(apt-cache depends --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "$pkg" 2>/dev/null || true)
+done
+printf "%s\n" "${!RESOLVED_PKGS[@]}" | LC_ALL=C sort > /tmp/pkg-list.txt
 
 echo "[2/4] Downloading & extracting $(wc -l < /tmp/pkg-list.txt | tr -d " ") Bookworm armhf .deb packages..."
 mkdir -p /tmp/debs /tmp/stage-root
@@ -271,36 +290,31 @@ if [ ! -e /tmp/stage-root/usr/sbin/xtables-legacy-multi ] && [ -f /tmp/stage-roo
   chmod 755 /tmp/stage-root/usr/sbin/xtables-legacy-multi
 fi
 # Assemble deterministic Mozilla root CA bundle without running postinst update-ca-certificates.
-python3 - /tmp/stage-root << "CA_PYEOF"
-import os, sys
-
-root = sys.argv[1]
-moz_dir = os.path.join(root, "usr/share/ca-certificates/mozilla")
-if not os.path.isdir(moz_dir):
-    raise SystemExit(f"FAIL: missing ca-certificates mozilla dir: {moz_dir}")
-parts = []
-for fn in sorted(os.listdir(moz_dir)):
-    if not fn.endswith(".crt"):
-        continue
-    p = os.path.join(moz_dir, fn)
-    if os.path.islink(p) or not os.path.isfile(p):
-        continue
-    txt = open(p, "r", encoding="ascii", errors="strict").read().replace("\r\n", "\n").strip()
-    if "-----BEGIN CERTIFICATE-----" not in txt or "-----END CERTIFICATE-----" not in txt:
-        raise SystemExit(f"FAIL: malformed PEM certificate in {p}")
-    parts.append(txt)
-if len(parts) < 50:
-    raise SystemExit(f"FAIL: expected >= 50 Mozilla root CAs, found {len(parts)}")
-out_dir = os.path.join(root, "etc/ssl/certs")
-os.makedirs(out_dir, exist_ok=True)
-out_path = os.path.join(out_dir, "ca-certificates.crt")
-if os.path.lexists(out_path):
-    os.unlink(out_path)
-with open(out_path, "w", encoding="ascii", newline="\n") as fh:
-    fh.write("\n".join(parts) + "\n")
-os.chmod(out_path, 0o644)
-print(f"OK: assembled deterministic etc/ssl/certs/ca-certificates.crt ({len(parts)} certs, {os.path.getsize(out_path)} bytes)")
-CA_PYEOF
+MOZ_DIR="/tmp/stage-root/usr/share/ca-certificates/mozilla"
+if [ ! -d "$MOZ_DIR" ]; then
+  echo "FAIL: missing ca-certificates mozilla dir: $MOZ_DIR" >&2
+  exit 1
+fi
+mkdir -p /tmp/stage-root/etc/ssl/certs
+CA_OUT="/tmp/stage-root/etc/ssl/certs/ca-certificates.crt"
+rm -f "$CA_OUT"
+: > "$CA_OUT"
+CA_CNT=0
+while IFS= read -r crt_file; do
+  [ -f "$crt_file" ] && [ ! -L "$crt_file" ] || continue
+  if ! grep -Fq "-----BEGIN CERTIFICATE-----" "$crt_file" || ! grep -Fq "-----END CERTIFICATE-----" "$crt_file"; then
+    echo "FAIL: malformed PEM certificate in $crt_file" >&2
+    exit 1
+  fi
+  tr -d "\r" < "$crt_file" | awk "NF { print }" >> "$CA_OUT"
+  CA_CNT=$((CA_CNT + 1))
+done < <(LC_ALL=C find "$MOZ_DIR" -maxdepth 1 -name "*.crt" | LC_ALL=C sort)
+if [ "$CA_CNT" -lt 50 ]; then
+  echo "FAIL: expected >= 50 Mozilla root CAs, found $CA_CNT" >&2
+  exit 1
+fi
+chmod 644 "$CA_OUT"
+echo "OK: assembled deterministic etc/ssl/certs/ca-certificates.crt (${CA_CNT} certs, $(wc -c < "$CA_OUT" | tr -d " ") bytes)"
 
 echo "[3/4] Building deterministic BusyBox armhf initramfs.cpio.gz & staging public Debian firmware..."
 mkdir -p /tmp/bb-debs /tmp/bb-extract /tmp/bb-stage/bin
@@ -320,43 +334,10 @@ if [ -z "$BB_BIN" ]; then
   echo "FAIL: busybox binary missing from busybox-static:armhf (checked /bin/busybox and /usr/bin/busybox)" >&2
   exit 1
 fi
-python3 - "$BB_BIN" << "BB_ELF_PYEOF"
-import os, struct, sys
-
-path = sys.argv[1]
-if os.path.islink(path) or not os.path.isfile(path):
-    raise SystemExit(f"FAIL: {path} is not a regular non-symlink file")
-data = open(path, "rb").read()
-if len(data) < 100 * 1024:
-    raise SystemExit(f"FAIL: {path} is too small ({len(data)} bytes < 102400) — not a static BusyBox ELF")
-if len(data) < 52 or data[0:4] != b"\x7fELF":
-    raise SystemExit(f"FAIL: {path} is not an ELF binary (magic={data[0:4]!r})")
-ei_class, ei_data = data[4], data[5]
-e_machine = struct.unpack_from("<H", data, 18)[0]
-if ei_class != 1 or ei_data != 1 or e_machine != 40:
-    raise SystemExit(
-        f"FAIL: {path} must be 32-bit LE ARM ELF (got EI_CLASS={ei_class}, EI_DATA={ei_data}, e_machine={e_machine})"
-    )
-e_phoff = struct.unpack_from("<I", data, 28)[0]
-e_phentsize, e_phnum = struct.unpack_from("<HH", data, 42)
-if e_phnum == 0 or e_phentsize < 32 or e_phoff + e_phnum * e_phentsize > len(data):
-    raise SystemExit(
-        f"FAIL: {path} has invalid ELF32 program header table (phoff={e_phoff}, phentsize={e_phentsize}, phnum={e_phnum})"
-    )
-for i in range(e_phnum):
-    p_type = struct.unpack_from("<I", data, e_phoff + i * e_phentsize)[0]
-    if p_type == 3:  # PT_INTERP
-        raise SystemExit(f"FAIL: {path} contains PT_INTERP (must be statically linked busybox-static:armhf)")
-req_applets = ("ash", "switch_root", "sha256sum")
-missing = [app for app in req_applets if (b"\x00" + app.encode("ascii") + b"\x00") not in data]
-if missing:
-    missing_csv = ", ".join(missing)
-    raise SystemExit(f"FAIL: {path} missing required BusyBox applets: {missing_csv}")
-applets_csv = ",".join(req_applets)
-print(f"OK: verified static ARMv7 BusyBox ELF ({path}, {len(data)} bytes, applets={applets_csv})")
-BB_ELF_PYEOF
 cp -f "$BB_BIN" /tmp/bb-stage/bin/busybox
 chmod 755 /tmp/bb-stage/bin/busybox
+cp -f "$BB_BIN" /out/.verify-busybox
+chmod 755 /out/.verify-busybox
 (
   cd /tmp/bb-stage
   LC_ALL=C find . -print0 | LC_ALL=C sort -z | cpio --null --reproducible -R 0:0 -o -H newc 2>/dev/null \
@@ -388,139 +369,26 @@ else
   cp -f /tmp/fw-extract/lib/firmware/regulatory.db.p7s /out/regulatory.db.p7s
 fi
 
-echo "[4/4] Verifying fail-closed DT_NEEDED + VERNEED closure across all CMU runtime binaries..."
-python3 - << "PYEOF"
-import os, re, subprocess
-
-root = "/tmp/stage-root"
-req_bins = [
-    "usr/bin/amixer",
-    "usr/bin/aplay",
-    "usr/bin/media-ctl",
-    "usr/bin/v4l2-ctl",
-    "usr/bin/dbus-daemon",
-    "usr/bin/iw",
-    "usr/sbin/hostapd",
-    "usr/sbin/wpa_supplicant",
-    "usr/sbin/xtables-legacy-multi",
-    "usr/libexec/bluetooth/bluetoothd",
-]
-req_config_groups = [
-    ("usr/share/dbus-1/system.conf", "etc/dbus-1/system.conf"),
-    ("etc/dbus-1/system.d/bluetooth.conf", "usr/share/dbus-1/system.d/bluetooth.conf"),
-    ("usr/share/alsa/alsa.conf",),
-    ("etc/ssl/certs/ca-certificates.crt",),
-]
-for xt_mod in ("libxt_standard.so", "libxt_conntrack.so", "libxt_state.so", "libxt_udp.so", "libxt_tcp.so"):
-    xt_found = any(
-        os.path.isfile(os.path.join(root, d, xt_mod))
-        for d in ("usr/lib/arm-linux-gnueabihf/xtables", "lib/arm-linux-gnueabihf/xtables")
-    )
-    if not xt_found:
-        raise SystemExit(f"FAIL: required Bookworm xtables plugin missing: {xt_mod}")
-for group in req_config_groups:
-    if not any(os.path.isfile(os.path.join(root, rel)) for rel in group):
-        raise SystemExit(f"FAIL: required Bookworm runtime config missing (tried {group})")
-
-search_dirs = [
-    os.path.join(root, "usr/lib/arm-linux-gnueabihf"),
-    os.path.join(root, "lib/arm-linux-gnueabihf"),
-]
-resolved_bins = []
-for rel in req_bins:
-    cands = [rel]
-    if rel.startswith("usr/"):
-        cands.append(rel[4:])
-    found = next((os.path.join(root, c) for c in cands if os.path.isfile(os.path.join(root, c))), None)
-    if not found:
-        raise SystemExit(f"FAIL: required Bookworm armhf binary missing: {rel}")
-    resolved_bins.append(found)
-
-def resolve_lib(name):
-    for d in search_dirs:
-        p = os.path.join(d, name)
-        if os.path.lexists(p):
-            seen_s = set()
-            cur = p
-            while os.path.islink(cur):
-                if cur in seen_s:
-                    return None
-                seen_s.add(cur)
-                tgt = os.readlink(cur)
-                if os.path.isabs(tgt):
-                    cur = os.path.join(root, tgt.lstrip("/"))
-                else:
-                    cur = os.path.normpath(os.path.join(os.path.dirname(cur), tgt))
-            if os.path.isfile(cur):
-                return cur
-    return None
-
-def needed_and_verneed(elf_path):
-    out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-dV", elf_path], text=True, stderr=subprocess.DEVNULL)
-    needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", out)
-    vers = set()
-    in_vn = False
-    for line in out.splitlines():
-        if "Version needs section" in line:
-            in_vn = True
-        elif "Version definition section" in line or "Version symbols section" in line:
-            in_vn = False
-        elif in_vn:
-            m = re.search(r"Name:\s+(\S+)", line)
-            if m and m.group(1).startswith(("GLIBC_", "GLIBCXX_")):
-                vers.add(m.group(1))
-    return needed, vers
-
-def verdefs(lib_path):
-    out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-V", lib_path], text=True, stderr=subprocess.DEVNULL)
-    defs = set()
-    in_vd = False
-    for line in out.splitlines():
-        if "Version definition section" in line:
-            in_vd = True
-        elif "Version needs section" in line or "Version symbols section" in line:
-            in_vd = False
-        elif in_vd:
-            m = re.search(r"Name:\s+(\S+)", line)
-            if m and m.group(1).startswith(("GLIBC_", "GLIBCXX_")):
-                defs.add(m.group(1))
-    return defs
-
-libc_path = resolve_lib("libc.so.6")
-libstdcxx_path = resolve_lib("libstdc++.so.6")
-libcrypt_path = resolve_lib("libcrypt.so.1")
-if not libc_path or not libstdcxx_path or not libcrypt_path:
-    raise SystemExit("FAIL: missing libc.so.6, libstdc++.so.6, or libcrypt.so.1 in Bookworm armhf sysroot!")
-avail_vers = verdefs(libc_path) | verdefs(libstdcxx_path)
-
-visited = set()
-queue = list(resolved_bins)
-missing_libs = []
-missing_vers = []
-while queue:
-    cur = queue.pop(0)
-    if cur in visited:
-        continue
-    visited.add(cur)
-    needed, req_v = needed_and_verneed(cur)
-    for v in sorted(req_v):
-        if v not in avail_vers:
-            missing_vers.append((os.path.relpath(cur, root), v))
-    for lib in needed:
-        if lib.startswith("ld-linux"):
-            continue
-        lp = resolve_lib(lib)
-        if not lp:
-            missing_libs.append((os.path.relpath(cur, root), lib))
-        elif lp not in visited:
-            queue.append(lp)
-
-if missing_libs:
-    raise SystemExit(f"FAIL: unresolved DT_NEEDED libs in Bookworm sysroot: {missing_libs[:10]}")
-if missing_vers:
-    raise SystemExit(f"FAIL: unresolved GLIBC/GLIBCXX VERNEED symbols: {missing_vers[:10]}")
-print(f"BOOKWORM_SYSROOT_CLOSURE_OK: {len(resolved_bins)} bins, {len(visited)} ELFs verified")
-PYEOF
+echo "[4/4] Verifying Bookworm xtables plugins and runtime configs..."
+for xt_mod in libxt_standard.so libxt_conntrack.so libxt_state.so libxt_udp.so libxt_tcp.so; do
+  if [ ! -f "/tmp/stage-root/usr/lib/arm-linux-gnueabihf/xtables/${xt_mod}" ] && \
+     [ ! -f "/tmp/stage-root/lib/arm-linux-gnueabihf/xtables/${xt_mod}" ]; then
+    echo "FAIL: required Bookworm xtables plugin missing: ${xt_mod}" >&2
+    exit 1
+  fi
+done
+if [ ! -f /tmp/stage-root/usr/share/dbus-1/system.conf ] && [ ! -f /tmp/stage-root/etc/dbus-1/system.conf ]; then
+  echo "FAIL: required Bookworm D-Bus system.conf missing" >&2
+  exit 1
+fi
+if [ ! -f /tmp/stage-root/etc/dbus-1/system.d/bluetooth.conf ] && [ ! -f /tmp/stage-root/usr/share/dbus-1/system.d/bluetooth.conf ]; then
+  echo "FAIL: required Bookworm BlueZ bluetooth.conf missing" >&2
+  exit 1
+fi
+if [ ! -f /tmp/stage-root/usr/share/alsa/alsa.conf ] || [ ! -s /tmp/stage-root/etc/ssl/certs/ca-certificates.crt ]; then
+  echo "FAIL: required Bookworm alsa.conf or ca-certificates.crt missing" >&2
+  exit 1
+fi
 
 mkdir -p /tmp/stage-root/etc
 printf "suite=bookworm\narch=armhf\n" > /tmp/stage-root/etc/greenlight-sysroot-profile
@@ -534,12 +402,33 @@ mv /out/arm-tools/rootfs.tmp /out/arm-tools/rootfs
 chown -R "${HOST_UID}:${HOST_GID}" \
   /out/arm-tools \
   /out/initramfs.cpio.gz \
+  /out/.verify-busybox \
   /out/wl128x-fw5 \
   /out/cmu-bins \
   /out/sdma-imx6q.bin \
   /out/regulatory.db \
   /out/regulatory.db.p7s
 '
+
+trap 'rm -f "${OUT_DIR}/.verify-busybox"' EXIT
+MZD_CHECK_BIN="$(resolve_mzd_check_bin "${REPO_DIR}")"
+echo "[host-verify] Auditing static ARMv7 BusyBox ELF & Bookworm sysroot DT_NEEDED/VERNEED closure..."
+"${MZD_CHECK_BIN}" elf "${OUT_DIR}/.verify-busybox" \
+  --static-busybox --min-bytes 100000 --require-applets "ash,switch_root,sha256sum"
+rm -f "${OUT_DIR}/.verify-busybox"
+"${MZD_CHECK_BIN}" sysroot-closure \
+  --stage "${OUT_DIR}/arm-tools/rootfs" \
+  --verify-verneed \
+  --root-bin usr/bin/amixer \
+  --root-bin usr/bin/aplay \
+  --root-bin usr/bin/media-ctl \
+  --root-bin usr/bin/v4l2-ctl \
+  --root-bin usr/bin/dbus-daemon \
+  --root-bin usr/bin/iw \
+  --root-bin usr/sbin/hostapd \
+  --root-bin usr/sbin/wpa_supplicant \
+  --root-bin usr/sbin/xtables-legacy-multi \
+  --root-bin usr/libexec/bluetooth/bluetoothd
 
 if [ -n "$BLOBS_DIR" ]; then
   nvs="$BLOBS_DIR/wl128x-nvs.bin"

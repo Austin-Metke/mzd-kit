@@ -169,7 +169,8 @@ sr_run_line=$(grep -n 'mount --move /run /newroot/run' "${INIT_DIR}/lib-runtime-
 sr_dev_line=$(grep -n 'mount --move /dev /newroot/dev' "${INIT_DIR}/lib-runtime-boot.sh" | head -n 1 | cut -d: -f1)
 if printf '%s\n' "$bb_loop" | grep -Eq '(^|[[:space:]])switch_root([[:space:]]|;|$)' \
     && printf '%s\n' "$bb_loop" | grep -Eq '(^|[[:space:]])sha256sum([[:space:]]|;|$)' \
-    && grep -Fq 'REQ_APPLETS_PYEOF' "${BUILD_ALL[@]}" \
+    && grep -Fq -- '--static-busybox' "${BUILD_ALL[@]}" \
+    && grep -Fq -- '--require-applets "switch_root,sha256sum,dumpleases"' "${BUILD_ALL[@]}" \
     && grep -Fq 'exec /bin/busybox switch_root /newroot "$s1_init"' "${RT_ALL[@]}" \
     && grep -Fq 'PATH_A_DISPATCH_FAIL: switch_root unavailable' "${RT_ALL[@]}" \
     && [ -n "$sr_run_line" ] && [ -n "$sr_dev_line" ] && [ "$sr_run_line" -lt "$sr_dev_line" ]; then
@@ -185,18 +186,16 @@ fi
 BUILD_SYSROOT_SH="${REPO_DIR}/bsp/scripts/build-bookworm-sysroot.sh"
 if grep -Fq '/tmp/bb-extract/bin/busybox /tmp/bb-extract/usr/bin/busybox' "$BUILD_SYSROOT_SH" \
     && ! grep -Eq 'find[[:space:]].*-name[[:space:]]+["'"'"']?busybox' "$BUILD_SYSROOT_SH" \
-    && grep -Fq 'BB_ELF_PYEOF' "$BUILD_SYSROOT_SH" \
-    && grep -Fq 'e_machine != 40' "$BUILD_SYSROOT_SH" \
-    && grep -Fq 'p_type == 3' "$BUILD_SYSROOT_SH" \
-    && grep -Fq '("ash", "switch_root", "sha256sum")' "$BUILD_SYSROOT_SH"; then
-    pass "Bookworm sysroot: explicit bin/busybox extraction (no unanchored find) + static ARM ELF/applet gate present"
+    && grep -Fq -- '--static-busybox --min-bytes 100000 --require-applets "ash,switch_root,sha256sum"' "$BUILD_SYSROOT_SH"; then
+    pass "Bookworm sysroot: explicit bin/busybox extraction (no unanchored find) + pure-Rust static ARM ELF/applet gate present"
 else
-    fail "Bookworm sysroot: missing explicit bin/busybox path, unanchored find still present, or missing ELF/applet gate"
+    fail "Bookworm sysroot: missing explicit bin/busybox path, unanchored find still present, or missing pure-Rust ELF/applet gate"
 fi
 
-if command -v python3 >/dev/null 2>&1; then
-    BB_GATE_PY="${TMP_ROOT}/bb-elf-gate.py"
-    sed -n '/<< "BB_ELF_PYEOF"/,/^BB_ELF_PYEOF$/p' "$BUILD_SYSROOT_SH" | sed '1d;$d' > "$BB_GATE_PY"
+# shellcheck source=bsp/scripts/lib/host-tools.sh
+source "${REPO_DIR}/bsp/scripts/lib/host-tools.sh"
+MZD_CHECK_TEST_BIN="$(resolve_mzd_check_bin "${REPO_DIR}")"
+if [ -x "$MZD_CHECK_TEST_BIN" ] && command -v python3 >/dev/null 2>&1; then
     BB_TEST_DIR="${TMP_ROOT}/bb-gate-test"
     mkdir -p "$BB_TEST_DIR"
     printf 'BUSYBOX=y\n' > "${BB_TEST_DIR}/conf-hook-busybox"
@@ -223,21 +222,21 @@ def make_elf32(ei_class=1, ei_data=1, e_machine=40, p_types=(1,), payload=b"", t
     buf[4096:4096 + len(payload)] = payload
     return bytes(buf)
 
-good_applets = b"\x00ash\x00sh\x00switch_root\x00sha256sum\x00"
+good_applets = b"BusyBox v1.35.0\x00[\x00[[\x00ash\x00sh\x00switch_root\x00sha256sum\x00\x00"
 open(os.path.join(out_dir, "good-arm-static"), "wb").write(make_elf32(payload=good_applets))
 open(os.path.join(out_dir, "bad-dynamic"), "wb").write(make_elf32(p_types=(1, 3), payload=good_applets))
 open(os.path.join(out_dir, "bad-arch"), "wb").write(make_elf32(ei_class=2, e_machine=62, payload=good_applets))
-open(os.path.join(out_dir, "bad-missing-applet"), "wb").write(make_elf32(payload=b"\x00ash\x00sha256sum\x00"))
+open(os.path.join(out_dir, "bad-missing-applet"), "wb").write(make_elf32(payload=b"BusyBox v1.35.0\x00[\x00[[\x00ash\x00sha256sum\x00\x00"))
 MK_ELF_PYEOF
 
-    if python3 "$BB_GATE_PY" "${BB_TEST_DIR}/good-arm-static" >/dev/null 2>&1 \
-        && ! python3 "$BB_GATE_PY" "${BB_TEST_DIR}/conf-hook-busybox" >/dev/null 2>&1 \
-        && ! python3 "$BB_GATE_PY" "${BB_TEST_DIR}/bad-dynamic" >/dev/null 2>&1 \
-        && ! python3 "$BB_GATE_PY" "${BB_TEST_DIR}/bad-arch" >/dev/null 2>&1 \
-        && ! python3 "$BB_GATE_PY" "${BB_TEST_DIR}/bad-missing-applet" >/dev/null 2>&1; then
-        pass "Bookworm sysroot: BB_ELF_PYEOF accepts valid static ARMv7 BusyBox and rejects BUSYBOX=y, PT_INTERP, wrong arch & missing applets"
+    if "$MZD_CHECK_TEST_BIN" elf "${BB_TEST_DIR}/good-arm-static" --static-busybox --min-bytes 100000 --require-applets "ash,switch_root,sha256sum" >/dev/null 2>&1 \
+        && ! "$MZD_CHECK_TEST_BIN" elf "${BB_TEST_DIR}/conf-hook-busybox" --static-busybox --min-bytes 100000 --require-applets "ash,switch_root,sha256sum" >/dev/null 2>&1 \
+        && ! "$MZD_CHECK_TEST_BIN" elf "${BB_TEST_DIR}/bad-dynamic" --static-busybox --min-bytes 100000 --require-applets "ash,switch_root,sha256sum" >/dev/null 2>&1 \
+        && ! "$MZD_CHECK_TEST_BIN" elf "${BB_TEST_DIR}/bad-arch" --static-busybox --min-bytes 100000 --require-applets "ash,switch_root,sha256sum" >/dev/null 2>&1 \
+        && ! "$MZD_CHECK_TEST_BIN" elf "${BB_TEST_DIR}/bad-missing-applet" --static-busybox --min-bytes 100000 --require-applets "ash,switch_root,sha256sum" >/dev/null 2>&1; then
+        pass "Bookworm sysroot: mzd-check --static-busybox accepts valid static ARMv7 BusyBox and rejects BUSYBOX=y, PT_INTERP, wrong arch & missing applets"
     else
-        fail "Bookworm sysroot: BB_ELF_PYEOF behavioral positive/negative check failed"
+        fail "Bookworm sysroot: mzd-check --static-busybox behavioral positive/negative check failed"
     fi
 fi
 

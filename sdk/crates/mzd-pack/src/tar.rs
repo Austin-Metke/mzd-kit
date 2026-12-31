@@ -183,13 +183,18 @@ pub fn read_tar_entries(tar_bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, T
 /// Map of normalized tar entry paths to their regular-file payloads.
 pub type TarEntries = BTreeMap<String, Vec<u8>>;
 
-fn run_zstd_or_gzip(
+enum SpawnOrRunError {
+    NotFound,
+    Other(TarError),
+}
+
+fn run_external_compressor(
     bin: &str,
     args: &[&str],
     input: &[u8],
     max_out_bytes: usize,
     action: &str,
-) -> Result<Vec<u8>, TarError> {
+) -> Result<Vec<u8>, SpawnOrRunError> {
     let mut child = Command::new(bin)
         .args(args)
         .stdin(Stdio::piped())
@@ -197,28 +202,30 @@ fn run_zstd_or_gzip(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound && bin == "zstd" {
-                TarError(
-                    "failed to invoke `zstd`: executable not found on PATH (install zstd: macOS `brew install zstd`, Debian/Ubuntu `apt install zstd`)"
-                        .to_string(),
-                )
+            if e.kind() == std::io::ErrorKind::NotFound {
+                SpawnOrRunError::NotFound
             } else {
-                TarError(format!("failed to invoke `{bin}` ({action}): {e}"))
+                SpawnOrRunError::Other(TarError(format!(
+                    "failed to invoke `{bin}` ({action}): {e}"
+                )))
             }
         })?;
 
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| TarError(format!("failed to open stdin pipe for `{bin}` ({action})")))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| TarError(format!("failed to open stdout pipe for `{bin}` ({action})")))?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| TarError(format!("failed to open stderr pipe for `{bin}` ({action})")))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        SpawnOrRunError::Other(TarError(format!(
+            "failed to open stdin pipe for `{bin}` ({action})"
+        )))
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        SpawnOrRunError::Other(TarError(format!(
+            "failed to open stdout pipe for `{bin}` ({action})"
+        )))
+    })?;
+    let mut stderr = child.stderr.take().ok_or_else(|| {
+        SpawnOrRunError::Other(TarError(format!(
+            "failed to open stderr pipe for `{bin}` ({action})"
+        )))
+    })?;
 
     let payload = input.to_vec();
     let writer = std::thread::spawn(move || -> std::io::Result<()> {
@@ -243,52 +250,111 @@ fn run_zstd_or_gzip(
         let _ = child.wait();
         let _ = writer.join();
         let _ = err_reader.join();
-        return Err(TarError(format!(
+        return Err(SpawnOrRunError::Other(TarError(format!(
             "{bin} {action} output exceeds maximum {max_out_bytes} bytes"
-        )));
+        ))));
     }
 
-    let status = child
-        .wait()
-        .map_err(|e| TarError(format!("failed waiting on `{bin}` ({action}): {e}")))?;
+    let status = child.wait().map_err(|e| {
+        SpawnOrRunError::Other(TarError(format!(
+            "failed waiting on `{bin}` ({action}): {e}"
+        )))
+    })?;
     let _ = writer.join();
     let err_bytes = err_reader.join().unwrap_or_default();
 
-    read_res.map_err(|e| TarError(format!("failed reading `{bin}` ({action}) stdout: {e}")))?;
+    read_res.map_err(|e| {
+        SpawnOrRunError::Other(TarError(format!(
+            "failed reading `{bin}` ({action}) stdout: {e}"
+        )))
+    })?;
     if !status.success() {
-        return Err(TarError(format!(
+        return Err(SpawnOrRunError::Other(TarError(format!(
             "{bin} {action} failed: {}",
             String::from_utf8_lossy(&err_bytes).trim()
-        )));
+        ))));
     }
     Ok(out_bytes)
 }
 
-fn run_decompressor(bin: &str, input: &[u8]) -> Result<Vec<u8>, TarError> {
-    run_zstd_or_gzip(bin, &["-dc"], input, MAX_BASE_TAR_BYTES, "decompression")
+fn run_zstd_or_gzip(
+    bin: &str,
+    args: &[&str],
+    input: &[u8],
+    max_out_bytes: usize,
+    action: &str,
+) -> Result<Vec<u8>, TarError> {
+    match run_external_compressor(bin, args, input, max_out_bytes, action) {
+        Ok(out) => Ok(out),
+        Err(SpawnOrRunError::NotFound) if bin == "zstd" => Err(TarError(
+            "failed to invoke `zstd`: executable not found on PATH (install zstd: macOS `brew install zstd`, Debian/Ubuntu `apt install zstd`)"
+                .to_string(),
+        )),
+        Err(SpawnOrRunError::NotFound) => Err(TarError(format!(
+            "failed to invoke `{bin}` ({action}): executable not found on PATH"
+        ))),
+        Err(SpawnOrRunError::Other(e)) => Err(e),
+    }
+}
+
+/// Compress `input` with Zstandard (`-19 -T1` deterministic by default, or `-3 -T0` for `--fast`
+/// local dev builds). When `wlog21` is true, caps window log to 2 MiB (`--zstd=wlog=21`) for
+/// bounded ARMv7 Stage 2 / kernel decompression memory.
+pub fn compress_zstd_level(input: &[u8], fast: bool, wlog21: bool) -> Result<Vec<u8>, TarError> {
+    let args: &[&str] = match (fast, wlog21) {
+        (false, true) => &["-19", "-T1", "--zstd=wlog=21", "-q", "-c"],
+        (true, true) => &["-3", "-T0", "--zstd=wlog=21", "-q", "-c"],
+        (false, false) => &["-19", "-T1", "-q", "-c"],
+        (true, false) => &["-3", "-T0", "-q", "-c"],
+    };
+    run_zstd_or_gzip("zstd", args, input, MAX_BASE_TAR_BYTES, "compression")
 }
 
 /// Compress `input` deterministically into a single RFC 8878 Zstandard frame capped to a 2 MiB
-/// window (`zstd -19 -T1 --zstd=wlog=21 -q -c`) for zero-gap multi-frame initramfs overlays.
+/// window (`zstd -19 -T1 --zstd=wlog=21 -q -c`) for initramfs archives.
 pub fn compress_zstd_wlog21(input: &[u8]) -> Result<Vec<u8>, TarError> {
+    compress_zstd_level(input, false, true)
+}
+
+/// Compress `input` deterministically with `gzip -n -9 -c` (zero mtime header).
+pub fn compress_gzip_deterministic(input: &[u8]) -> Result<Vec<u8>, TarError> {
     run_zstd_or_gzip(
-        "zstd",
-        &["-19", "-T1", "--zstd=wlog=21", "-q", "-c"],
+        "gzip",
+        &["-n", "-9", "-c"],
         input,
         MAX_BASE_TAR_BYTES,
         "compression",
     )
 }
 
+/// Compress `input` into Linux kernel LZ4-legacy format (`lz4 -l -9 -q -c` when `lz4` is
+/// installed on PATH, falling back deterministically to pure-Rust [`crate::lz4_legacy::encode_lz4_legacy`]
+/// on minimal hosts without `lz4`).
+pub fn compress_lz4_legacy(input: &[u8]) -> Result<Vec<u8>, TarError> {
+    match run_external_compressor(
+        "lz4",
+        &["-l", "-9", "-q", "-c"],
+        input,
+        MAX_BASE_TAR_BYTES,
+        "compression",
+    ) {
+        Ok(out) => Ok(out),
+        Err(SpawnOrRunError::NotFound) => Ok(crate::lz4_legacy::encode_lz4_legacy(input)),
+        Err(SpawnOrRunError::Other(e)) => Err(e),
+    }
+}
+
 /// Decompress `.tar.zst`, `.tar.gz`, or raw `.tar` bytes already verified by SHA-256 (zero TOCTOU)
-/// and return normalized paths with POSIX permission bits.
+/// in pure Rust (`ruzstd` / `option_a2_ffx00::gzip`) and return normalized paths with POSIX permission bits.
 pub fn parse_tarball_files_bytes(raw: &[u8]) -> Result<TarFileEntries, TarError> {
     let tar_bytes;
     let slice: &[u8] = if raw.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        tar_bytes = run_decompressor("zstd", raw)?;
+        tar_bytes = crate::lz4_legacy::decompress_zstd_bounded(raw, MAX_BASE_TAR_BYTES)
+            .map_err(TarError)?;
         &tar_bytes
     } else if raw.starts_with(&[0x1F, 0x8B, 0x08]) {
-        tar_bytes = run_decompressor("gzip", raw)?;
+        tar_bytes = option_a2_ffx00::gzip::decompress_gzip_bounded(raw, MAX_BASE_TAR_BYTES)
+            .map_err(|e| TarError(format!("gzip decompression failed: {e}")))?;
         &tar_bytes
     } else {
         raw

@@ -19,12 +19,17 @@
 
 #![forbid(unsafe_code)]
 
+mod crate_meta;
+mod docs_site;
 mod evidence;
+mod gate;
 mod hygiene;
 mod markdown;
 mod render_html;
 mod render_md;
 mod rust_sdk_doc;
+#[cfg(test)]
+mod test_gates;
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +46,9 @@ fn main() -> ExitCode {
     match args.as_slice() {
         [cmd] if cmd == "docs" => run_docs(false),
         [cmd, flag] if cmd == "docs" && flag == "--check" => run_docs(true),
+        [cmd, rest @ ..] if cmd == "gate" => gate::run_gate_cli(rest),
+        [cmd, rest @ ..] if cmd == "docs-site" => docs_site::run_docs_site_cli(rest, &repo_root()),
+        [cmd, rest @ ..] if cmd == "crate-meta" => crate_meta::run_crate_meta_cli(rest),
         [flag] if flag == "-h" || flag == "--help" => {
             print_usage();
             ExitCode::SUCCESS
@@ -56,8 +64,11 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "Usage:\n  \
-         cargo xtask docs          Regenerate all marked doc tables from mzd-protocol::catalog\n  \
-         cargo xtask docs --check  Verify evidence & fail non-zero if generated docs drifted"
+         cargo xtask docs                  Regenerate all marked doc tables from mzd-protocol::catalog\n  \
+         cargo xtask docs --check          Verify evidence & fail non-zero if generated docs drifted\n  \
+         cargo xtask docs-site [--root D]  Validate docs/site HTML balance, links, anchors & JS\n  \
+         cargo xtask gate <SUBCMD> ...     Run fail-closed safety gate helpers (pid1-audit, cargo-lock, seam-contract, zimage-initrd, zero-python)\n  \
+         cargo xtask crate-meta ...        JSON metadata helpers for publish-crates.sh"
     );
 }
 

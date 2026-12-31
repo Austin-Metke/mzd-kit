@@ -33,8 +33,8 @@ check_deps() {
   echo ""
 
   case "$GREENLIGHT_SYSROOT_PROFILE" in
-    bookworm|trixie) ;;
-    *) report_miss "GREENLIGHT_SYSROOT_PROFILE=$GREENLIGHT_SYSROOT_PROFILE (expected bookworm or trixie)" ;;
+    bookworm) ;;
+    *) report_miss "GREENLIGHT_SYSROOT_PROFILE=$GREENLIGHT_SYSROOT_PROFILE (expected bookworm)" ;;
   esac
 
   case "$GREENLIGHT_BENCH_MODE" in
@@ -99,18 +99,12 @@ check_deps() {
   fi
   if [ -n "$GREENLIGHT_MZD_BOOT_BIN" ]; then
     if [ -f "$GREENLIGHT_MZD_BOOT_BIN" ] && [ ! -L "$GREENLIGHT_MZD_BOOT_BIN" ]; then
-      if python3 - "$GREENLIGHT_MZD_BOOT_BIN" << 'MZD_ELF_PYEOF'
-import struct, sys
-data = open(sys.argv[1], "rb").read(64)
-if len(data) < 52 or data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
-    sys.exit(1)
-_, e_machine = struct.unpack_from("<HH", data, 16)
-sys.exit(0 if e_machine == 40 else 1)
-MZD_ELF_PYEOF
-      then
+      local mzd_check_bin
+      mzd_check_bin="$(resolve_mzd_check_bin "$REPO_DIR")"
+      if "$mzd_check_bin" elf "$GREENLIGHT_MZD_BOOT_BIN" --abi-only >/dev/null 2>&1; then
         report_ok "mzd-boot: $GREENLIGHT_MZD_BOOT_BIN (ARM32 ELF verified)"
       else
-        report_miss "mzd-boot: $GREENLIGHT_MZD_BOOT_BIN must be a 32-bit little-endian ARM ELF"
+        report_miss "mzd-boot: $GREENLIGHT_MZD_BOOT_BIN must be a 32-bit little-endian ARMv7 ELF"
       fi
     else
       report_miss "mzd-boot: $GREENLIGHT_MZD_BOOT_BIN (must be an existing regular file)"
@@ -118,27 +112,12 @@ MZD_ELF_PYEOF
   fi
   if [ -n "$GREENLIGHT_OPTION_A2_BIN" ]; then
     if [ -f "$GREENLIGHT_OPTION_A2_BIN" ] && [ ! -L "$GREENLIGHT_OPTION_A2_BIN" ]; then
-      if python3 - "$GREENLIGHT_OPTION_A2_BIN" << 'A2_ELF_PYEOF'
-import struct, sys
-data = open(sys.argv[1], "rb").read()
-if len(data) < 52 or data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
-    sys.exit(1)
-_, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIIIIIHHH", data, 16)
-if e_machine != 40 or e_phoff == 0 or e_phnum == 0:
-    sys.exit(1)
-for i in range(e_phnum):
-    off = e_phoff + i * e_phentsize
-    if off + 4 > len(data):
-        sys.exit(1)
-    p_type = struct.unpack_from("<I", data, off)[0]
-    if p_type == 3:  # PT_INTERP -> dynamic ELF rejected!
-        sys.exit(2)
-sys.exit(0)
-A2_ELF_PYEOF
-      then
+      local mzd_check_bin
+      mzd_check_bin="$(resolve_mzd_check_bin "$REPO_DIR")"
+      if "$mzd_check_bin" elf "$GREENLIGHT_OPTION_A2_BIN" --static-musl >/dev/null 2>&1; then
         report_ok "option-a2-ffx00: $GREENLIGHT_OPTION_A2_BIN (static ARM32 ELF, 0 PT_INTERP)"
       else
-        report_miss "option-a2-ffx00: $GREENLIGHT_OPTION_A2_BIN must be a static 32-bit ARM musl ELF with zero PT_INTERP!"
+        report_miss "option-a2-ffx00: $GREENLIGHT_OPTION_A2_BIN must be a stripped static 32-bit ARM musl ELF with zero PT_INTERP!"
       fi
     else
       report_miss "option-a2-ffx00: $GREENLIGHT_OPTION_A2_BIN (must be an existing regular file)"
@@ -309,14 +288,6 @@ A2_ELF_PYEOF
   fi
 
   echo "-- Host sysroot & firmware (GREENLIGHT_SYSROOT_DIR) --"
-  if [ "$GREENLIGHT_SYSROOT_PROFILE" = "trixie" ]; then
-    if [ -f "$GREENLIGHT_SYSROOT_DIR/arm-tools/rootfs/etc/greenlight-sysroot-profile" ] && \
-       grep -Fq "suite=trixie" "$GREENLIGHT_SYSROOT_DIR/arm-tools/rootfs/etc/greenlight-sysroot-profile"; then
-      report_ok "sysroot profile: trixie ($GREENLIGHT_SYSROOT_DIR/arm-tools/rootfs/etc/greenlight-sysroot-profile)"
-    else
-      report_miss "sysroot profile: expected Debian Trixie sysroot at $GREENLIGHT_SYSROOT_DIR (run ./bsp/scripts/build-trixie-sysroot.sh --out \"$GREENLIGHT_SYSROOT_DIR\" first)"
-    fi
-  fi
   local sysroot_req=(
     "arm-tools/rootfs/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3"
     "arm-tools/rootfs/usr/sbin/hostapd"

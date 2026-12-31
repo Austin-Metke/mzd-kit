@@ -16,6 +16,9 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 STAGE1_SRC="${REPO_ROOT}/boot/stage1"
 VERSION_ENV="${STAGE1_SRC}/uboot-version.env"
 
+# shellcheck source=bsp/scripts/lib/host-tools.sh
+source "${SCRIPT_DIR}/lib/host-tools.sh"
+
 if [[ ! -f "${VERSION_ENV}" ]]; then
     echo "ERROR: missing ${VERSION_ENV}" >&2
     exit 1
@@ -28,6 +31,8 @@ TARBALL_PATH="${MZD_UBOOT_TARBALL:-}"
 DOCKER_IMAGE="${MZD_STAGE1_DOCKER_IMAGE:-mazda-linux6-builder:latest}"
 NATIVE=0
 QEMU_SMOKE=0
+COMPILE_ONLY=0
+QEMU_ONLY=0
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
 
 usage() {
@@ -66,6 +71,14 @@ while [[ $# -gt 0 ]]; do
             QEMU_SMOKE=1
             shift
             ;;
+        --compile-only)
+            COMPILE_ONLY=1
+            shift
+            ;;
+        --qemu-only)
+            QEMU_ONLY=1
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -88,6 +101,76 @@ sha256_file() {
 
 mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
+
+run_qemu_smoke() {
+    local out_dir="$1"
+    local qwork
+    qwork="$(mktemp -d /tmp/mzd-stage1-qemu.XXXXXX)"
+    trap '[[ -n "${qwork:-}" ]] && rm -rf "${qwork}"' RETURN
+    echo "[stage1] Running dual-address QEMU sabrelite PIC smoke tests ..."
+    for addr in 0x10008000 0x12000000; do
+        local qlog="${qwork}/qemu_${addr}.log"
+        timeout 6 qemu-system-arm -M sabrelite -m 1024 -nographic -monitor none \
+            -serial null -serial stdio \
+            -device "loader,file=${out_dir}/mzd-stage1.bin,addr=${addr},force-raw=on,cpu-num=0" \
+            > "${qlog}" 2>&1 || true
+        if ! grep -q '^\[MZD1\]' "${qlog}" || \
+           ! grep -q "pc=${addr}" "${qlog}" || \
+           ! grep -q '^\[MZD1_BENCH_DONE\]' "${qlog}"; then
+            echo "ERROR: QEMU sabrelite PIC smoke failed at ${addr}!" >&2
+            cat "${qlog}" >&2
+            exit 1
+        fi
+        echo "  QEMU sabrelite @ ${addr}: PASS (pc=${addr}, MZD1_BENCH_DONE)"
+    done
+}
+
+pack_and_finalize_stage1() {
+    local out_dir="$1"
+    local stub_bin="$2"
+    local uboot_bin="$3"
+    local dtb_bin="$4"
+    local mzd_pack
+    mzd_pack="$(resolve_mzd_pack_bin "${REPO_ROOT}")"
+
+    echo "[stage1] Gate 4/4: Packing & verifying mzd-stage1.bin (ceiling <= ${STAGE1_MAX_BYTES} B) ..."
+    "${mzd_pack}" stage1 \
+        --semver "${STAGE1_SEMVER}" \
+        --abi "${STAGE1_ABI_VERSION}" \
+        --max-bytes "${STAGE1_MAX_BYTES}" \
+        "${stub_bin}" \
+        "${uboot_bin}" \
+        "${out_dir}/mzd-stage1.bin"
+    "${mzd_pack}" stage1 \
+        --verify "${out_dir}/mzd-stage1.bin" \
+        --max-bytes "${STAGE1_MAX_BYTES}"
+
+    local final_bytes final_sha dtb_bytes
+    final_bytes="$(wc -c < "${out_dir}/mzd-stage1.bin" | tr -d '[:space:]')"
+    dtb_bytes="$(wc -c < "${dtb_bin}" | tr -d '[:space:]')"
+    final_sha="$(sha256_file "${out_dir}/mzd-stage1.bin")"
+    printf '%s  mzd-stage1.bin\n' "${final_sha}" > "${out_dir}/mzd-stage1.bin.sha256"
+
+    cat > "${out_dir}/build-receipt.txt" <<RECEIPT
+uboot_version=${UBOOT_VERSION}
+uboot_tarball_sha256=${UBOOT_TARBALL_SHA256}
+stage1_semver=${STAGE1_SEMVER}
+stage1_abi=${STAGE1_ABI_VERSION}
+stage1_bytes=${final_bytes}
+stage1_max_bytes=${STAGE1_MAX_BYTES}
+stage1_dtb_bytes=${dtb_bytes}
+stage1_sha256=${final_sha}
+source_date_epoch=${SOURCE_DATE_EPOCH}
+zero_brick_gate=PASS
+pic_reloc_gate=PASS
+RECEIPT
+    echo "[stage1] DONE: ${out_dir}/mzd-stage1.bin (${final_bytes} B, sha256=${final_sha})"
+}
+
+if [[ "${QEMU_ONLY}" == "1" ]]; then
+    run_qemu_smoke "${OUT_DIR}"
+    exit 0
+fi
 
 if [[ -z "${TARBALL_PATH}" ]]; then
     CACHE_DIR="${MZD_STAGE1_CACHE_DIR:-${HOME}/.cache/mzd-kit/stage1}"
@@ -261,64 +344,26 @@ run_build_inner() {
         -c "${stage1_dir}/stage1_stub.S" -o "${work}/stage1_stub.o"
     arm-linux-gnueabihf-objcopy -O binary "${work}/stage1_stub.o" "${work}/stage1_stub.bin"
 
-    echo "[stage1] Gate 4/4: Packing & verifying mzd-stage1.bin (ceiling <= ${STAGE1_MAX_BYTES} B) ..."
-    python3 "${stage1_dir}/pack_stage1.py" \
-        --semver "${STAGE1_SEMVER}" \
-        --abi "${STAGE1_ABI_VERSION}" \
-        --max-bytes "${STAGE1_MAX_BYTES}" \
-        "${work}/stage1_stub.bin" \
-        "${src}/u-boot.bin" \
-        "${out_dir}/mzd-stage1.bin"
-    python3 "${stage1_dir}/pack_stage1.py" \
-        --verify "${out_dir}/mzd-stage1.bin" \
-        --max-bytes "${STAGE1_MAX_BYTES}"
-
-    local final_bytes final_sha dtb_bytes
-    final_bytes="$(stat -c%s "${out_dir}/mzd-stage1.bin")"
-    dtb_bytes="$(stat -c%s "${src}/dts/dt.dtb")"
-    final_sha="$(sha256sum "${out_dir}/mzd-stage1.bin" | awk '{print $1}')"
-    printf '%s  mzd-stage1.bin\n' "${final_sha}" > "${out_dir}/mzd-stage1.bin.sha256"
-
-    cat > "${out_dir}/build-receipt.txt" <<RECEIPT
-uboot_version=${UBOOT_VERSION}
-uboot_tarball_sha256=${UBOOT_TARBALL_SHA256}
-stage1_semver=${STAGE1_SEMVER}
-stage1_abi=${STAGE1_ABI_VERSION}
-stage1_bytes=${final_bytes}
-stage1_max_bytes=${STAGE1_MAX_BYTES}
-stage1_dtb_bytes=${dtb_bytes}
-stage1_sha256=${final_sha}
-source_date_epoch=${SOURCE_DATE_EPOCH}
-zero_brick_gate=PASS
-pic_reloc_gate=PASS
-RECEIPT
-
-    if [[ "${run_qemu}" == "1" ]]; then
-        echo "[stage1] Running dual-address QEMU sabrelite PIC smoke tests ..."
-        for addr in 0x10008000 0x12000000; do
-            local qlog="${work}/qemu_${addr}.log"
-            timeout 6 qemu-system-arm -M sabrelite -m 1024 -nographic -monitor none \
-                -serial null -serial stdio \
-                -device "loader,file=${out_dir}/mzd-stage1.bin,addr=${addr},force-raw=on,cpu-num=0" \
-                > "${qlog}" 2>&1 || true
-            if ! grep -q '^\[MZD1\]' "${qlog}" || \
-               ! grep -q "pc=${addr}" "${qlog}" || \
-               ! grep -q '^\[MZD1_BENCH_DONE\]' "${qlog}"; then
-                echo "ERROR: QEMU sabrelite PIC smoke failed at ${addr}!" >&2
-                cat "${qlog}" >&2
-                exit 1
-            fi
-            echo "  QEMU sabrelite @ ${addr}: PASS (pc=${addr}, MZD1_BENCH_DONE)"
-        done
+    if [[ "${COMPILE_ONLY}" == "1" ]]; then
+        cp -f "${work}/stage1_stub.bin" "${out_dir}/.stage1_stub.bin"
+        cp -f "${src}/u-boot.bin" "${out_dir}/.u-boot.bin"
+        cp -f "${src}/dts/dt.dtb" "${out_dir}/.dt.dtb"
+        return 0
     fi
 
-    echo "[stage1] DONE: ${out_dir}/mzd-stage1.bin (${final_bytes} B, sha256=${final_sha})"
+    pack_and_finalize_stage1 "${out_dir}" "${work}/stage1_stub.bin" "${src}/u-boot.bin" "${src}/dts/dt.dtb"
+
+    if [[ "${run_qemu}" == "1" ]]; then
+        run_qemu_smoke "${out_dir}"
+    fi
 }
 
 if [[ "${NATIVE}" == "1" ]]; then
     run_build_inner "${STAGE1_SRC}" "${TARBALL_PATH}" "${OUT_DIR}" "${QEMU_SMOKE}"
 else
-    # Run inside ephemeral Docker container with repo mounted read-only
+    # Compile U-Boot & run Gates 1..3 inside ephemeral Docker container with repo mounted read-only;
+    # run pure-Rust Gate 4 (`mzd-pack stage1`) on the host with zero Python dependency.
+    rm -f "${OUT_DIR}/.stage1_stub.bin" "${OUT_DIR}/.u-boot.bin" "${OUT_DIR}/.dt.dtb"
     docker run --rm \
         -e "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \
         -v "${REPO_ROOT}:/repo:ro" \
@@ -329,13 +374,26 @@ else
             set -euo pipefail
             /repo/bsp/scripts/build-stage1-uboot.sh \
                 --native \
+                --compile-only \
                 --tarball /tarball/${UBOOT_TARBALL_NAME} \
-                --out /out \
-                $( [[ "${QEMU_SMOKE}" == "1" ]] && printf '%s' '--qemu-smoke' )
+                --out /out
         "
-    if [[ ! -s "${OUT_DIR}/mzd-stage1.bin" ]]; then
-        echo "ERROR: Docker build succeeded but ${OUT_DIR}/mzd-stage1.bin is missing on host!" >&2
+    if [[ ! -s "${OUT_DIR}/.stage1_stub.bin" || ! -s "${OUT_DIR}/.u-boot.bin" || ! -s "${OUT_DIR}/.dt.dtb" ]]; then
+        echo "ERROR: Docker compile succeeded but staged Stage 1 raw outputs are missing on host!" >&2
         echo "  Hint: on macOS Docker/Colima, --out must reside under a shared path (e.g. build/stage1-uboot or \$HOME/...), not /tmp." >&2
+        exit 1
+    fi
+    pack_and_finalize_stage1 "${OUT_DIR}" "${OUT_DIR}/.stage1_stub.bin" "${OUT_DIR}/.u-boot.bin" "${OUT_DIR}/.dt.dtb"
+    rm -f "${OUT_DIR}/.stage1_stub.bin" "${OUT_DIR}/.u-boot.bin" "${OUT_DIR}/.dt.dtb"
+    if [[ "${QEMU_SMOKE}" == "1" ]]; then
+        docker run --rm \
+            -v "${REPO_ROOT}:/repo:ro" \
+            -v "${OUT_DIR}:/out" \
+            "${DOCKER_IMAGE}" \
+            /repo/bsp/scripts/build-stage1-uboot.sh --native --qemu-only --out /out
+    fi
+    if [[ ! -s "${OUT_DIR}/mzd-stage1.bin" ]]; then
+        echo "ERROR: Stage 1 build succeeded but ${OUT_DIR}/mzd-stage1.bin is missing on host!" >&2
         exit 1
     fi
 fi

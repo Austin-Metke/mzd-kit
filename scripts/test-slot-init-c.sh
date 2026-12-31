@@ -199,43 +199,62 @@ else
   pass "3g. slot-init.c fails closed when p4_dev is absent"
 fi
 
+# shellcheck source=bsp/scripts/lib/host-tools.sh
+source "${REPO_DIR}/bsp/scripts/lib/host-tools.sh"
+
 # 4. Post-pivot initramfs cleanup ordering guard (kills 0.275 s TIInit_10.6.15.bts -ENOENT race!)
-if python3 -B - "${SLOT_INIT_C}" <<'PY'
-import sys
-src = open(sys.argv[1], "r", encoding="utf-8").read()
-pivot_anchor = 'sys_mount(".", "/", NULL, MS_MOVE, NULL)'
-chroot_anchor = 'sys_chroot(".")'
-clean_call = 'clean_initramfs_dir(old_root_fd,'
-close_call = 'sys_close(old_root_fd);'
-open_old = 'old_root_fd = (int)sys_open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);'
-exec_call = 'sys_execve(init_rel,'
-pos = {}
-for k, needle in [
-    ("open_old", open_old),
-    ("pivot", pivot_anchor),
-    ("chroot", chroot_anchor),
-    ("clean", clean_call),
-    ("close", close_call),
-    ("exec", exec_call),
-]:
-    idx = src.rfind(needle) if k == "close" else src.find(needle)
-    if idx < 0:
-        raise SystemExit(f"missing anchor: {k} ({needle!r})")
-    pos[k] = idx
-# Require strict order: open("/") -> MS_MOVE -> chroot(".") -> clean_initramfs_dir(old_root_fd) -> close -> execve
-if not (pos["open_old"] < pos["pivot"] < pos["chroot"] < pos["clean"] < pos["close"] < pos["exec"]):
-    raise SystemExit(f"invalid pivot/cleanup order: {pos}")
-# Ensure clean_initramfs_dir is not also called before pivot
-if src[:pos["pivot"]].find("clean_initramfs_dir(") != -1:
-    # Ignore the function definition itself (`static void clean_initramfs_dir(`)
-    pre = src[:pos["pivot"]].replace("static void clean_initramfs_dir(", "")
-    # Ignore recursive call inside clean_initramfs_dir body
-    body_start = src.find("static void clean_initramfs_dir(")
-    body_end = src.find("\n}\n", body_start)
-    outside = src[body_end:pos["pivot"]]
-    if "clean_initramfs_dir(" in outside:
-        raise SystemExit("clean_initramfs_dir() called BEFORE MS_MOVE pivot!")
-PY
+if awk '
+  BEGIN {
+    off = 0
+    open_old = -1; pivot = -1; chroot = -1; clean = -1; close_fd = -1; exec_pos = -1
+    in_clean_def = 0; pre_pivot_clean = 0
+  }
+  {
+    line = $0
+    if (index(line, "static void clean_initramfs_dir(") > 0) {
+      in_clean_def = 1
+    }
+    if (open_old < 0 && (p = index(line, "old_root_fd = (int)sys_open(\"/\", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);")) > 0) {
+      open_old = off + p
+    }
+    if (pivot < 0 && (p = index(line, "sys_mount(\".\", \"/\", NULL, MS_MOVE, NULL)")) > 0) {
+      pivot = off + p
+    }
+    if (chroot < 0 && (p = index(line, "sys_chroot(\".\")")) > 0) {
+      chroot = off + p
+    }
+    if (clean < 0 && (p = index(line, "clean_initramfs_dir(old_root_fd,")) > 0) {
+      clean = off + p
+    }
+    if ((p = index(line, "sys_close(old_root_fd);")) > 0) {
+      close_fd = off + p
+    }
+    if (exec_pos < 0 && (p = index(line, "sys_execve(init_rel,")) > 0) {
+      exec_pos = off + p
+    }
+    if (!in_clean_def && pivot < 0 && index(line, "clean_initramfs_dir(") > 0) {
+      pre_pivot_clean = 1
+    }
+    if (in_clean_def && line == "}") {
+      in_clean_def = 0
+    }
+    off += length(line) + 1
+  }
+  END {
+    if (open_old < 0 || pivot < 0 || chroot < 0 || clean < 0 || close_fd < 0 || exec_pos < 0) {
+      printf "missing anchor: open_old=%d pivot=%d chroot=%d clean=%d close=%d exec=%d\n", open_old, pivot, chroot, clean, close_fd, exec_pos > "/dev/stderr"
+      exit 1
+    }
+    if (!(open_old < pivot && pivot < chroot && chroot < clean && clean < close_fd && close_fd < exec_pos)) {
+      printf "invalid pivot/cleanup order: open_old=%d pivot=%d chroot=%d clean=%d close=%d exec=%d\n", open_old, pivot, chroot, clean, close_fd, exec_pos > "/dev/stderr"
+      exit 1
+    }
+    if (pre_pivot_clean) {
+      print "clean_initramfs_dir() called BEFORE MS_MOVE pivot!" > "/dev/stderr"
+      exit 1
+    }
+  }
+' "${SLOT_INIT_C}"
 then
   pass "4. slot-init.c post-pivot cleanup invariant locked (open(/) -> MS_MOVE -> chroot -> clean_initramfs_dir -> execve)"
 else
@@ -245,34 +264,12 @@ fi
 # 5. Freestanding ARMv7 static ELF cross-compile & ELF header gate (when toolchain installed)
 if command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1; then
   ARM_ELF="${TMP_ROOT}/slot-init.elf"
+  MZD_CHECK_BIN_RESOLVED="$(resolve_mzd_check_bin "${REPO_DIR}")"
   if arm-linux-gnueabihf-gcc -DMZD_SLOT_INIT_FREESTANDING -static -no-pie -nostdlib -ffreestanding -fno-builtin -Os \
     -Wall -Wextra -Werror -fno-stack-protector -fno-asynchronous-unwind-tables \
     -ffunction-sections -fdata-sections -Wl,--gc-sections,-z,noexecstack,-z,max-page-size=4096,--build-id=none \
     -s -o "${ARM_ELF}" "${SLOT_INIT_C}" \
-    && python3 -B - "${ARM_ELF}" <<'PY'
-import struct, sys
-data = open(sys.argv[1], "rb").read()
-if len(data) == 0 or len(data) > 16384:
-    raise SystemExit(f"slot-init.elf size {len(data)} outside (0, 16384]")
-if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
-    raise SystemExit("not 32-bit little-endian ELF")
-e_type, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIIIIIHHH", data, 16)
-if e_type != 2 or e_machine != 40:
-    raise SystemExit(f"expected ARM ET_EXEC (e_type=2, e_machine=40), got ({e_type}, {e_machine})")
-saw_gnu_stack_rw = False
-for i in range(e_phnum):
-    p_type, p_off, _, _, p_fsz, _, p_flags, _ = struct.unpack_from("<8I", data, e_phoff + i * e_phentsize)
-    if p_type == 3:
-        raise SystemExit("unexpected PT_INTERP in static slot-init.elf")
-    if p_type == 2:
-        raise SystemExit("unexpected PT_DYNAMIC in static slot-init.elf")
-    if p_type == 0x6474e551:
-        if p_flags != 6:
-            raise SystemExit(f"expected GNU_STACK RW (6), got {p_flags}")
-        saw_gnu_stack_rw = True
-if not saw_gnu_stack_rw:
-    raise SystemExit("missing non-executable GNU_STACK header")
-PY
+    && "${MZD_CHECK_BIN_RESOLVED}" elf "${ARM_ELF}" --freestanding-slot-init --max-bytes 16384 >/dev/null
   then
     pass "5. ARMv7 freestanding slot-init.elf compiles (-Werror), <=16 KiB, pure static ET_EXEC, GNU_STACK RW"
   else

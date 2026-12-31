@@ -47,16 +47,10 @@ if [ -n "$GREENLIGHT_MZD_BOOT_BIN" ]; then
     echo "ERROR: --mzd-boot-bin must be an existing regular non-symlink file: $GREENLIGHT_MZD_BOOT_BIN" >&2
     exit 1
   fi
-  if ! python3 - "$GREENLIGHT_MZD_BOOT_BIN" << 'MZD_STAGE_ELF_PYEOF'
-import struct, sys
-data = open(sys.argv[1], "rb").read(64)
-if len(data) < 52 or data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
-    sys.exit(1)
-_, e_machine = struct.unpack_from("<HH", data, 16)
-sys.exit(0 if e_machine == 40 else 1)
-MZD_STAGE_ELF_PYEOF
-  then
-    echo "ERROR: --mzd-boot-bin must be a 32-bit little-endian ARM ELF: $GREENLIGHT_MZD_BOOT_BIN" >&2
+  local mzd_check_bin
+  mzd_check_bin="$(resolve_mzd_check_bin "$REPO_DIR")"
+  if ! "$mzd_check_bin" elf "$GREENLIGHT_MZD_BOOT_BIN" --abi-only >/dev/null 2>&1; then
+    echo "ERROR: --mzd-boot-bin must be a 32-bit little-endian ARMv7 ELF: $GREENLIGHT_MZD_BOOT_BIN" >&2
     exit 1
   fi
   dst_mzd="$GREENLIGHT_OUT_DIR/mzd-boot"
@@ -100,22 +94,15 @@ fi
 DOCKER_EXTRA_ARGS=()
 if [ "$INCLUDE_ETNAVIV" = "1" ]; then
   ETNAVIV_CACHED=0
-  if [ "$GREENLIGHT_SYSROOT_PROFILE" = "trixie" ]; then
-    if [ -f "$ETNAVIV_OVERLAY_DIR/usr/lib/arm-linux-gnueabihf/gbm/dri_gbm.so" ] && \
-       [ -n "$(find "$ETNAVIV_OVERLAY_DIR/usr/lib/arm-linux-gnueabihf" -maxdepth 1 -type f -name 'libgallium-*.so' -print -quit 2>/dev/null)" ]; then
-      ETNAVIV_CACHED=1
-    fi
-  else
-    if [ -f "$ETNAVIV_OVERLAY_DIR/usr/lib/arm-linux-gnueabihf/dri/etnaviv_dri.so" ]; then
-      ETNAVIV_CACHED=1
-    fi
+  if [ -f "$ETNAVIV_OVERLAY_DIR/usr/lib/arm-linux-gnueabihf/dri/etnaviv_dri.so" ]; then
+    ETNAVIV_CACHED=1
   fi
   if [ "$ETNAVIV_CACHED" -eq 0 ]; then
-    echo "=== [0/3] Building lean Mesa etnaviv+kmsro userspace (profile: $GREENLIGHT_SYSROOT_PROFILE) ==="
-    "$REPO_DIR/bsp/scripts/build-etnaviv-userspace.sh" --profile "$GREENLIGHT_SYSROOT_PROFILE" --mode lean --out "$ETNAVIV_OVERLAY_DIR"
+    echo "=== [0/3] Building lean Mesa etnaviv+kmsro userspace (Bookworm armhf) ==="
+    "$REPO_DIR/bsp/scripts/build-etnaviv-userspace.sh" --mode lean --out "$ETNAVIV_OVERLAY_DIR"
     validate_mesa_overlay_dir "$ETNAVIV_OVERLAY_DIR" "post-build"
   else
-    echo "=== [0/3] Reusing cached lean Mesa etnaviv userspace ($GREENLIGHT_SYSROOT_PROFILE) at $ETNAVIV_OVERLAY_DIR ==="
+    echo "=== [0/3] Reusing cached lean Mesa etnaviv userspace (Bookworm armhf) at $ETNAVIV_OVERLAY_DIR ==="
     validate_mesa_overlay_dir "$ETNAVIV_OVERLAY_DIR" "cached overlay pre-check"
   fi
   DOCKER_EXTRA_ARGS+=(-v "$ETNAVIV_OVERLAY_DIR:/etnaviv:ro")
@@ -266,6 +253,12 @@ if [ "${#MUSL_ARGS[@]}" -gt 0 ]; then
     cp -f "${TGT}/armv7-unknown-linux-musleabihf/release/${bin_name}" "/preview/${bin_name}"
   done
 fi
+
+# Build native container-arch `mzd-check` helper used by Step [2/3] for pure-Rust
+# STA staging, ELF closure/strip/VERNEED verification, BusyBox checks & treemap reporting.
+cargo build --locked ${OFFLINE_FLAG[@]+"${OFFLINE_FLAG[@]}"} -p mzd-check --bin mzd-check
+cp -f "${TGT}/debug/mzd-check" /preview/.host-mzd-check
+chmod 755 /preview/.host-mzd-check
 
 if [ "${GREENLIGHT_ENABLE_OPENH264:-0}" = "1" ]; then
   INC=$(dirname $(dirname $(find /scratch /usr -name codec_api.h 2>/dev/null | head -n 1)))

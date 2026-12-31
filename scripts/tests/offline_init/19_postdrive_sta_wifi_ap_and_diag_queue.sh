@@ -16,6 +16,9 @@ PACK_SH="${REPO_DIR}/bsp/scripts/lib/base-image-container-pack.sh"
 BASE_SH="${REPO_DIR}/bsp/scripts/build-base-image.sh"
 SLIM_SH="${REPO_DIR}/bsp/scripts/build-slim-radio-userspace.sh"
 DAEMONS_SH="${REPO_DIR}/bsp/scripts/lib/base-image-daemons.sh"
+SYSROOT_RS="${REPO_DIR}/sdk/crates/mzd-check/src/sysroot.rs"
+STAGE_RS="${REPO_DIR}/sdk/crates/mzd-check/src/sysroot_stage.rs"
+SLIM_RS="${REPO_DIR}/sdk/crates/mzd-check/src/sysroot_slim.rs"
 
 if grep -Fq 'GREENLIGHT_STAGE_POSTDRIVE_STA="${GREENLIGHT_STAGE_POSTDRIVE_STA:-1}"' "$BASE_SH" \
     && grep -Fq -- '--no-postdrive-sta)' "$BASE_SH" \
@@ -26,11 +29,12 @@ if grep -Fq 'GREENLIGHT_STAGE_POSTDRIVE_STA="${GREENLIGHT_STAGE_POSTDRIVE_STA:-1
     && ! grep -Fq 'dropbear' "$USR_SH" \
     && ! grep -Fq 'dropbear' "$IR_SH" \
     && ! grep -Fq 'dropbear' "$SLIM_SH" \
-    && grep -Fq 'libxt_standard.so' "$USR_SH" \
-    && grep -Fq 'libxt_conntrack.so' "$USR_SH" \
-    && grep -Fq 'libxt_state.so' "$USR_SH" \
-    && grep -Fq 'libxt_udp.so' "$USR_SH" \
-    && grep -Fq 'libxt_tcp.so' "$USR_SH"; then
+    && grep -Fq -- '--stage-sta' "$USR_SH" \
+    && grep -Fq 'libxt_standard.so' "$STAGE_RS" \
+    && grep -Fq 'libxt_conntrack.so' "$STAGE_RS" \
+    && grep -Fq 'libxt_state.so' "$STAGE_RS" \
+    && grep -Fq 'libxt_udp.so' "$STAGE_RS" \
+    && grep -Fq 'libxt_tcp.so' "$STAGE_RS"; then
     pass "Post-Drive STA: default ON, lean iptables-legacy + 5 xtables plugins, zero curl/nftables/dropbear/stale binaries"
 else
     fail "Post-Drive STA: unexpected bloat or missing lean STA contract in build-base-image scripts"
@@ -40,21 +44,21 @@ fi
 sta_line=$(grep -n 'GREENLIGHT_STAGE_POSTDRIVE_STA:-1' "$USR_SH" | head -n 1 | cut -d: -f1)
 slim_line=$(grep -n 'INCLUDE_SLIM_RADIO:-1' "$USR_SH" | head -n 1 | cut -d: -f1)
 if [ -n "$sta_line" ] && [ -n "$slim_line" ] && [ "$sta_line" -lt "$slim_line" ] \
-    && grep -Fq 'if os.environ.get("INCLUDE_SLIM_RADIO", "1") == "1":' "$PACK_SH" \
+    && grep -Fq -- '--slim-radio-gate' "$PACK_SH" \
     && ! grep -Fq 'GREENLIGHT_STAGE_POSTDRIVE_STA", "0") != "1"' "$PACK_SH" \
-    && grep -Fq '"libcrypto"' "$PACK_SH" \
-    && grep -Fq '"libssl"' "$PACK_SH" \
-    && grep -Fq '"libpam"' "$PACK_SH" \
-    && grep -Fq '"dropbear"' "$PACK_SH" \
-    && grep -Fq '"libtomcrypt"' "$PACK_SH" \
-    && grep -Fq '"libgmp"' "$PACK_SH" \
+    && grep -Fq '"libcrypto"' "$SYSROOT_RS" \
+    && grep -Fq '"libssl"' "$SYSROOT_RS" \
+    && grep -Fq '"libpam"' "$SYSROOT_RS" \
+    && grep -Fq '"dropbear"' "$SYSROOT_RS" \
+    && grep -Fq '"libtomcrypt"' "$SYSROOT_RS" \
+    && grep -Fq '"libgmp"' "$SYSROOT_RS" \
     && grep -Fq 'usr/libexec/openssh/sshd-session' "$SLIM_SH" \
     && grep -Fq 'usr/libexec/openssh/sshd-auth' "$SLIM_SH" \
     && grep -Fq 'usr/libexec/openssh/sftp-server' "$SLIM_SH" \
     && grep -Fq 'usr/bin/ssh-keygen' "$SLIM_SH" \
     && grep -Fq 'usr/bin/scp' "$SLIM_SH" \
     && grep -Fq 'usr/libexec/openssh/sshd-auth' "$DAEMONS_SH" \
-    && grep -Fq '"usr/libexec/openssh"' "$PACK_SH" \
+    && grep -Fq '"usr/libexec/openssh"' "$SYSROOT_RS" \
     && grep -Fq 'sshd:x:103:103:OpenSSH:/run/sshd:/bin/false' "$PACK_SH" \
     && grep -Fq 'sshd:x:103:' "$PACK_SH" \
     && grep -Fq 'run/sshd' "$IR_SH"; then
@@ -87,15 +91,16 @@ if grep -Fq 'OPENSSL_VER="${OPENSSL_VER:-3.5.10}"' "$SLIM_SH" \
     && ! grep -Fq -- '--with-sandbox=seccomp' "$SLIM_SH" \
     && grep -Fq 'openssh_openssl=${OPENSSL_VER}' "$SLIM_SH" \
     && grep -Fq 'openssh_sandbox=no' "$SLIM_SH" \
-    && grep -Fq 'ecdsa-sha2-nistp256' "$SLIM_SH" \
-    && grep -Fq 'ecdsa-sha2-nistp384' "$SLIM_SH" \
-    && grep -Fq 'ecdsa-sha2-nistp521' "$SLIM_SH" \
-    && grep -Fq 'rsa-sha2-256' "$SLIM_SH" \
-    && grep -Fq 'rsa-sha2-512' "$SLIM_SH" \
-    && grep -Fq '"libatomic"' "$SLIM_SH" \
-    && grep -Fq 'PR_SET_SECCOMP' "$SLIM_SH" \
-    && grep -Fq 'sandbox-seccomp-filter' "$SLIM_SH" \
-    && grep -Fq -- '--dyn-syms' "$SLIM_SH" \
+    && grep -Fq -- '--verify-slim-radio' "$SLIM_SH" \
+    && grep -Fq 'ecdsa-sha2-nistp256' "$SLIM_RS" \
+    && grep -Fq 'ecdsa-sha2-nistp384' "$SLIM_RS" \
+    && grep -Fq 'ecdsa-sha2-nistp521' "$SLIM_RS" \
+    && grep -Fq 'rsa-sha2-256' "$SLIM_RS" \
+    && grep -Fq 'rsa-sha2-512' "$SLIM_RS" \
+    && grep -Fq '"libatomic"' "$SLIM_RS" \
+    && grep -Fq 'PR_SET_SECCOMP' "$SLIM_RS" \
+    && grep -Fq 'sandbox-seccomp-filter' "$SLIM_RS" \
+    && grep -Fq 'dynsyms.contains("prctl")' "$SLIM_RS" \
     && grep -Fq 'schema=6' "$SLIM_SH" \
     && grep -Fq "grep -Fxq 'schema=6'" "$DAEMONS_SH" \
     && grep -Fq 'grep -Fxq "openssh_openssl=${OPENSSL_VER:-3.5.10}"' "$DAEMONS_SH" \

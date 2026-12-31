@@ -50,6 +50,8 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=bsp/scripts/lib/host-tools.sh
+source "${REPO_DIR}/bsp/scripts/lib/host-tools.sh"
 OUT_DIR="${OUT_DIR:-$REPO_DIR/build/slim-radio-overlay}"
 DOCKER_IMAGE="${DOCKER_IMAGE:-mazda-linux6-builder:latest}"
 JOBS="${JOBS:-}"
@@ -461,123 +463,7 @@ openssh_zlib=no
 openssh_sandbox=no
 PROFEOF
 chmod 644 /out/usr/share/greenlight/slim-radio-profile.txt
-
-python3 - << "VERIFY_PYEOF"
-import os, re, subprocess
-
-bins = [
-    "/out/usr/bin/dbus-daemon",
-    "/out/lib/arm-linux-gnueabihf/libdbus-1.so.3",
-    "/out/usr/libexec/bluetooth/bluetoothd",
-    "/out/usr/sbin/hostapd",
-    "/out/usr/sbin/wpa_supplicant",
-    "/out/usr/sbin/sshd",
-    "/out/usr/libexec/openssh/sshd-session",
-    "/out/usr/libexec/openssh/sshd-auth",
-    "/out/usr/libexec/openssh/sftp-server",
-    "/out/usr/bin/ssh-keygen",
-    "/out/usr/bin/scp",
-]
-forbidden = (
-    "libsystemd", "libgcrypt", "libgpg-error", "libzstd", "liblz4",
-    "libdw", "libelf", "libcrypto", "libssl", "libpam", "libz.so", "libatomic",
-    "libudev", "libnl-route", "libpcsclite", "libtomcrypt", "libtommath", "libgmp",
-)
-
-print("=== Slim Radio, STA & OpenSSH Footprint Verification ===")
-total = 0
-for b in bins:
-    sz = os.path.getsize(b)
-    total += sz
-    out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-d", b], text=True)
-    deps = [line.split("[")[1].split("]")[0] for line in out.splitlines() if "(NEEDED)" in line and "[" in line]
-    bad = [d for d in deps if any(d.startswith(f) for f in forbidden)]
-    vinfo = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--version-info", b], text=True)
-    glibcs = [tuple(int(x) for x in m.split(".")) for m in re.findall(r"Name:\s+GLIBC_([0-9]+\.[0-9]+)", vinfo)]
-    max_g = max(glibcs) if glibcs else (0, 0)
-    rel = os.path.relpath(b, "/out")
-    print(f"  {rel:44s} {sz/1024:7.1f} KiB  max_glibc={max_g[0]}.{max_g[1]}  NEEDED={deps}")
-    if bad:
-        raise SystemExit(f"ERROR: forbidden dependency in {b}: {bad}")
-    # OpenSSH 10.7p2 links Bookworm native arc4random@GLIBC_2.36; enforce <= 2.34 on wpa_supplicant/radio ELFs.
-    glibc_cap = (2, 36) if "/openssh/" in b or os.path.basename(b) in ("sshd", "ssh-keygen", "scp") else (2, 34)
-    if max_g > glibc_cap:
-        raise SystemExit(f"ERROR: {b} requires GLIBC_{max_g[0]}.{max_g[1]} (> {glibc_cap[0]}.{glibc_cap[1]})")
-
-# Verify LIBDBUS_1_3 symbol version definition exists so downstream binaries (e.g. carplay-rx) match VERNEED
-vout = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--version-info", "/out/lib/arm-linux-gnueabihf/libdbus-1.so.3"], text=True)
-if "LIBDBUS_1_3" not in vout:
-    raise SystemExit("ERROR: libdbus-1.so.3 missing LIBDBUS_1_3 VERDEF!")
-
-# Verify required hostapd.conf directives are compiled into slim hostapd and OpenSSL stays excluded
-hdata = open("/out/usr/sbin/hostapd", "rb").read()
-for tok in (b"interworking", b"ieee80211n", b"vendor_elements", b"assocresp_elements", b"wpa_passphrase", b"ctrl_interface", b"beacon_int", b"basic_rates"):
-    if tok not in hdata:
-        raise SystemExit(f"ERROR: slim hostapd missing required config directive: {tok.decode()}")
-for bad_h in (b"Failed to parse PKCS12", b"OpenSSL "):
-    if bad_h in hdata:
-        raise SystemExit(f"ERROR: slim hostapd unexpectedly linked OpenSSL token: {bad_h.decode()}")
-
-# Verify required WPA2-PSK, WPA3-SAE/PMF, 802.1X EAP-TLS (PKCS#12 + PEM + TLS 1.3), EAP-PEAP/MSCHAPv2 & domain_suffix_match tokens
-wdata = open("/out/usr/sbin/wpa_supplicant", "rb").read()
-for tok in (
-    b"ap_scan", b"scan_ssid", b"key_mgmt", b"proto", b"pairwise", b"group",
-    b"country", b"update_config", b"WPA-PSK", b"WPA-EAP", b"SAE", b"RSN", b"CCMP",
-    b"ieee80211w", b"sae_password", b"EAP-TLS", b"PEAP", b"MSCHAPV2",
-    b"ca_cert", b"client_cert", b"private_key", b"private_key_passwd",
-    b"domain_suffix_match", b"Failed to parse PKCS12", b"TLSv1.3",
-):
-    if tok not in wdata:
-        raise SystemExit(f"ERROR: slim wpa_supplicant missing required feature token: {tok.decode()}")
-
-# Verify modern OpenSSH User CA cert + Ed25519/ECDSA/RSA + ChaCha20/AES-GCM/ML-KEM support across sshd binaries
-sshd_checks = [
-    ("/out/usr/sbin/sshd", (b"TrustedUserCAKeys", b"PasswordAuthentication", b"PermitRootLogin")),
-    ("/out/usr/libexec/openssh/sshd-session", (
-        b"ssh-ed25519-cert-v01@openssh.com", b"ecdsa-sha2-nistp256-cert-v01@openssh.com",
-        b"ecdsa-sha2-nistp384-cert-v01@openssh.com", b"ecdsa-sha2-nistp521-cert-v01@openssh.com",
-        b"rsa-sha2-256-cert-v01@openssh.com", b"rsa-sha2-512-cert-v01@openssh.com",
-        b"cert-authority", b"chacha20-poly1305@openssh.com",
-    )),
-    ("/out/usr/libexec/openssh/sshd-auth", (
-        b"ssh-ed25519", b"ssh-ed25519-cert-v01@openssh.com",
-        b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384", b"ecdsa-sha2-nistp521",
-        b"ecdsa-sha2-nistp256-cert-v01@openssh.com", b"ecdsa-sha2-nistp384-cert-v01@openssh.com",
-        b"ecdsa-sha2-nistp521-cert-v01@openssh.com",
-        b"rsa-sha2-256", b"rsa-sha2-512",
-        b"rsa-sha2-256-cert-v01@openssh.com", b"rsa-sha2-512-cert-v01@openssh.com",
-        b"chacha20-poly1305@openssh.com", b"aes128-gcm@openssh.com", b"aes256-gcm@openssh.com",
-        b"curve25519-sha256", b"mlkem768x25519-sha256",
-    )),
-    ("/out/usr/bin/ssh-keygen", (
-        b"ssh-ed25519", b"ssh-ed25519-cert-v01@openssh.com",
-        b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384", b"ecdsa-sha2-nistp521",
-        b"rsa-sha2-256", b"rsa-sha2-512",
-    )),
-]
-for path, toks in sshd_checks:
-    sdata = open(path, "rb").read()
-    for tok in toks:
-        if tok not in sdata:
-            raise SystemExit(f"ERROR: {path} missing required OpenSSH feature token: {tok.decode()}")
-
-# Verify sshd-auth was built with --with-sandbox=no (kernel has # CONFIG_SECCOMP is not set, and
-# Linux ppoll() returns EINVAL under RLIMIT_NOFILE=0); reject any seccomp_filter or prctl import.
-auth_bin = "/out/usr/libexec/openssh/sshd-auth"
-auth_data = open(auth_bin, "rb").read()
-for bad_sb in (b"PR_SET_SECCOMP", b"SECCOMP_MODE_FILTER", b"sandbox-seccomp-filter", b"RLIMIT_NOFILE"):
-    if bad_sb in auth_data:
-        raise SystemExit(f"ERROR: {auth_bin} unexpectedly compiled forbidden preauth sandbox token: {bad_sb.decode()}")
-auth_syms = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--dyn-syms", auth_bin], text=True)
-if re.search(r"\bprctl(?:@|\s|$)", auth_syms):
-    raise SystemExit(f"ERROR: {auth_bin} unexpectedly imports prctl() (seccomp sandbox regression)")
-
-# Verify required BlueZ D-Bus interfaces (GAP/SDP/RFCOMM/iAP2/Agent) are compiled into slim bluetoothd
-bdata = open("/out/usr/libexec/bluetooth/bluetoothd", "rb").read()
-for tok in (b"org.bluez.Adapter1", b"org.bluez.Device1", b"org.bluez.ProfileManager1", b"org.bluez.AgentManager1"):
-    if tok not in bdata:
-        raise SystemExit(f"ERROR: slim bluetoothd missing required D-Bus interface: {tok.decode()}")
-
-print(f"TOTAL SLIM RADIO/STA/OPENSSH BINARIES: {total/1024:.1f} KiB ({total/1048576:.2f} MiB) (zero shared systemd/gcrypt/zstd/lz4/dw/libcrypto/libssl/PAM/zlib/libatomic/libnl-route)")
-VERIFY_PYEOF
 '
+
+MZD_CHECK_BIN="$(resolve_mzd_check_bin "${REPO_DIR}")"
+"${MZD_CHECK_BIN}" sysroot-closure --verify-slim-radio "${OUT_DIR}"

@@ -48,11 +48,8 @@ gate_12_layer_decoupling() {
   if [[ ! -f "${ROOT_DIR}/Cargo.lock" ]]; then
     fail "Missing workspace Cargo.lock for Layer-0 boot/ OS-agnostic dependency audit in [12/20]"
     boot_decouple_bad=$((boot_decouple_bad + 1))
-  elif ! command -v python3 >/dev/null 2>&1; then
-    fail "python3 is required for Layer-0 boot/ OS-agnostic dependency audit in [12/20]"
-    boot_decouple_bad=$((boot_decouple_bad + 1))
   else
-    boot_lock_out="$(run_safety_python cargo_lock boot "${ROOT_DIR}/Cargo.lock")" || boot_lock_rc=$?
+    boot_lock_out="$(run_xtask_gate cargo-lock boot "${ROOT_DIR}/Cargo.lock")" || boot_lock_rc=$?
     if [[ ${boot_lock_rc} -ne 0 || "${boot_lock_out}" != OK:* ]]; then
       fail "Layer-0 boot/ Cargo.lock closure violates OS-agnostic / zero-dep boundary: ${boot_lock_out}"
       boot_decouple_bad=$((boot_decouple_bad + 1))
@@ -273,22 +270,17 @@ gate_15_seam_contract() {
   fi
 
   local seam_out="" seam_rc=0 srow
-  if ! command -v python3 >/dev/null 2>&1; then
-    fail "python3 is required for cross-repo seam contract parity gate in [15/20]"
-    env_issues=$((env_issues + 1))
-  else
-    seam_out="$(run_safety_python seam_contract "${ROOT_DIR}")" || seam_rc=$?
-    if [[ ${seam_rc} -ne 0 || "${seam_out}" != SEAM_OK:* ]]; then
-      if [[ -n "${seam_out}" ]]; then
-        while IFS= read -r srow; do
-          [[ -z "${srow}" ]] && continue
-          fail "Seam contract parity failure: ${srow#SEAM_ERR:}"
-          env_issues=$((env_issues + 1))
-        done <<< "${seam_out}"
-      else
-        fail "Seam contract parity failure: helper exited ${seam_rc} with empty output"
+  seam_out="$(run_xtask_gate seam-contract "${ROOT_DIR}")" || seam_rc=$?
+  if [[ ${seam_rc} -ne 0 || "${seam_out}" != SEAM_OK:* ]]; then
+    if [[ -n "${seam_out}" ]]; then
+      while IFS= read -r srow; do
+        [[ -z "${srow}" ]] && continue
+        fail "Seam contract parity failure: ${srow#SEAM_ERR:}"
         env_issues=$((env_issues + 1))
-      fi
+      done <<< "${seam_out}"
+    else
+      fail "Seam contract parity failure: helper exited ${seam_rc} with empty output"
+      env_issues=$((env_issues + 1))
     fi
   fi
   if [[ ${env_issues} -eq 0 ]]; then
@@ -317,12 +309,9 @@ gate_16_boot_artifacts() {
     if [[ ! -f "${ZIMAGE_PATH}" || ! -s "${ZIMAGE_PATH}" ]]; then
       fail "Missing or empty --zimage binary: ${ZIMAGE_PATH}"
       dbl_comp_issues=$((dbl_comp_issues + 1))
-    elif ! command -v python3 >/dev/null 2>&1; then
-      fail "python3 is required for --zimage binary double-compression inspection"
-      dbl_comp_issues=$((dbl_comp_issues + 1))
     else
       local zimg_out="" zimg_rc=0
-      zimg_out="$(run_safety_python zimage_initrd zimage "${ZIMAGE_PATH}")" || zimg_rc=$?
+      zimg_out="$(run_xtask_gate zimage-initrd zimage "${ZIMAGE_PATH}")" || zimg_rc=$?
       if [[ ${zimg_rc} -ne 0 || "${zimg_out}" != OK:* ]]; then
         fail "Double-compressed or invalid zImage (${ZIMAGE_PATH}): ${zimg_out}"
         dbl_comp_issues=$((dbl_comp_issues + 1))
@@ -335,12 +324,9 @@ gate_16_boot_artifacts() {
     if [[ ! -f "${INITRD_PATH}" || ! -s "${INITRD_PATH}" ]]; then
       fail "Missing or empty --initrd binary: ${INITRD_PATH}"
       dbl_comp_issues=$((dbl_comp_issues + 1))
-    elif ! command -v python3 >/dev/null 2>&1; then
-      fail "python3 is required for --initrd external initrd inspection"
-      dbl_comp_issues=$((dbl_comp_issues + 1))
     else
       local ird_out="" ird_rc=0
-      ird_out="$(run_safety_python zimage_initrd initrd "${INITRD_PATH}" "${ZIMAGE_PATH}")" || ird_rc=$?
+      ird_out="$(run_xtask_gate zimage-initrd initrd "${INITRD_PATH}" "${ZIMAGE_PATH}")" || ird_rc=$?
       if [[ ${ird_rc} -ne 0 || "${ird_out}" != OK:* ]]; then
         fail "Invalid external --initrd (${INITRD_PATH}): ${ird_out}"
         dbl_comp_issues=$((dbl_comp_issues + 1))
@@ -389,11 +375,8 @@ gate_20_layer1_zero_serde() {
   if [[ ! -f "${ROOT_DIR}/Cargo.lock" ]]; then
     fail "Missing workspace Cargo.lock for transitive Layer-1 zero-serde audit in [20/20]"
     l1_serde_issues=$((l1_serde_issues + 1))
-  elif ! command -v python3 >/dev/null 2>&1; then
-    fail "python3 is required for transitive Layer-1 zero-serde audit in [20/20]"
-    l1_serde_issues=$((l1_serde_issues + 1))
   else
-    serde_lock_out="$(run_safety_python cargo_lock layer1 "${ROOT_DIR}/Cargo.lock")" || serde_lock_rc=$?
+    serde_lock_out="$(run_xtask_gate cargo-lock layer1 "${ROOT_DIR}/Cargo.lock")" || serde_lock_rc=$?
     if [[ ${serde_lock_rc} -ne 0 || "${serde_lock_out}" != OK:* ]]; then
       fail "Layer-1 transitive Cargo.lock dependency closure pulls serde/serde_json: ${serde_lock_out}"
       l1_serde_issues=$((l1_serde_issues + 1))

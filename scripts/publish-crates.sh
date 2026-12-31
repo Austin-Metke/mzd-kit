@@ -97,11 +97,15 @@ done
 
 cd "$REPO_DIR"
 
+# shellcheck source=bsp/scripts/lib/host-tools.sh
+source "${REPO_DIR}/bsp/scripts/lib/host-tools.sh"
+XTASK_BIN="$(resolve_xtask_bin "${REPO_DIR}")"
+
 # Resolve all workspace crate versions once (avoids 11 repeated cargo metadata calls).
 METADATA_JSON="$(cargo metadata --no-deps --format-version 1)"
 crate_version() {
   local pkg="$1"
-  python3 -B -c 'import json, sys; pkg = sys.argv[1]; m = json.loads(sys.stdin.read()); print(next(p["version"] for p in m["packages"] if p["name"] == pkg))' "$pkg" <<< "$METADATA_JSON"
+  "${XTASK_BIN}" crate-meta version "$pkg" <<< "$METADATA_JSON"
 }
 
 crate_exists_on_crates_io() {
@@ -129,33 +133,12 @@ crate_exists_on_crates_io() {
     echo "ERROR: crates.io sparse index returned HTTP ${http_code} for ${pkg}" >&2
     return 2
   fi
-  local py_rc=0
-  python3 -B -c '
-import json, sys
-target, path = sys.argv[1], sys.argv[2]
-try:
-    with open(path, encoding="utf-8") as fh:
-        lines = [ln for ln in fh if ln.strip()]
-    if not lines:
-        print(f"ERROR: empty crates.io sparse index response for version {target}", file=sys.stderr)
-        sys.exit(2)
-    found = False
-    for ln in lines:
-        rec = json.loads(ln)
-        if not isinstance(rec, dict):
-            print(f"ERROR: non-object crates.io sparse index entry for version {target}", file=sys.stderr)
-            sys.exit(2)
-        if rec.get("vers") == target:
-            found = True
-    sys.exit(0 if found else 1)
-except (json.JSONDecodeError, UnicodeDecodeError, OSError, AttributeError) as exc:
-    print(f"ERROR: malformed crates.io sparse index response: {exc}", file=sys.stderr)
-    sys.exit(2)
-' "$ver" "$tmp_body" || py_rc=$?
+  local check_rc=0
+  "${XTASK_BIN}" crate-meta check-index "$ver" "$tmp_body" || check_rc=$?
   rm -f "$tmp_body"
-  if [ "$py_rc" -eq 0 ]; then
+  if [ "$check_rc" -eq 0 ]; then
     return 0
-  elif [ "$py_rc" -eq 1 ]; then
+  elif [ "$check_rc" -eq 1 ]; then
     return 1
   fi
   return 2

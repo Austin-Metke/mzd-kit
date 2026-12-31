@@ -91,16 +91,12 @@ gate_02_flash_write_ban() {
     printf '%s\n' "${global_hits}" >&2
   fi
 
-  if ! command -v python3 >/dev/null 2>&1; then
-    fail "python3 is required for PID-1 flash-helper SPI-NOR/MTD audit in [2/20]"
+  local pid1_out="" pid1_rc=0
+  pid1_out="$(run_xtask_gate pid1-audit "${ROOT_DIR}/boot/crates/mzd-option-a2-ffx00/src/pid1_helper")" || pid1_rc=$?
+  if [[ ${pid1_rc} -eq 0 && "${pid1_out}" == OK:* ]]; then
+    pass "PID-1 flash-helper (pid1_helper/**/*.rs, ${pid1_out#OK:} files) references zero SPI-NOR spidev0.0 / ecspi1 / mtd paths (VIP spidev1.0 only)"
   else
-    local pid1_out="" pid1_rc=0
-    pid1_out="$(run_safety_python pid1_audit "${ROOT_DIR}/boot/crates/mzd-option-a2-ffx00/src/pid1_helper")" || pid1_rc=$?
-    if [[ ${pid1_rc} -eq 0 && "${pid1_out}" == OK:* ]]; then
-      pass "PID-1 flash-helper (pid1_helper/**/*.rs, ${pid1_out#OK:} files) references zero SPI-NOR spidev0.0 / ecspi1 / mtd paths (VIP spidev1.0 only)"
-    else
-      fail "PID-1 flash-helper SPI-NOR/MTD audit failed: ${pid1_out}"
-    fi
+    fail "PID-1 flash-helper SPI-NOR/MTD audit failed: ${pid1_out}"
   fi
 }
 
@@ -209,13 +205,21 @@ gate_06_shell_syntax_and_hooks() {
     fail "Legacy greenlight-bootstrap* file(s) still present in boot/: ${legacy_bs_left}"
   fi
   pass "All ${sh_count} shell script(s) pass syntax check"
+  local zpy_out="" zpy_rc=0
+  zpy_out="$(run_xtask_gate zero-python "${ROOT_DIR}")" || zpy_rc=$?
+  if [[ ${zpy_rc} -eq 0 && "${zpy_out}" == ZERO_PYTHON_OK:* ]]; then
+    pass "Zero-Python build/pack/verify guardrail (${zpy_out#ZERO_PYTHON_OK: })"
+  else
+    fail "Zero-Python guardrail failed:"
+    printf '%s\n' "${zpy_out}" | sed 's/^/    | /' >&2
+  fi
 }
 
 gate_07_workspace_rust_and_ratchet() {
   echo "[7/20] Rust workspace fmt, clippy, unit tests, structure ratchet & docs drift check"
   local struct_out cargo_dir cargo_test_log
   if [[ -x "${ROOT_DIR}/scripts/check-structure.sh" ]]; then
-    if struct_out="$(env -u PYTHONPATH -u PYTHONSTARTUP PYTHONDONTWRITEBYTECODE=1 "${ROOT_DIR}/scripts/check-structure.sh" 2>&1)"; then
+    if struct_out="$("${ROOT_DIR}/scripts/check-structure.sh" 2>&1)"; then
       pass "Structural LOC & Clippy suppression ratchet (${struct_out})"
     else
       fail "Structural LOC & Clippy suppression ratchet failed:"

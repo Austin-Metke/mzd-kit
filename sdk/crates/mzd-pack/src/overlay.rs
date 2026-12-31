@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Deterministic SVR4 `newc` CPIO builders for composable `[[layers]]` sidecars and Guest overlays.
 
-use crate::manifest::{GuestManifest, KitLock};
-use crate::tar::{self, TarFile, parse_tarball_files_bytes};
+pub use crate::overlay_layers::build_layers_overlay_cpio;
+pub(crate) use crate::overlay_layers::collect_layers_entries;
+
+use crate::manifest::GuestManifest;
+use crate::tar;
 use crate::{
-    MAX_GUEST_ASSET_FILES, MAX_GUEST_OVERLAY_BYTES, PackError, PackOptions, is_valid_arm32_elf,
-    read_regular_no_symlink, sha256_bytes,
+    MAX_GUEST_ASSET_FILES, MAX_GUEST_OVERLAY_BYTES, PackError, is_valid_arm32_elf,
+    read_regular_no_symlink,
 };
 use option_a2_ffx00::cpio::{
     CPIO_MODE_REG_EXEC, CPIO_MODE_REG_RO, CpioEntry, build_newc_archive, concat_pad_len,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -122,61 +125,6 @@ pub fn validate_overlay_target_path(cpio_path: &str) -> Result<(), PackError> {
     Ok(())
 }
 
-fn is_fhs_root_segment(seg: &str) -> bool {
-    matches!(
-        seg,
-        "bin" | "sbin" | "usr" | "etc" | "lib" | "var" | "opt" | "run"
-    )
-}
-
-fn normalize_layer_entries(
-    raw: BTreeMap<String, TarFile>,
-) -> Result<BTreeMap<String, TarFile>, PackError> {
-    // If every entry shares a single non-FHS top-level wrapper folder (e.g. `cprxd-0.2.0/usr/...`),
-    // strip that wrapper prefix cleanly; otherwise preserve exact FHS target paths.
-    let mut single_prefix: Option<String> = None;
-    let mut can_strip = !raw.is_empty();
-    for k in raw.keys() {
-        match k.split_once('/') {
-            Some((first, rest)) if !rest.is_empty() && !is_fhs_root_segment(first) => {
-                if let Some(ref existing) = single_prefix {
-                    if existing != first {
-                        can_strip = false;
-                        break;
-                    }
-                } else {
-                    single_prefix = Some(first.to_string());
-                }
-            }
-            _ => {
-                can_strip = false;
-                break;
-            }
-        }
-    }
-
-    let mut out = BTreeMap::new();
-    for (k, tf) in raw {
-        let target = if can_strip {
-            k.split_once('/')
-                .map(|(_, rest)| rest.to_string())
-                .unwrap_or(k)
-        } else {
-            k
-        };
-        if target == "SHA256SUMS" || target == "layer.toml" || target == "manifest.json" {
-            continue;
-        }
-        validate_overlay_target_path(&target)?;
-        if out.insert(target.clone(), tf).is_some() {
-            return Err(PackError::Integrity(format!(
-                "duplicate normalized layer entry `{target}`"
-            )));
-        }
-    }
-    Ok(out)
-}
-
 fn file_cpio_mode(meta: &fs::Metadata, cpio_path: &str) -> u32 {
     #[cfg(unix)]
     let host_exec = (meta.permissions().mode() & 0o111) != 0;
@@ -196,7 +144,7 @@ fn file_cpio_mode(meta: &fs::Metadata, cpio_path: &str) -> u32 {
     }
 }
 
-fn collect_rootfs_files(
+pub(crate) fn collect_rootfs_files(
     rootfs_root: &Path,
     rel: &Path,
     out: &mut BTreeMap<String, (u32, Vec<u8>)>,
@@ -260,127 +208,6 @@ fn collect_rootfs_files(
         "unsupported special file in guest rootfs: {}",
         full.display()
     )))
-}
-
-/// Extract, SHA-256-verify, and pack all declared `[[layers]]` sidecars into one deterministic CPIO.
-pub fn build_layers_overlay_cpio(
-    opts: &PackOptions,
-    guest: &GuestManifest,
-    lock: &KitLock,
-) -> Result<(Vec<String>, Vec<u8>), PackError> {
-    if guest.layers.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-
-    let lock_dir = opts.lock_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut merged: BTreeMap<String, (u32, Vec<u8>)> = BTreeMap::new();
-    let mut total_bytes = 0usize;
-    let mut applied = Vec::new();
-
-    for spec in &guest.layers {
-        let locked = lock.layers.iter().find(|l| l.id == spec.id);
-        let Some(locked) = locked else {
-            if spec.optional && !opts.layer_overrides.contains_key(&spec.id) {
-                continue;
-            }
-            return Err(PackError::Integrity(format!(
-                "layer `{}` declared in mzd-guest.toml is missing from mzd-kit.lock",
-                spec.id
-            )));
-        };
-
-        let archive_path = if let Some(ov) = opts.layer_overrides.get(&spec.id) {
-            ov.clone()
-        } else if let Some(ref p) = spec.path {
-            opts.guest_dir.join(p)
-        } else {
-            lock_dir.join(&locked.bundle)
-        };
-
-        // Fail-closed SHA-256 verification BEFORE decompressing or parsing any untrusted byte!
-        let raw = read_regular_no_symlink(&archive_path, tar::MAX_BASE_TAR_BYTES).map_err(|e| {
-            if matches!(
-                fs::symlink_metadata(&archive_path),
-                Err(ref io_err) if io_err.kind() == std::io::ErrorKind::NotFound
-            ) {
-                PackError::Io(format!(
-                    "layer `{}` archive not found at {} — pass `--layer {}=<PATH>` (or place `{}` beside `mzd-kit.lock`)",
-                    spec.id,
-                    archive_path.display(),
-                    spec.id,
-                    locked.bundle.display()
-                ))
-            } else {
-                e
-            }
-        })?;
-        let actual_sha = sha256_bytes(&raw);
-        if actual_sha != locked.sha256 {
-            return Err(PackError::Integrity(format!(
-                "layer `{}` SHA-256 mismatch for {}: expected {}, got {}",
-                spec.id,
-                archive_path.display(),
-                locked.sha256.to_hex(),
-                actual_sha.to_hex()
-            )));
-        }
-
-        let files = normalize_layer_entries(parse_tarball_files_bytes(&raw)?)?;
-        if files.is_empty() {
-            return Err(PackError::Integrity(format!(
-                "layer `{}` archive {} contains zero installable files",
-                spec.id,
-                archive_path.display()
-            )));
-        }
-
-        for (target, tf) in files {
-            if !opts.allow_host_binary
-                && tf.data.starts_with(b"\x7fELF")
-                && !is_valid_arm32_elf(&tf.data)
-            {
-                return Err(PackError::Safety(format!(
-                    "layer `{}` binary `{target}` is not a 32-bit little-endian ARM ELF",
-                    spec.id
-                )));
-            }
-            total_bytes = total_bytes.saturating_add(tf.data.len());
-            if total_bytes > MAX_GUEST_OVERLAY_BYTES {
-                return Err(PackError::Safety(format!(
-                    "composed layers exceed {} bytes cap",
-                    MAX_GUEST_OVERLAY_BYTES
-                )));
-            }
-            let mode = if (tf.mode & 0o111) != 0
-                || target.starts_with("etc/mzd/services.d/")
-                || target.starts_with("usr/bin/")
-                || target.starts_with("bin/")
-            {
-                CPIO_MODE_REG_EXEC
-            } else {
-                CPIO_MODE_REG_RO
-            };
-            merged.insert(target, (mode, tf.data));
-        }
-        applied.push(spec.id.clone());
-    }
-
-    if merged.is_empty() {
-        return Ok((applied, Vec::new()));
-    }
-
-    let entries: Vec<CpioEntry<'_>> = merged
-        .iter()
-        .map(|(path, (mode, data))| CpioEntry {
-            name: path.as_str(),
-            mode: *mode,
-            data: data.as_slice(),
-        })
-        .collect();
-
-    let cpio = build_newc_archive(&entries)
-        .map_err(|e| PackError::Safety(format!("layer CPIO build failed: {e}")))?;
-    Ok((applied, cpio))
 }
 
 fn build_guest_launcher_script(guest: &GuestManifest, exec_target: &str) -> Vec<u8> {
@@ -456,15 +283,15 @@ pub fn build_guest_overlay_cpio(
     build_guest_overlay_cpio_with_binary(guest_root, guest, guest_toml_raw, None, allow_host_binary)
 }
 
-/// Build the deterministic SVR4 `newc` CPIO overlay with an optional explicit `--binary <PATH>`
-/// override taking precedence over `[guest] binary`, `[guest] rootfs`, and default staging.
-pub fn build_guest_overlay_cpio_with_binary(
+/// Collect all guest overlay entries (entrypoint binary, launcher, manifest, optional
+/// `mzdd-disabled` marker, `rootfs/`, and `assets`) into a deterministic `path -> (mode, bytes)` map.
+pub(crate) fn collect_guest_overlay_entries(
     guest_root: &Path,
     guest: &GuestManifest,
     guest_toml_raw: &[u8],
     binary_override: Option<&Path>,
     allow_host_binary: bool,
-) -> Result<Vec<u8>, PackError> {
+) -> Result<BTreeMap<String, (u32, Vec<u8>)>, PackError> {
     let guest_root = if guest_root.as_os_str().is_empty() {
         Path::new(".")
     } else {
@@ -515,56 +342,69 @@ pub fn build_guest_overlay_cpio_with_binary(
     let exec_target = rootfs_exec_target.as_deref().unwrap_or("/bin/mzd-guest");
     let launcher_bytes = build_guest_launcher_script(guest, exec_target);
 
-    let mut entries: Vec<CpioEntry<'_>> = Vec::with_capacity(4 + rootfs_files.len() + assets.len());
-    if rootfs_exec_target.is_none() {
-        entries.push(CpioEntry {
-            name: "bin/mzd-guest",
-            mode: CPIO_MODE_REG_EXEC,
-            data: &bin_bytes,
-        });
-    }
-    entries.push(CpioEntry {
-        name: "etc/mzd/guest-start.sh",
-        mode: CPIO_MODE_REG_EXEC,
-        data: &launcher_bytes,
-    });
-    entries.push(CpioEntry {
-        name: "etc/mzd/guest.toml",
-        mode: CPIO_MODE_REG_RO,
-        data: guest_toml_raw,
-    });
-    if !guest.mzdd_enabled {
-        entries.push(CpioEntry {
-            name: "etc/mzd/mzdd-disabled",
-            mode: CPIO_MODE_REG_RO,
-            data: MZDD_DISABLED_MARKER,
-        });
-    }
-    for (cpio_path, (mode, data)) in &rootfs_files {
-        entries.push(CpioEntry {
-            name: cpio_path.as_str(),
-            mode: *mode,
-            data: data.as_slice(),
-        });
-    }
-    for (cpio_path, data) in &assets {
-        entries.push(CpioEntry {
-            name: cpio_path.as_str(),
-            mode: CPIO_MODE_REG_RO,
-            data: data.as_slice(),
-        });
-    }
-
-    let mut seen_cpio: HashSet<&str> = HashSet::with_capacity(entries.len());
-    for e in &entries {
-        if !seen_cpio.insert(e.name) {
+    let mut out: BTreeMap<String, (u32, Vec<u8>)> = BTreeMap::new();
+    let mut insert_unique = |name: String, mode: u32, data: Vec<u8>| -> Result<(), PackError> {
+        if out.insert(name.clone(), (mode, data)).is_some() {
             return Err(PackError::Safety(format!(
-                "duplicate CPIO entry path `{}` in guest overlay",
-                e.name
+                "duplicate CPIO entry path `{name}` in guest overlay"
             )));
         }
-    }
+        Ok(())
+    };
 
+    if rootfs_exec_target.is_none() {
+        insert_unique("bin/mzd-guest".to_string(), CPIO_MODE_REG_EXEC, bin_bytes)?;
+    }
+    insert_unique(
+        "etc/mzd/guest-start.sh".to_string(),
+        CPIO_MODE_REG_EXEC,
+        launcher_bytes,
+    )?;
+    insert_unique(
+        "etc/mzd/guest.toml".to_string(),
+        CPIO_MODE_REG_RO,
+        guest_toml_raw.to_vec(),
+    )?;
+    if !guest.mzdd_enabled {
+        insert_unique(
+            "etc/mzd/mzdd-disabled".to_string(),
+            CPIO_MODE_REG_RO,
+            MZDD_DISABLED_MARKER.to_vec(),
+        )?;
+    }
+    for (cpio_path, (mode, data)) in rootfs_files {
+        insert_unique(cpio_path, mode, data)?;
+    }
+    for (cpio_path, data) in assets {
+        insert_unique(cpio_path, CPIO_MODE_REG_RO, data)?;
+    }
+    Ok(out)
+}
+
+/// Build the deterministic SVR4 `newc` CPIO overlay with an optional explicit `--binary <PATH>`
+/// override taking precedence over `[guest] binary`, `[guest] rootfs`, and default staging.
+pub fn build_guest_overlay_cpio_with_binary(
+    guest_root: &Path,
+    guest: &GuestManifest,
+    guest_toml_raw: &[u8],
+    binary_override: Option<&Path>,
+    allow_host_binary: bool,
+) -> Result<Vec<u8>, PackError> {
+    let map = collect_guest_overlay_entries(
+        guest_root,
+        guest,
+        guest_toml_raw,
+        binary_override,
+        allow_host_binary,
+    )?;
+    let entries: Vec<CpioEntry<'_>> = map
+        .iter()
+        .map(|(path, (mode, data))| CpioEntry {
+            name: path.as_str(),
+            mode: *mode,
+            data: data.as_slice(),
+        })
+        .collect();
     build_newc_archive(&entries).map_err(|e| PackError::Safety(format!("CPIO build failed: {e}")))
 }
 

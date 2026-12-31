@@ -21,9 +21,9 @@ while [[ -L "${SCRIPT_SRC}" ]]; do
   esac
 done
 SCRIPT_DIR="$(cd -P "$(dirname "${SCRIPT_SRC}")" && pwd)"
-ROOT_DIR="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
-SAFETY_PY_LIB_DIR="${SCRIPT_DIR}/lib"
-SAFETY_LIB_DIR="${SAFETY_PY_LIB_DIR}/safety_gates"
+REPO_DIR="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
+ROOT_DIR="${REPO_DIR}"
+SAFETY_LIB_DIR="${SCRIPT_DIR}/lib/safety_gates"
 
 ZIMAGE_PATH=""
 INITRD_PATH=""
@@ -106,17 +106,15 @@ require_safety_file() {
   fi
 }
 
-run_safety_python() {
-  local mod="$1"
-  shift
-  local py_path="${SAFETY_LIB_DIR}/${mod}.py"
-  if [[ -L "${py_path}" || ! -f "${py_path}" ]]; then
-    echo "ERR:missing_or_symlink_safety_module:${py_path}"
-    return 1
+# shellcheck source=bsp/scripts/lib/host-tools.sh
+source "${REPO_DIR}/bsp/scripts/lib/host-tools.sh"
+XTASK_GATE_BIN=""
+
+run_xtask_gate() {
+  if [[ -z "${XTASK_GATE_BIN}" ]]; then
+    XTASK_GATE_BIN="$(resolve_xtask_bin "${REPO_DIR}")" || return 1
   fi
-  python3 -I -B -c \
-    'import importlib, sys; sys.path.insert(0, sys.argv.pop(1)); mod = importlib.import_module("safety_gates." + sys.argv.pop(1)); sys.exit(mod.main(sys.argv[1:]))' \
-    "${SAFETY_PY_LIB_DIR}" "${mod}" "$@"
+  "${XTASK_GATE_BIN}" gate "$@"
 }
 
 for tool in awk grep find sort; do
@@ -126,18 +124,13 @@ for tool in awk grep find sort; do
   fi
 done
 
-require_safety_dir "${SAFETY_PY_LIB_DIR}"
+require_safety_dir "${SCRIPT_DIR}/lib"
 require_safety_dir "${SAFETY_LIB_DIR}"
 for req_mod in \
   repo_hygiene.sh \
   bsp_dts_kconfig.sh \
   source_audits.sh \
-  layer_and_seam.sh \
-  __init__.py \
-  pid1_audit.py \
-  cargo_lock.py \
-  seam_contract.py \
-  zimage_initrd.py; do
+  layer_and_seam.sh; do
   require_safety_file "${SAFETY_LIB_DIR}/${req_mod}"
 done
 
@@ -145,8 +138,7 @@ while IFS= read -r -d '' entry; do
   [[ -z "${entry}" ]] && continue
   entry_base="$(basename "${entry}")"
   case "${entry_base}" in
-    repo_hygiene.sh|bsp_dts_kconfig.sh|source_audits.sh|layer_and_seam.sh|\
-    __init__.py|pid1_audit.py|cargo_lock.py|seam_contract.py|zimage_initrd.py) ;;
+    repo_hygiene.sh|bsp_dts_kconfig.sh|source_audits.sh|layer_and_seam.sh) ;;
     *)
       echo "SAFETY GATE PREFLIGHT FAILED: unexpected/unregistered entry in ${SAFETY_LIB_DIR}: ${entry_base}" >&2
       exit 1

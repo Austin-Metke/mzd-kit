@@ -165,47 +165,55 @@ if ! arm-linux-gnueabihf-readelf -n /out/usr/lib/arm-linux-gnueabihf/dri/etnaviv
   exit 1
 fi
 
-# Verify ELF closure and guarantee zero expat / LLVM / Z3 / ICU / X11 / Wayland bloat!
-python3 - << "PYEOF"
-import os, subprocess
+# Verify ELF closure and guarantee zero expat / LLVM / Z3 / ICU / X11 / Wayland bloat (zero Python).
+echo "=== Lean Etnaviv+kmsro Overlay Footprint (Bookworm / Mesa ${MESA_VER} GLES2-only) ==="
+declare -A STAGED_SONAMES=()
+declare -A BASE_OK=()
+declare -A SEEN_INOS=()
+for blib in ${BASE_ROOTFS_LIBS}; do
+  BASE_OK["$blib"]=1
+done
+STAGED_FILES=()
+while IFS= read -r fpath; do
+  STAGED_FILES+=("$fpath")
+  STAGED_SONAMES["$(basename "$fpath")"]=1
+done < <(LC_ALL=C find /out/usr/lib/arm-linux-gnueabihf -type f | LC_ALL=C sort)
 
-base_ok = set(os.environ["BASE_ROOTFS_LIBS"].split())
-staged_files = []
-inodes = {}
-for root, _, files in os.walk("/out/usr/lib/arm-linux-gnueabihf"):
-    for f in sorted(files):
-        p = os.path.join(root, f)
-        st = os.stat(p)
-        dup = st.st_ino in inodes
-        inodes.setdefault(st.st_ino, []).append(os.path.relpath(p, "/out"))
-        staged_files.append((os.path.relpath(p, "/out"), p, st.st_size, dup))
+FORBIDDEN_PFX=(libLLVM libz3 libicu libxml2 libexpat libxcb libX11 libwayland libsensors)
+TOTAL_BYTES=0
+MISSING_DEPS=()
+for p in "${STAGED_FILES[@]}"; do
+  rel="${p#/out/}"
+  ino="$(stat -c '%i' "$p")"
+  sz="$(stat -c '%s' "$p")"
+  note=""
+  if [ -n "${SEEN_INOS[$ino]+x}" ]; then
+    note=" (hardlink)"
+  else
+    SEEN_INOS["$ino"]=1
+    TOTAL_BYTES=$((TOTAL_BYTES + sz))
+  fi
+  awk -v r="$rel" -v s="$sz" -v n="$note" 'BEGIN { printf "  %-52s %8.1f KiB%s\n", r, s/1024, n }'
+  while IFS= read -r dep; do
+    [ -n "$dep" ] || continue
+    for bad in "${FORBIDDEN_PFX[@]}"; do
+      if [[ "$dep" == "${bad}"* ]]; then
+        echo "FAIL: forbidden dependency ${dep} in ${rel}!" >&2
+        exit 1
+      fi
+    done
+    if [ -z "${STAGED_SONAMES[$dep]+x}" ] && [ -z "${BASE_OK[$dep]+x}" ]; then
+      MISSING_DEPS+=("${rel}:${dep}")
+    fi
+  done < <(arm-linux-gnueabihf-readelf -d "$p" | awk -F'[][]' '/\(NEEDED\)/ { print $2 }')
+done
 
-staged_sonames = {os.path.basename(p) for _, p, _, _ in staged_files}
-forbidden = ("libLLVM", "libz3", "libicu", "libxml2", "libexpat", "libxcb", "libX11", "libwayland", "libsensors")
-
-print("=== Lean Etnaviv+kmsro Overlay Footprint (Bookworm / Mesa " + os.environ["MESA_VER"] + " GLES2-only) ===")
-total_bytes = 0
-missing = set()
-for rel, p, sz, dup in staged_files:
-    note = " (hardlink)" if dup else ""
-    if not dup:
-        total_bytes += sz
-    print(f"  {rel:52s} {sz/1024:8.1f} KiB{note}")
-    out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-d", p], text=True)
-    for line in out.splitlines():
-        if "(NEEDED)" in line and "[" in line:
-            dep = line.split("[")[1].split("]")[0]
-            if any(dep.startswith(bad) for bad in forbidden):
-                raise SystemExit(f"FAIL: forbidden dependency {dep} in {rel}!")
-            if dep not in staged_sonames and dep not in base_ok:
-                missing.add((rel, dep))
-
-print(f"TOTAL UNIQUE UNCOMPRESSED: {total_bytes/1024/1024:.2f} MiB ({total_bytes} bytes)")
-if missing:
-    print("WARNING: unresolved non-base DT_NEEDED:", sorted(missing))
-    raise SystemExit(1)
-print("CLOSURE CHECK: 100% SATISFIED (ZERO expat / LLVM / Z3 / ICU / X11 / Wayland deps, SHA-1 build-id OK!)")
-PYEOF
+awk -v b="$TOTAL_BYTES" 'BEGIN { printf "TOTAL UNIQUE UNCOMPRESSED: %.2f MiB (%d bytes)\n", b/1048576, b }'
+if [ "${#MISSING_DEPS[@]}" -gt 0 ]; then
+  echo "FAIL: unresolved non-base DT_NEEDED: ${MISSING_DEPS[*]}" >&2
+  exit 1
+fi
+echo "CLOSURE CHECK: 100% SATISFIED (ZERO expat / LLVM / Z3 / ICU / X11 / Wayland deps, SHA-1 build-id OK!)"
 
 (cd /out && find . -mindepth 1 -print0 | cpio --null -o --format=newc 2>/dev/null | gzip -9 > "/cpio_out/${CPIO_NAME}")
 ls -lh "/cpio_out/${CPIO_NAME}"

@@ -167,7 +167,7 @@ if [ "$W13_FAST_SZ" -gt 10000 ] && [ "$W13_FAST_SZ" -lt 120000 ] && [ "$W13_FULL
     && grep -Fq '"bsp/mazda-gen1/init/udhcpd-lease-sync.sh"' "${BUILD_ALL[@]}" \
     && grep -Fq 'for helper in lib-boot-fast.sh lib-runtime.sh udhcpd-lease-sync.sh ' "${BUILD_ALL[@]}" \
     && grep -Fq 'udhcpd dumpleases ' "${BUILD_ALL[@]}" \
-    && grep -Fq 'has_dumpleases = "dumpleases" in applets' "${BUILD_ALL[@]}"; then
+    && grep -Fq -- '--require-applets "switch_root,sha256sum,dumpleases"' "${BUILD_ALL[@]}"; then
     pass "Wave 13A/25B lib-boot-fast split (21l-2): self-contained (${W13_FAST_SZ} B < 105 KiB, 0 runtime-only leaks, camera+p4-RW+Boot#1 standalone PASS), lazy lib-runtime.sh (${W13_FULL_SZ} B > 50 KiB deferred), and build-base-image.sh dumpleases gate verified"
 else
     fail "Wave 13A/25B lib-boot-fast split (21l-2): failed (fast=${W13_FAST_SZ} full=${W13_FULL_SZ} sc=${W13_SELF_CONTAINED_ERR} psk_rc=${W13_FAST_PSK_RC} b1_rc=${W13_B1_RC} src=${W13_INIT_SRC_FAST_LN} lazy=${W13_INIT_LAZY_LN})"
