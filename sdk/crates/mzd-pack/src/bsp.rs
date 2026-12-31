@@ -911,10 +911,12 @@ pub fn pack_slot_initramfs(opts: &SlotInitramfsOptions) -> Result<ArtifactReport
     if let Some(ref fw_dir) = opts.firmware_dir {
         stage_slot_firmware_dir(fw_dir, &mut files, &mut symlinks)?;
     }
-    files.retain(|k, _| {
-        !k.strip_prefix("lib/firmware/")
+    let is_dongle_fw = |k: &str| {
+        k.strip_prefix("lib/firmware/")
             .is_some_and(is_usb_wifi_firmware)
-    });
+    };
+    files.retain(|k, _| !is_dongle_fw(k));
+    symlinks.retain(|k, _| !is_dongle_fw(k));
 
     if init_is_elf {
         verify_static_arm32_elf(&init_bytes, "init")?;

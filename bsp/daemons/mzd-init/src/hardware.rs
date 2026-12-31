@@ -243,10 +243,13 @@ pub fn reprobe_early_usb_wifi(usb_root: &Path, p3_booted: &Path) -> Vec<String> 
             None => {}
         }
         let _ = write_sysctl(&usb_root.join("drivers_probe"), &name);
-        init_log(&format!(
-            "USB_WIFI_REPROBE: interface={name} previous_driver={}",
-            driver.as_deref().unwrap_or("none")
-        ));
+        // A wired iPhone also has driverless vendor-class interfaces: stay quiet about those.
+        if driver.is_some() || dev.join("driver").exists() {
+            init_log(&format!(
+                "USB_WIFI_REPROBE: interface={name} previous_driver={}",
+                driver.as_deref().unwrap_or("none")
+            ));
+        }
         probed.push(name);
     }
     probed

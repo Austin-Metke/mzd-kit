@@ -184,6 +184,7 @@ fn build_synthetic_two_stage_base_bundle(root: &Path) -> PathBuf {
     fs::write(fw_dir.join("regulatory.db"), b"REGDB").unwrap();
     fs::create_dir_all(fw_dir.join("rtw88")).unwrap();
     fs::write(fw_dir.join("rtw88/rtw8821a_fw.bin"), b"DONGLE").unwrap();
+    std::os::unix::fs::symlink("rtw8821a_fw.bin", fw_dir.join("rtw88/alias.bin")).unwrap();
     let slot_elf = root.join("slot-init.elf");
     fs::write(&slot_elf, make_static_arm32_elf(512)).unwrap();
     let slot_lz4 = root.join("slot-initramfs.cpio.lz4");
