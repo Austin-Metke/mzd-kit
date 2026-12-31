@@ -2,5 +2,4 @@
 //! Standalone `MZD_DRIVE_DIAG` and `dev-diag-ram` diagnostic collector.
 
 pub mod collector;
-pub mod mount;
 pub mod probes;

@@ -5,13 +5,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub const DEFAULT_STAGE_DIR: &str = "/tmp";
 pub const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
@@ -70,7 +67,6 @@ pub struct WifiSample {
     pub tx_retries: u64,
     pub tx_failed: u64,
     pub signal_dbm: Option<i32>,
-    pub rx_bitrate: Option<String>,
     pub tx_bitrate: Option<String>,
     pub wlcore_recovery: u64,
     pub wlcore_sleep_auth: Option<String>,
@@ -189,16 +185,8 @@ pub fn parse_iw_station_dump(raw: &str, sample: &mut WifiSample) {
             .and_then(|n| n.parse::<i32>().ok())
         {
             sample.signal_dbm = Some(v);
-        } else if let Some(v) = t.strip_prefix("rx bitrate:") {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                sample.rx_bitrate = Some(trimmed.to_owned());
-            }
         } else if let Some(v) = t.strip_prefix("tx bitrate:") {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                sample.tx_bitrate = Some(trimmed.to_owned());
-            }
+            sample.tx_bitrate = Some(v.trim().to_owned());
         }
     }
 }
@@ -295,15 +283,9 @@ pub fn capture_heavy_snapshot(out_dir: &Path, reason: &str) {
         ("ip", &["-4", "addr"][..]),
         ("/usr/bin/iw", &["dev", "wlan0", "info"]),
         ("/usr/bin/iw", &["dev", "wlan0", "station", "dump"]),
-        ("/usr/bin/iw", &["dev", "wlan0", "survey", "dump"]),
         ("/usr/bin/amixer", &["-D", "hw:0", "contents"]),
     ] {
-        let out = if args == ["dev", "wlan0", "survey", "dump"] {
-            capture_with_status(Path::new(bin), args)
-        } else {
-            capture(Path::new(bin), args)
-        };
-        if let Some(o) = out {
+        if let Some(o) = capture(Path::new(bin), args) {
             net.push_str(&format!("=== {bin} {} ===\n{o}\n", args.join(" ")));
         }
     }
@@ -323,18 +305,8 @@ pub fn capture_heavy_snapshot(out_dir: &Path, reason: &str) {
 }
 
 pub fn capture_wlcore_post90(out_path: &Path) {
-    capture_wlcore_post90_with(
-        out_path,
-        find_wlcore_dir().as_deref(),
-        Path::new("/usr/bin/iw"),
-    );
-}
-
-/// Testable post-90s `wlcore` radio snapshot including `iw dev wlan0 station dump` and
-/// `iw dev wlan0 survey dump` channel busy/noise statistics.
-pub fn capture_wlcore_post90_with(out_path: &Path, wlcore_dir: Option<&Path>, iw_bin: &Path) {
     let mut body = String::new();
-    if let Some(phy) = wlcore_dir {
+    if let Some(phy) = find_wlcore_dir() {
         for f in [
             "driver_state",
             "tx_queue_len",
@@ -347,199 +319,79 @@ pub fn capture_wlcore_post90_with(out_path: &Path, wlcore_dir: Option<&Path>, iw
             }
         }
     }
-    if let Some(st) = capture_with_status(iw_bin, &["dev", "wlan0", "station", "dump"]) {
+    if let Some(st) = capture(
+        Path::new("/usr/bin/iw"),
+        &["dev", "wlan0", "station", "dump"],
+    ) {
         body.push_str(&format!("=== station_dump ===\n{st}\n"));
     }
-    if let Some(sv) = capture_with_status(iw_bin, &["dev", "wlan0", "survey", "dump"]) {
-        body.push_str(&format!("=== survey_dump ===\n{sv}\n"));
-    }
-    if body.is_empty() {
-        return;
-    }
-    if fs::symlink_metadata(out_path).is_ok_and(|m| m.file_type().is_symlink()) {
-        return;
-    }
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = PathBuf::from(format!(
-        "{}.tmp.{}.{seq}",
-        out_path.display(),
-        std::process::id()
-    ));
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(body.as_bytes()));
-    if written.is_err() || fs::rename(&tmp, out_path).is_err() {
-        let _ = fs::remove_file(&tmp);
+    if !body.is_empty() {
+        let _ = fs::write(out_path, body);
     }
 }
 
-/// Boot-sector classification for a removable `/dev/sd*` candidate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FatBootSector {
-    Fat,
-    NonFat(&'static str),
-    ReadError { errno: Option<i32>, detail: String },
-}
-
-/// Cheap sysfs metadata for a removable `/dev/sd*` block candidate (zero block-device reads).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SdSysfsEntry {
-    pub dev: PathBuf,
-    pub sectors: u64,
-    pub write_protected: bool,
-}
-
-/// Parse strict SCSI/USB removable disk name (`sd[a-z]` or `sd[a-z][0-9]+`) returning the parent
-/// disk name (`sd[a-z]`). Never matches `mmcblk*`, `mtd*`, `ffx*`, `loop*`, or `ram*`.
-pub fn parse_sd_disk_name(base: &str) -> Option<&str> {
-    let b = base.as_bytes();
-    if b.len() >= 3
-        && &b[..2] == b"sd"
-        && b[2].is_ascii_lowercase()
-        && b[3..].iter().all(u8::is_ascii_digit)
-    {
-        Some(&base[..3])
-    } else {
-        None
-    }
-}
-
-/// Filter `/dev` entry names to strict `sd[a-z]`/`sd[a-z][0-9]+` targets, skipping a parent
-/// whole-disk `sdX` whenever any partition `sdX[0-9]+` is present.
-pub fn filter_sd_device_names(names: &[String]) -> Vec<(String, String)> {
-    let mut parsed: Vec<(String, String)> = names
-        .iter()
-        .filter_map(|base| parse_sd_disk_name(base).map(|disk| (base.clone(), disk.to_owned())))
-        .collect();
-    let partitioned_disks: HashSet<String> = parsed
-        .iter()
-        .filter(|(base, disk)| base != disk)
-        .map(|(_, disk)| disk.clone())
-        .collect();
-    parsed.retain(|(base, disk)| base != disk || !partitioned_disks.contains(disk));
-    parsed.sort_by(|a, b| a.0.cmp(&b.0));
-    parsed
-}
-
-/// Inspect `/sys/block/<disk>` metadata for a removable `/dev/sd*` candidate.
-/// Returns `None` for non-removable disks or zero-sector empty card readers.
-pub fn inspect_sd_sysfs_entry(
-    dev: PathBuf,
-    base: &str,
-    disk: &str,
-    sys_block: &Path,
-) -> Option<SdSysfsEntry> {
-    let d = sys_block.join(disk);
-    if !fs::read_to_string(d.join("removable")).is_ok_and(|s| s.trim() == "1") {
-        return None;
-    }
-    let is_part = base != disk;
-    let size_path = if is_part {
-        d.join(base).join("size")
-    } else {
-        d.join("size")
-    };
-    let sectors = fs::read_to_string(size_path)
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    if sectors == 0 {
-        return None;
-    }
-    let disk_ro = fs::read_to_string(d.join("ro")).is_ok_and(|s| s.trim() == "1");
-    let part_ro =
-        is_part && fs::read_to_string(d.join(base).join("ro")).is_ok_and(|s| s.trim() == "1");
-    Some(SdSysfsEntry {
-        dev,
-        sectors,
-        write_protected: disk_ro || part_ro,
-    })
-}
-
-/// Discover all removable non-empty `/dev/sd*` block candidates from sysfs (including write-protected
-/// `ro=1` cards so discovery can log them without touching block media).
-pub fn list_removable_sd_entries(dev_dir: &Path, sys_block: &Path) -> Vec<SdSysfsEntry> {
+/// Strictly removable writable `/dev/sd[a-z][0-9]*` FAT partition candidates with sysfs sector counts.
+pub fn list_removable_fat_sd_devs(dev_dir: &Path, sys_block: &Path) -> Vec<(PathBuf, u64)> {
     let Ok(rd) = fs::read_dir(dev_dir) else {
         return Vec::new();
     };
-    let mut names = Vec::new();
-    for entry in rd.flatten() {
-        let p = entry.path();
-        let Some(base) = p.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if parse_sd_disk_name(base).is_none() {
-            continue;
-        }
-        if fs::symlink_metadata(&p)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_block_device())
-        {
-            names.push(base.to_owned());
-        }
-    }
-    filter_sd_device_names(&names)
-        .into_iter()
-        .filter_map(|(base, disk)| {
-            inspect_sd_sysfs_entry(dev_dir.join(&base), &base, &disk, sys_block)
+    let mut out: Vec<(PathBuf, u64)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let base = p.file_name()?.to_str()?;
+            let b = base.as_bytes();
+            if b.len() < 3
+                || &b[..2] != b"sd"
+                || !b[2].is_ascii_lowercase()
+                || !b[3..].iter().all(u8::is_ascii_digit)
+            {
+                return None;
+            }
+            if !fs::symlink_metadata(&p)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_block_device())
+            {
+                return None;
+            }
+            let disk = &base[..3];
+            let d = sys_block.join(disk);
+            if !fs::read_to_string(d.join("removable")).is_ok_and(|s| s.trim() == "1")
+                || fs::read_to_string(d.join("ro")).is_ok_and(|s| s.trim() == "1")
+            {
+                return None;
+            }
+            let size_path = if base != disk {
+                d.join(base).join("size")
+            } else {
+                d.join("size")
+            };
+            let sectors = fs::read_to_string(size_path)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            if sectors == 0 || !has_fat_boot_sector(&p) {
+                return None;
+            }
+            Some((p, sectors))
         })
-        .collect()
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
-/// Re-verify a single attached `/dev/sd*` block device via sysfs (`None` if unplugged or invalid).
-pub fn probe_sd_dev_sysfs(dev: &Path, sys_block: &Path) -> Option<SdSysfsEntry> {
-    let base = dev.file_name()?.to_str()?;
-    let disk = parse_sd_disk_name(base)?;
-    if !fs::symlink_metadata(dev)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_block_device())
-    {
-        return None;
-    }
-    inspect_sd_sysfs_entry(dev.to_path_buf(), base, disk, sys_block)
-}
-
-/// Classify a block device's boot sector into FAT12/16/32, confirmed non-FAT, or transient read error.
-pub fn inspect_fat_boot_sector(dev: &Path) -> FatBootSector {
-    let mut f = match OpenOptions::new()
+pub fn has_fat_boot_sector(dev: &Path) -> bool {
+    let Ok(mut f) = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(dev)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            return FatBootSector::ReadError {
-                errno: e.raw_os_error(),
-                detail: e.to_string(),
-            };
-        }
+    else {
+        return false;
     };
     let mut sec = [0u8; 512];
-    if let Err(e) = f.read_exact(&mut sec) {
-        return FatBootSector::ReadError {
-            errno: e.raw_os_error(),
-            detail: e.to_string(),
-        };
-    }
-    if sec[510] == 0x55 && sec[511] == 0xAA {
-        if &sec[82..87] == b"FAT32" || &sec[54..58] == b"FAT1" || &sec[54..62] == b"FAT     " {
-            return FatBootSector::Fat;
-        }
-        if &sec[3..11] == b"EXFAT   " {
-            return FatBootSector::NonFat("exfat");
-        }
-        if &sec[3..11] == b"NTFS    " {
-            return FatBootSector::NonFat("ntfs");
-        }
-        return FatBootSector::NonFat("unknown");
-    }
-    // Check ext2/3/4 superblock magic (0xEF53 LE at byte offset 1080..1082).
-    let mut ext_probe = [0u8; 570];
-    if f.read_exact(&mut ext_probe).is_ok() && ext_probe[568] == 0x53 && ext_probe[569] == 0xEF {
-        return FatBootSector::NonFat("extfs");
-    }
-    FatBootSector::NonFat("unknown")
+    f.read_exact(&mut sec).is_ok()
+        && sec[510] == 0x55
+        && sec[511] == 0xAA
+        && (&sec[82..87] == b"FAT32" || &sec[54..58] == b"FAT1")
 }
 
 fn find_wlcore_dir() -> Option<PathBuf> {
@@ -560,30 +412,6 @@ fn capture(bin: &Path, args: &[&str]) -> Option<String> {
     o.status
         .success()
         .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
-fn capture_with_status(bin: &Path, args: &[&str]) -> Option<String> {
-    let o = match Command::new(bin).args(args).stdin(Stdio::null()).output() {
-        Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => return Some(format!("(spawn_err: {e})\n")),
-    };
-    if o.status.success() {
-        let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        if out.trim().is_empty() {
-            Some("(empty)\n".to_owned())
-        } else {
-            Some(out)
-        }
-    } else {
-        let code = o.status.code().unwrap_or(-1);
-        let err = String::from_utf8_lossy(&o.stderr).trim().to_owned();
-        if err.is_empty() {
-            Some(format!("(exit={code})\n"))
-        } else {
-            Some(format!("(exit={code} err={err})\n"))
-        }
-    }
 }
 
 pub fn read_uptime_secs() -> u64 {
@@ -622,8 +450,7 @@ impl UsbProbeCache {
     }
 
     pub fn retain_present(&mut self, present: &[(PathBuf, u64)]) {
-        let live: HashSet<(&Path, u64)> = present.iter().map(|(p, s)| (p.as_path(), *s)).collect();
-        self.seen_non_diag
-            .retain(|p, s| live.contains(&(p.as_path(), *s)));
+        let set: HashSet<&Path> = present.iter().map(|(p, _)| p.as_path()).collect();
+        self.seen_non_diag.retain(|p, _| set.contains(p.as_path()));
     }
 }
