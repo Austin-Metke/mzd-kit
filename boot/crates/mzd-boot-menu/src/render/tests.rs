@@ -30,6 +30,7 @@ fn sample_render_usb(id: &str, name: &str, version: Option<&str>) -> UsbBundleIn
         bundled_mzd_boot_sha256: None,
         bundled_mzd_boot_version: None,
         install_tips: Vec::new(),
+        rootfs_install_error: None,
     }
 }
 
@@ -150,7 +151,7 @@ fn all_screens_render_distinct_non_blank_800x480_frames() {
 
     let mut c = Canvas::new();
     for (scr, u, def_os, scratch) in screens {
-        let st = base_render_state(scr, u, def_os, scratch);
+        let st = base_render_state(scr.clone(), u, def_os, scratch);
         render_menu(&st, &mut c);
         let non_bg = c.pixels.iter().filter(|&&p| p != COL_BG).count();
         assert!(
@@ -412,11 +413,26 @@ fn notices_and_error_copy_use_supported_atlas_glyphs_and_fit_single_line() {
     }
 
     for kind in [
-        ErrorScreenKind::InstallFailedPreWrite,
-        ErrorScreenKind::UpdateFailedPreWrite,
-        ErrorScreenKind::RestoreFailedPreWrite,
-        ErrorScreenKind::RecoverySafeToResume,
-        ErrorScreenKind::LowBatteryPreWrite,
+        ErrorScreenKind::InstallFailedPreWrite {
+            code: "E-INS-PREFLIGHT",
+            detail: "preflight failed".to_string(),
+        },
+        ErrorScreenKind::UpdateFailedPreWrite {
+            code: "E-UPD-ROOTFS",
+            detail: "bundle initramfs is gzip".to_string(),
+        },
+        ErrorScreenKind::RestoreFailedPreWrite {
+            code: "E-RST-SCRATCH",
+            detail: "scratch mount failed".to_string(),
+        },
+        ErrorScreenKind::RecoverySafeToResume {
+            code: "E-INS-EXEC",
+            detail: "interrupted during copy".to_string(),
+        },
+        ErrorScreenKind::LowBatteryPreWrite {
+            code: "E-BATT-LOW",
+            detail: "battery 10.6 V below 11.0 V".to_string(),
+        },
         ErrorScreenKind::UnsupportedStorage { code: "CMU-B1-01" },
     ] {
         for txt in [kind.title(), kind.body()] {
@@ -477,11 +493,25 @@ fn complete_error_and_progress_screens_render_expected_semantic_colors() {
     let mut ce1 = Canvas::new();
     let mut ce2 = Canvas::new();
     render_menu(
-        &MenuState::new_error("v0.4.0", ErrorScreenKind::InstallFailedPreWrite, true),
+        &MenuState::new_error(
+            "v0.4.0",
+            ErrorScreenKind::InstallFailedPreWrite {
+                code: "E-INS-ROOTFS",
+                detail: "initramfs missing zstd magic".to_string(),
+            },
+            true,
+        ),
         &mut ce1,
     );
     render_menu(
-        &MenuState::new_error("v0.4.0", ErrorScreenKind::RecoverySafeToResume, false),
+        &MenuState::new_error(
+            "v0.4.0",
+            ErrorScreenKind::RecoverySafeToResume {
+                code: "E-INS-EXEC",
+                detail: "copy interrupted".to_string(),
+            },
+            false,
+        ),
         &mut ce2,
     );
     assert!(ce1.pixels.contains(&COL_AMBER));
@@ -973,6 +1003,75 @@ fn main_and_main_with_usb_keep_core_rows_pixel_anchored_without_status_overlap()
         assert!(
             row.iter().all(|&p| p == COL_BG),
             "expected clean background gap between row 4 and status_notice at y={y}"
+        );
+    }
+}
+
+#[test]
+fn error_screen_renders_code_and_wrapped_clipped_detail_without_footer_overlap() {
+    let long_detail = format!(
+        "remount(/tmp/mzd-p3, rw=true) failed: {} extra_tail_words_to_force_ellipsis_clipping",
+        "very_long_unbroken_token_0123456789abcdef_".repeat(8)
+    );
+    let st_with_detail = MenuState::new_error(
+        "v0.4.9",
+        ErrorScreenKind::UpdateFailedPreWrite {
+            code: "E-UPD-P3RW",
+            detail: long_detail,
+        },
+        true,
+    );
+    let st_empty_detail = MenuState::new_error(
+        "v0.4.9",
+        ErrorScreenKind::UpdateFailedPreWrite {
+            code: "E-UPD-P3RW",
+            detail: String::new(),
+        },
+        true,
+    );
+    let mut c_detail = Canvas::new();
+    let mut c_empty = Canvas::new();
+    render_menu(&st_with_detail, &mut c_detail);
+    render_menu(&st_empty_detail, &mut c_empty);
+
+    assert_ne!(
+        c_detail.pixels, c_empty.pixels,
+        "non-empty error detail must render visible pixels"
+    );
+    assert!(c_detail.pixels.contains(&COL_AMBER));
+    assert!(c_detail.pixels.contains(&COL_FG));
+
+    // Header border ends at y=55 (HEADER_H=56); top margin of body must stay clean background.
+    for y in 57..62 {
+        let row = &c_detail.pixels[y * SCREEN_W..(y + 1) * SCREEN_W];
+        assert!(
+            row.iter().all(|&p| p == COL_BG),
+            "error title bled into top header margin at y={y}"
+        );
+    }
+    // Locate the focused white action button bar (contiguous COL_FG across PAD_X+16..PAD_X+ROW_W-16)
+    // and assert a clean >= 12 px background gap above it and clean separation above FOOTER_Y (424).
+    let btn_top = ((BODY_Y as usize)..(FOOTER_Y as usize))
+        .find(|&y| {
+            let row = &c_detail.pixels[y * SCREEN_W..(y + 1) * SCREEN_W];
+            row[(PAD_X as usize + 16)..(PAD_X as usize + ROW_W as usize - 16)]
+                .iter()
+                .all(|&p| p == COL_FG)
+        })
+        .expect("focused error button bar must be visible inside body");
+    assert!(btn_top >= BODY_Y as usize + 60);
+    for y in (btn_top - 12)..btn_top {
+        let row = &c_detail.pixels[y * SCREEN_W..(y + 1) * SCREEN_W];
+        assert!(
+            row.iter().all(|&p| p == COL_BG),
+            "error detail collided with action button at y={y} (btn_top={btn_top})"
+        );
+    }
+    for y in (FOOTER_Y as usize - 6)..(FOOTER_Y as usize) {
+        let row = &c_detail.pixels[y * SCREEN_W..(y + 1) * SCREEN_W];
+        assert!(
+            row.iter().all(|&p| p == COL_BG),
+            "error button bled into footer border gap at y={y}"
         );
     }
 }

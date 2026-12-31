@@ -210,3 +210,58 @@ fn proc_mounts_and_removable_dev_helpers_reject_emmc_and_nand() {
     assert!(!is_removable_sd_dev_path("/dev/ffx00"));
     assert!(!is_removable_sd_dev_path("/dev/sd"));
 }
+
+#[test]
+fn ring_tail_and_reexec_snapshot_preserve_cursor_and_reject_symlinks() {
+    let mut ring = Stage2DiagRing::new(4096);
+    ring.init_session_banner("pre-reexec", Some("console=ttymxc0"));
+    ring.record_line("LINE_ONE");
+    ring.record_line("LINE_TWO");
+    let snap = ring.snapshot_pending().expect("pending before reexec");
+    ring.mark_flushed(snap.end_offset, snap.dropped_reported);
+    ring.record_line("LINE_THREE_UNFLUSHED");
+
+    let tail2 = ring.tail_lines(2);
+    assert_eq!(tail2.len(), 2);
+    assert!(tail2[0].contains("LINE_TWO"));
+    assert!(tail2[1].contains("LINE_THREE_UNFLUSHED"));
+
+    let exported = ring.export_reexec_snapshot();
+    let tmp = TempDir::new("reexec-snap");
+    let snap_path = tmp.path().join("pre-reexec.log");
+    usb_io::save_reexec_snapshot_atomic(&snap_path, &exported).unwrap();
+    assert!(snap_path.is_file());
+
+    // Restore reads snapshot AND immediately unlinks it so stale snapshots never linger.
+    let loaded = usb_io::read_and_unlink_reexec_snapshot(&snap_path, RAM_RING_MAX_BYTES + 128)
+        .unwrap()
+        .expect("snapshot loaded");
+    assert!(!snap_path.exists());
+
+    let mut ring2 = Stage2DiagRing::new(4096);
+    let restored_bytes = ring2.restore_reexec_snapshot(&loaded).unwrap();
+    assert!(restored_bytes > 0);
+    // Tail retains BOTH pre-flush and post-flush lines for last-boot-error.txt.
+    let restored_tail = ring2.tail_lines(10);
+    assert!(restored_tail.iter().any(|l| l.contains("LINE_ONE")));
+    assert!(restored_tail
+        .iter()
+        .any(|l| l.contains("LINE_THREE_UNFLUSHED")));
+    // Pending USB flush contains ONLY LINE_THREE_UNFLUSHED (zero duplicate flushed bytes!).
+    let pending2 = ring2
+        .snapshot_pending()
+        .expect("unflushed line survives reexec");
+    let pending_txt = String::from_utf8_lossy(&pending2.bytes);
+    assert!(!pending_txt.contains("LINE_ONE"));
+    assert!(!pending_txt.contains("LINE_TWO"));
+    assert!(pending_txt.contains("LINE_THREE_UNFLUSHED"));
+
+    // Symlink target must be rejected fail-closed on both save and load.
+    let decoy = tmp.path().join("decoy.txt");
+    fs::write(&decoy, b"untouched").unwrap();
+    let sym = tmp.path().join("sym.log");
+    symlink(&decoy, &sym).unwrap();
+    assert!(usb_io::save_reexec_snapshot_atomic(&sym, &exported).is_err());
+    assert!(usb_io::read_and_unlink_reexec_snapshot(&sym, 4096).is_err());
+    assert_eq!(fs::read_to_string(&decoy).unwrap(), "untouched");
+}

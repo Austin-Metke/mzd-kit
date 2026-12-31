@@ -44,8 +44,8 @@ mod vip_protocol;
 mod tests;
 
 pub use bundle_staging::{
-    load_optional_install_tips, stage_usb_stock_toob_fallback, MAX_INSTALL_TIPS,
-    MAX_INSTALL_TIPS_FILE_BYTES, MAX_INSTALL_TIP_BYTES,
+    build_usb_bundle_info_from_report, load_optional_install_tips, stage_usb_stock_toob_fallback,
+    MAX_INSTALL_TIPS, MAX_INSTALL_TIPS_FILE_BYTES, MAX_INSTALL_TIP_BYTES,
 };
 pub use gpio_lvds::{
     compute_lvds_brightness_level, encode_lvds_brightness_cmd, find_exported_sysfs_gpio_dir,
@@ -65,8 +65,8 @@ pub use sysfs::{
     block_disk_name_from_dev_path, classify_removable_scratch_kind, encode_linux_dev,
     ensure_dev_node_from_sysfs, ensure_dev_node_major_minor, is_removable_disk_absent_or_empty,
     is_removable_disk_absent_or_empty_at, is_removable_disk_sysfs_absent_or_empty,
-    parse_sysfs_dev_major_minor, sniff_unsupported_fs_magic, wait_dev_node_from_sysfs,
-    SysfsDevKind, UnsupportedFsKind,
+    parse_sysfs_dev_major_minor, probe_empty_removable_scsi_disk, sniff_unsupported_fs_magic,
+    wait_dev_node_from_sysfs, SysfsDevKind, UnsupportedFsKind,
 };
 #[cfg(unix)]
 pub use vip_io::VipIrqPin;
@@ -85,7 +85,6 @@ pub use vip_protocol::{
 use crate::render::{render_menu, Canvas};
 use crate::state::{
     parse_stdin_key_byte, DefaultOsChoice, InitialScreen, MenuAction, MenuInput, MenuState,
-    UsbBundleInfo,
 };
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -102,6 +101,12 @@ pub const EXIT_DEFERRED_ON_REVERSE: u8 = 13;
 /// Exits immediately as soon as the USB stick enumerates (~200–500 ms on fast sticks), while
 /// keeping slower USB 2.0 sticks covered with active VIP SPI + `DO_WDI` heartbeats.
 pub const DEFAULT_USB_SETTLE_MS: u64 = 4_000;
+
+/// Best-effort authorization of all USB devices under `/sys/bus/usb/devices` on Stock `3.0.35`.
+pub fn authorize_usb_devices_best_effort() {
+    #[cfg(target_os = "linux")]
+    gpio_lvds::authorize_usb_devices_best_effort();
+}
 
 /// Best-effort write-only LVDS backlight blank (`PWM = 0`) + 25 ms UART/MCU settle before
 /// tearing down DRM or kexecing into another kernel (eliminates pulsing static flicker!).
@@ -215,7 +220,7 @@ pub fn run_hosted_usb_prompt(
     Ok(code)
 }
 
-/// Hardware display scanout backend for [`run_standalone_menu`] / [`run_standalone_menu_with_fb0`].
+/// Hardware display scanout backend for [`run_standalone_menu_with_fb0`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MenuDisplayBackend {
     /// Mainline Linux 7 `imx-drm` dumb-buffer KMS scanout (default).
@@ -271,20 +276,6 @@ impl Default for StandaloneMenuConfig {
     }
 }
 
-/// Quick early-boot trigger check (0 ms DRM overhead — never opens DRM!).
-/// Returns `Ok(true)` iff Commander `Back` is held OR a valid USB OS bundle is present.
-pub fn check_early_boot_trigger(probe_ms: u64) -> Result<(bool, Option<UsbBundleInfo>), String> {
-    #[cfg(target_os = "linux")]
-    {
-        early_hosted::check_early_boot_trigger_linux(probe_ms)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = probe_ms;
-        Ok((false, None))
-    }
-}
-
 /// Standalone menu outcome keeping any active USB mountpoint and/or progress DRM scanout
 /// alive until the caller finishes executing `action` (e.g. `TryUsb` / `InstallUsb` /
 /// `UninstallStock`), then cleanly unmounting and releasing DRM master on `Drop`.
@@ -333,21 +324,6 @@ impl StandaloneMenuOutcome {
             None
         }
     }
-}
-
-/// Run the full interactive standalone early-boot `mzd-boot menu` on Linux hardware.
-/// `on_default_changed` is invoked live whenever the user presses `★` Favorites (`VIP 0x00a9`)
-/// so `MZB1 v2` persists atomically while keeping the menu open; returning
-/// `Err(msg)` logs loudly to `stderr`, reverts the star, and shows an inline amber notice!
-pub fn run_standalone_menu<F>(
-    state: &mut MenuState,
-    cfg: &StandaloneMenuConfig,
-    on_default_changed: F,
-) -> Result<StandaloneMenuOutcome, String>
-where
-    F: FnMut(DefaultOsChoice) -> Result<(), String>,
-{
-    run_standalone_menu_with_fb0(state, cfg, None, on_default_changed)
 }
 
 /// Run the full interactive standalone menu while optionally reusing an already-open

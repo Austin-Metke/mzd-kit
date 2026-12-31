@@ -77,7 +77,9 @@ impl LiveDiagLogFlusher {
                         Ok(crate::diag_log::FlushOutcome::NotArmed) => {
                             ignored_owned.push(dev.clone());
                         }
-                        Err(e) => return (Err(e), ignored_owned),
+                        Err(e) => {
+                            eprintln!("MZD_BOOT_DIAG_FLUSH_ERR: existing_ro={dev} err={e}");
+                        }
                     }
                 }
             }

@@ -26,7 +26,6 @@ fn main() -> ExitCode {
         "backup-stock" => cli::cmd_backup_stock(&args[1..]),
         "install-stage1" => cli::cmd_install_stage1(&args[1..]),
         "revert" => cli::cmd_revert(&args[1..]),
-        "flash-helper-exec" => cli::cmd_flash_helper_exec(&args[1..]),
         "path-a-uninstall" => cli::cmd_path_a_uninstall(&args[1..]),
         "stage2-menu" => cli::cmd_stage2_menu(&args[1..]),
         other => {
@@ -55,8 +54,6 @@ USAGE:
                             [--allow-regular-file | --i-have-human-signoff-and-backup --confirm-device-size {FFX00_TOTAL_BYTES}]
   option-a2-ffx00 revert    --target <PATH> [--factory-sector0 <FILE>] [--boot1 <PATH>] [--stock-toob-fallback <FILE>]
                             [--expected-stock-sha256 <HEX>] [--restore-erased-fill] [--scrub-boot1] [--dry-run]
-                            [--allow-regular-file | --i-have-human-signoff-and-backup --confirm-device-size {FFX00_TOTAL_BYTES}]
-  option-a2-ffx00 flash-helper-exec --target <PATH> [--action-env <FILE>]
                             [--allow-regular-file | --i-have-human-signoff-and-backup --confirm-device-size {FFX00_TOTAL_BYTES}]
   option-a2-ffx00 path-a-uninstall --target <FFX00> --mbr-dev <MMCBLK0> --p1-dev <P1_DEV> --p1-dir <DIR>
                             --p3-dir <DIR> --scratch-dir <DIR> --os-name <NAME> [--boot1 <PATH>]

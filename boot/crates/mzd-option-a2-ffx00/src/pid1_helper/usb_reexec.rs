@@ -342,18 +342,16 @@ fn write_staged_usb_exec_atomic(
     Ok(())
 }
 
-/// Full fail-closed USB Stage 2 self-upgrade verification and staging pipeline:
-/// 1. Loop-guard check (`--usb-reexec` or sentinel file -> [`UsbReexecDecision::AlreadyReexeced`]).
-/// 2. Full `verify_os_bundle(bundle_dir)` (`cmu-boot.toml` + `SHA256SUMS` cross-check + all
-///    hashes) before reading `stage2-overlay.cpio[.gz]`.
-/// 3. Re-reads `stage2-overlay.cpio[.gz]` (`O_NOFOLLOW`, re-verified SHA-256 against TOCTOU),
-///    extracts regular member `/mzd-boot` via pure-Rust gzip + SVR4 CPIO, and validates static
-///    ARM32 ELF32 (`EM_ARM`, `PT_INTERP == None`, `<= 8 MiB`).
-/// 4. Compares SHA-256 against `self_exe_path`: identical -> [`UsbReexecDecision::UpToDate`];
-///    different -> atomically stages `0700` to `staged_bin_path` with readback verification and
-///    returns [`UsbReexecDecision::ReadyToExec`].
-pub fn stage_verified_usb_mzd_boot_for_reexec(
+/// Verify an already-manifest-verified `stage2-overlay.cpio[.gz]` payload against `SHA256SUMS`,
+/// re-hash it against TOCTOU, extract `/mzd-boot`, validate static ARM32 ELF32 (`PT_INTERP == None`),
+/// compare against `self_exe_path`, and atomically stage (`0700` + readback SHA-256) when different.
+///
+/// Used by event-driven Stage 2 self-reexec so an already-verified USB or staged bundle does NOT
+/// re-hash the entire 30-64 MiB `guest-initramfs.cpio.zst` a second time back-to-back.
+pub fn stage_verified_overlay_mzd_boot_for_reexec(
     bundle_dir: &Path,
+    overlay_path: &Path,
+    expected_overlay_sha256: &str,
     self_exe_path: &Path,
     staged_bin_path: &Path,
     sentinel_path: &Path,
@@ -363,25 +361,27 @@ pub fn stage_verified_usb_mzd_boot_for_reexec(
         return Ok(UsbReexecDecision::AlreadyReexeced);
     }
 
-    let rep = mzd_boot_menu::mzd_boot_kexec::kexec::verify_os_bundle(bundle_dir)
-        .map_err(|e| OptionA2Error::IntegrityMismatch(format!("verify_os_bundle failed: {e}")))?;
-    let (Some(ov_rel), Some(ov_expected_sha)) = (
-        rep.stage2_overlay_path.as_deref(),
-        rep.stage2_overlay_sha256.as_deref(),
-    ) else {
-        return Ok(UsbReexecDecision::NotApplicable {
-            reason: "bundle omits stage2_overlay".to_string(),
-        });
-    };
+    let ov_rel = overlay_path.strip_prefix(bundle_dir).map_err(|_| {
+        OptionA2Error::ForbiddenTarget(format!(
+            "stage2_overlay {} escapes bundle_dir {}",
+            overlay_path.display(),
+            bundle_dir.display()
+        ))
+    })?;
+    if ov_rel.to_str().is_none() {
+        return Err(OptionA2Error::InvalidInput(format!(
+            "non-UTF-8 stage2_overlay path {}",
+            ov_rel.display()
+        )));
+    }
+    cross_check_sha256sums_entry(bundle_dir, ov_rel, expected_overlay_sha256)?;
 
-    cross_check_sha256sums_entry(bundle_dir, ov_rel, ov_expected_sha)?;
-
-    let ov_path = bundle_dir.join(ov_rel);
-    let ov_bytes = crate::read_bounded_regular(&ov_path, USB_REEXEC_MAX_OVERLAY_COMPRESSED_BYTES)?;
+    let ov_bytes =
+        crate::read_bounded_regular(overlay_path, USB_REEXEC_MAX_OVERLAY_COMPRESSED_BYTES)?;
     let ov_actual_sha = crate::sha256::Sha256::hash_bytes(&ov_bytes).to_string();
-    if ov_actual_sha != ov_expected_sha.to_ascii_lowercase() {
+    if ov_actual_sha != expected_overlay_sha256.to_ascii_lowercase() {
         return Err(OptionA2Error::IntegrityMismatch(format!(
-            "stage2_overlay TOCTOU SHA-256 mismatch (expected {ov_expected_sha}, got {ov_actual_sha})"
+            "stage2_overlay TOCTOU SHA-256 mismatch (expected {expected_overlay_sha256}, got {ov_actual_sha})"
         )));
     }
 
@@ -407,4 +407,44 @@ pub fn stage_verified_usb_mzd_boot_for_reexec(
         new_sha256,
         size_bytes: new_bin.len(),
     })
+}
+
+/// Full fail-closed USB Stage 2 self-upgrade verification and staging pipeline:
+/// 1. Loop-guard check (`--usb-reexec` or sentinel file -> [`UsbReexecDecision::AlreadyReexeced`]).
+/// 2. Full `verify_os_bundle(bundle_dir)` (`cmu-boot.toml` + `SHA256SUMS` cross-check + all
+///    hashes) before reading `stage2-overlay.cpio[.gz]`.
+/// 3. Delegates to [`stage_verified_overlay_mzd_boot_for_reexec`] for TOCTOU re-hash, `/mzd-boot`
+///    extraction, static ARM32 ELF32 validation, and `0700` readback-verified staging.
+pub fn stage_verified_usb_mzd_boot_for_reexec(
+    bundle_dir: &Path,
+    self_exe_path: &Path,
+    staged_bin_path: &Path,
+    sentinel_path: &Path,
+    argv: &[String],
+) -> Result<UsbReexecDecision, OptionA2Error> {
+    if is_usb_reexec_active(argv, sentinel_path) {
+        return Ok(UsbReexecDecision::AlreadyReexeced);
+    }
+
+    let rep = mzd_boot_menu::mzd_boot_kexec::kexec::verify_os_bundle(bundle_dir)
+        .map_err(|e| OptionA2Error::IntegrityMismatch(format!("verify_os_bundle failed: {e}")))?;
+    let (Some(ov_rel), Some(ov_expected_sha)) = (
+        rep.stage2_overlay_path.as_deref(),
+        rep.stage2_overlay_sha256.as_deref(),
+    ) else {
+        return Ok(UsbReexecDecision::NotApplicable {
+            reason: "bundle omits stage2_overlay".to_string(),
+        });
+    };
+
+    let ov_path = bundle_dir.join(ov_rel);
+    stage_verified_overlay_mzd_boot_for_reexec(
+        bundle_dir,
+        &ov_path,
+        ov_expected_sha,
+        self_exe_path,
+        staged_bin_path,
+        sentinel_path,
+        argv,
+    )
 }

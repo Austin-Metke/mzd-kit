@@ -167,6 +167,7 @@ fn build_usb_bundle_from_report(
         bundled_mzd_boot_sha256: report.mzd_boot_payload_sha256,
         bundled_mzd_boot_version: report.mzd_boot_version,
         install_tips: load_optional_install_tips(dir),
+        rootfs_install_error: report.initramfs_install_error,
     }
 }
 

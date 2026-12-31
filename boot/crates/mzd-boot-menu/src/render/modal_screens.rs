@@ -13,7 +13,10 @@ use super::{
     UNINSTALL_NEED_USB_TEXT,
 };
 use crate::font_inter::{INTER_BOLD_28, INTER_REG_22};
-use crate::state::{CompleteKind, ErrorScreenKind, MenuState, ReturnScreen, DEFAULT_UNNAMED_OS};
+use crate::state::{
+    sanitize_error_detail, CompleteKind, ErrorScreenKind, MenuState, ReturnScreen,
+    DEFAULT_UNNAMED_OS,
+};
 
 pub(super) fn format_restore_factory_subtitle(state: &MenuState) -> String {
     let (inst_base, inst_ver) = state.installed_name_and_version();
@@ -387,19 +390,93 @@ pub(super) fn render_action_complete(
     );
 }
 
-pub(super) fn render_error_screen(c: &mut Canvas, kind: ErrorScreenKind, can_return_to_menu: bool) {
-    let h = RowDensity::Regular.height();
-    let title_h = 36;
+/// Wrap and clip sanitized diagnostic detail lines so they strictly fit within `max_lines`
+/// lines of `max_w` pixels (truncating any overflow cleanly with `"..."` on the final line).
+pub(super) fn layout_error_detail_lines(
+    raw_detail: &str,
+    max_w: i32,
+    max_lines: usize,
+) -> Vec<String> {
+    if max_lines == 0 {
+        return Vec::new();
+    }
+    let clean = sanitize_error_detail(raw_detail);
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let wrapped = wrap_lines(&INTER_REG_22, &clean, max_w);
+    if wrapped.len() <= max_lines {
+        return wrapped
+            .into_iter()
+            .map(|line| Canvas::fit_text(&INTER_REG_22, &line, max_w))
+            .collect();
+    }
+    let mut out: Vec<String> = wrapped[..max_lines - 1]
+        .iter()
+        .map(|line| Canvas::fit_text(&INTER_REG_22, line, max_w))
+        .collect();
+    let tail = wrapped[max_lines - 1..].join(" ");
+    let mut fitted_tail = Canvas::fit_text(&INTER_REG_22, &tail, max_w);
+    if !fitted_tail.ends_with("...") {
+        let with_ellipsis = format!("{fitted_tail}...");
+        fitted_tail = Canvas::fit_text(&INTER_REG_22, &with_ellipsis, max_w);
+    }
+    out.push(fitted_tail);
+    out
+}
+
+pub(super) fn render_error_screen(
+    c: &mut Canvas,
+    kind: &ErrorScreenKind,
+    can_return_to_menu: bool,
+) {
     let body_max_w = ROW_W - 2 * ROW_TEXT_PAD;
     let body_lines = wrap_lines(&INTER_REG_22, kind.body(), body_max_w);
-    let body_h = (body_lines.len() as i32 * 29).max(29);
-    let diag_h = if kind.diagnostic_code().is_some() {
-        10 + 28
+    let body_line_h = 28;
+    let body_h = (body_lines.len() as i32 * body_line_h).max(body_line_h);
+
+    let has_detail = kind.diagnostic_detail().is_some();
+    let density = if has_detail {
+        RowDensity::Compact
+    } else {
+        RowDensity::Regular
+    };
+    let btn_h = density.height();
+    let title_h = 34;
+    let title_gap = if has_detail { 10 } else { 14 };
+    let code_line_h = 26;
+    let detail_line_h = 26;
+    let btn_gap = if has_detail { 18 } else { 28 };
+    let code_opt = kind.diagnostic_code();
+    let code_h = if code_opt.is_some() {
+        8 + code_line_h
     } else {
         0
     };
-    let total_h = title_h + 14 + body_h + diag_h + 28 + h;
-    let mut y = BODY_Y + (BODY_H - total_h) / 2;
+
+    // Reserve vertical budget strictly inside BODY_Y..BODY_Y+BODY_H so detail lines NEVER
+    // collide with the header, button, or footer even for arbitrarily long messages.
+    let fixed_h = title_h + title_gap + body_h + code_h + btn_gap + btn_h;
+    let avail_for_detail = (BODY_H - 12 - fixed_h).max(0);
+    let detail_top_gap = if has_detail && avail_for_detail >= detail_line_h + 4 {
+        4
+    } else {
+        0
+    };
+    let max_detail_lines =
+        (((avail_for_detail - detail_top_gap).max(0)) / detail_line_h).clamp(0, 3) as usize;
+    let detail_lines = kind
+        .diagnostic_detail()
+        .map(|d| layout_error_detail_lines(d, body_max_w, max_detail_lines))
+        .unwrap_or_default();
+    let detail_h = if detail_lines.is_empty() {
+        0
+    } else {
+        detail_top_gap + detail_lines.len() as i32 * detail_line_h
+    };
+
+    let total_h = fixed_h + detail_h;
+    let mut y = (BODY_Y + (BODY_H - total_h) / 2).max(BODY_Y + 6);
 
     c.draw_text_vcenter(
         &INTER_BOLD_28,
@@ -409,25 +486,49 @@ pub(super) fn render_error_screen(c: &mut Canvas, kind: ErrorScreenKind, can_ret
         COL_AMBER,
         kind.title(),
     );
-    y += title_h + 14;
+    y += title_h + title_gap;
 
-    let drawn_h = draw_notice_lines(c, PAD_X + ROW_TEXT_PAD, y, body_max_w, COL_FG, kind.body());
-    y += drawn_h;
-
-    if let Some(code) = kind.diagnostic_code() {
-        y += 10;
-        let label = format!("Code: {code}");
+    for line in &body_lines {
         c.draw_text_vcenter(
             &INTER_REG_22,
             PAD_X + ROW_TEXT_PAD,
             y,
-            28,
+            body_line_h,
+            COL_FG,
+            line,
+        );
+        y += body_line_h;
+    }
+
+    if let Some(code) = code_opt {
+        y += 8;
+        let label = Canvas::fit_text(&INTER_REG_22, &format!("Code: {code}"), body_max_w);
+        c.draw_text_vcenter(
+            &INTER_REG_22,
+            PAD_X + ROW_TEXT_PAD,
+            y,
+            code_line_h,
             COL_MUTED,
             &label,
         );
-        y += 28;
+        y += code_line_h;
     }
-    y += 28;
+
+    if !detail_lines.is_empty() {
+        y += detail_top_gap;
+        for line in &detail_lines {
+            c.draw_text_vcenter(
+                &INTER_REG_22,
+                PAD_X + ROW_TEXT_PAD,
+                y,
+                detail_line_h,
+                COL_MUTED,
+                line,
+            );
+            y += detail_line_h;
+        }
+    }
+    y += btn_gap;
 
     draw_row(
         c,
@@ -435,7 +536,7 @@ pub(super) fn render_error_screen(c: &mut Canvas, kind: ErrorScreenKind, can_ret
             x: PAD_X,
             y,
             w: ROW_W,
-            density: RowDensity::Regular,
+            density,
             kind: RowKind::Normal,
             focused: true,
             starred: false,

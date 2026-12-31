@@ -16,6 +16,33 @@ pub const DEFAULT_COMPLETE_AUTO_RESTART_S: u8 = 3;
 
 /// Maximum combined display label length (`32` name + `1` space + `24` version).
 pub const MAX_DISPLAY_LABEL_LEN: usize = 57;
+/// Maximum sanitized printable-ASCII diagnostic detail length rendered on `Screen::Error`.
+pub const MAX_ERROR_DETAIL_LEN: usize = 240;
+
+/// Sanitize a diagnostic error detail string for safe proportional Inter rendering:
+/// collapses control characters and repeated whitespace into single ASCII spaces, keeps strictly
+/// printable ASCII (`0x20..=0x7e`), trims ends, and bounds length to [`MAX_ERROR_DETAIL_LEN`].
+pub fn sanitize_error_detail(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_ERROR_DETAIL_LEN));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if out.len() >= MAX_ERROR_DETAIL_LEN {
+            break;
+        }
+        let cp = ch as u32;
+        if (0x21..=0x7e).contains(&cp) {
+            out.push(ch);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
 
 /// Sanitize a display OS name (printable ASCII only, trimmed, capped at 32 chars).
 pub fn sanitize_os_name(raw: Option<&str>, fallback: &str) -> String {

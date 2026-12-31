@@ -52,8 +52,6 @@ fn validate_action_scratch_dev(raw: &str) -> Result<String, OptionA2Error> {
 struct ActionEnvBuilder {
     action: Option<String>,
     factory_sector0: PathBuf,
-    restore_erased_fill: bool,
-    scrub_boot1: Option<bool>,
     boot1_path: Option<PathBuf>,
     os_name: String,
     scratch_dev: Option<String>,
@@ -71,8 +69,6 @@ impl ActionEnvBuilder {
         Self {
             action: None,
             factory_sector0: PathBuf::from(DEFAULT_FACTORY_SECTOR0_PATH),
-            restore_erased_fill: false,
-            scrub_boot1: None,
             boot1_path: None,
             os_name: DEFAULT_OS_DISPLAY_NAME.to_string(),
             scratch_dev: None,
@@ -97,12 +93,6 @@ impl ActionEnvBuilder {
                 }
                 self.factory_sector0 = PathBuf::from(val);
                 self.factory_sector0_explicit = true;
-            }
-            "GL_FH_RESTORE_ERASED_FILL" => {
-                self.restore_erased_fill = parse_bool01(val, key)?;
-            }
-            "GL_FH_SCRUB_BOOT1" => {
-                self.scrub_boot1 = Some(parse_bool01(val, key)?);
             }
             "GL_FH_BOOT1_PATH" => {
                 if !val.is_empty() {
@@ -157,14 +147,6 @@ impl ActionEnvBuilder {
 
     fn build(self) -> Result<FlashHelperConfig, OptionA2Error> {
         match self.action.as_deref() {
-            Some("uninstall") => Ok(FlashHelperConfig::Uninstall {
-                factory_sector0_path: self.factory_sector0,
-                restore_erased_fill: self.restore_erased_fill,
-                scrub_boot1: self.scrub_boot1.unwrap_or(self.restore_erased_fill),
-                boot1_path: self.boot1_path,
-                os_name: self.os_name,
-                expected_stock_sha256: self.expected_stock_sha256,
-            }),
             Some("path-a-uninstall") => Ok(FlashHelperConfig::PathAUninstall {
                 factory_sector0_path: self.factory_sector0,
                 os_name: self.os_name,
@@ -190,7 +172,7 @@ impl ActionEnvBuilder {
                     .unwrap_or(self.initial_screen == Stage2InitialScreen::ConfirmInstall),
             }),
             Some(other) => Err(OptionA2Error::InvalidInput(format!(
-                "unsupported GL_FH_ACTION `{other}` (expected uninstall, path-a-uninstall, or stage2-menu)"
+                "unsupported GL_FH_ACTION `{other}` (expected path-a-uninstall or stage2-menu)"
             ))),
             None => Err(OptionA2Error::InvalidInput(
                 "action.env missing GL_FH_ACTION".to_string(),

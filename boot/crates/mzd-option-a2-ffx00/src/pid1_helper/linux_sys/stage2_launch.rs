@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Linux PID-1 Stage 2 USB self-upgrade (`execve`) probe and interactive Stage 2 menu launcher.
+//! Linux PID-1 Stage 2 in-place `execve` helpers and interactive Stage 2 menu launcher.
 
 use super::display_wait::{blank_lvds_display_best_effort, is_bench_cmdline, stop_vip_and_log};
-use super::scratch_ops::{
-    authorize_usb_devices_best_effort, ensure_sd_block_node, list_pid1_removable_candidates,
-};
 use super::{
-    MS_NOATIME, MS_NODEV, MS_NOEXEC, MS_NOSUID, MS_RDONLY, VipKeepaliveGuard, execve, mount_fs,
-    sync_all_filesystems, sync_and_reboot_with_carrier, umount_path, wait_block_dev,
+    MS_NOATIME, MS_RDONLY, VipKeepaliveGuard, execve, mount_fs, sync_all_filesystems,
+    sync_and_reboot_with_carrier, umount_path, wait_block_dev,
 };
 use crate::fb_progress::Fb0ProgressPresenter;
 use crate::mzf1::DEFAULT_BOOT1_DEVICE;
-use crate::pid1_helper::{
-    USB_REEXEC_SENTINEL_PATH, USB_REEXEC_STAGED_BIN_PATH, UsbReexecDecision, build_usb_reexec_argv,
-    stage_verified_usb_mzd_boot_for_reexec,
-};
+use crate::pid1_helper::ReexecResumePlan;
 use crate::sha256::Digest;
 use crate::stage2_menu::Stage2InitialScreen;
 use std::ffi::{CString, c_char};
@@ -22,90 +16,13 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-struct TempUsbReexecMountGuard {
-    mount_dir: PathBuf,
-}
-
-impl TempUsbReexecMountGuard {
-    fn dir(&self) -> &Path {
-        &self.mount_dir
-    }
-}
-
-impl Drop for TempUsbReexecMountGuard {
-    fn drop(&mut self) {
-        umount_path(&self.mount_dir.to_string_lossy());
-    }
-}
-
-fn count_usb_mass_storage_interfaces() -> usize {
-    let Ok(rd) = std::fs::read_dir("/sys/bus/usb/devices") else {
-        return 0;
-    };
-    let mut count = 0usize;
-    for entry in rd.flatten() {
-        let cls_path = entry.path().join("bInterfaceClass");
-        if std::fs::read_to_string(&cls_path)
-            .map(|s| s.trim().eq_ignore_ascii_case("08"))
-            .unwrap_or(false)
-        {
-            count += 1;
-        }
-    }
-    count
-}
-
-fn count_sysfs_sd_disks() -> (usize, bool) {
-    let Ok(rd) = std::fs::read_dir("/sys/block") else {
-        return (0, false);
-    };
-    let mut disks = 0usize;
-    let mut unpartitioned_nonempty = false;
-    for entry in rd.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !name.starts_with("sd") || name.len() > 4 {
-            continue;
-        }
-        disks += 1;
-        let sz = std::fs::read_to_string(format!("/sys/block/{name}/size"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        if sz > 0 {
-            let has_part =
-                (1..=4u8).any(|p| Path::new(&format!("/sys/block/{name}/{name}{p}/dev")).exists());
-            if !has_part {
-                unpartitioned_nonempty = true;
-            }
-        }
-    }
-    (disks, unpartitioned_nonempty)
-}
-
-fn list_nonempty_pid1_removable_candidates() -> Vec<String> {
-    let mut out = Vec::new();
-    for dev in list_pid1_removable_candidates(None) {
-        let Some(name) = dev.strip_prefix("/dev/") else {
-            continue;
-        };
-        let disk: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
-        let sz = std::fs::read_to_string(format!("/sys/block/{disk}/size"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        if sz == 0 {
-            continue;
-        }
-        out.push(dev);
-    }
-    out
-}
-
-fn write_reexec_sentinel_atomic(sentinel_path: &Path, new_sha: &str) -> Result<(), String> {
+/// Atomically persist the one-shot Stage 2 re-exec loop-guard sentinel (`O_NOFOLLOW | O_CLOEXEC`).
+pub(crate) fn write_reexec_sentinel_atomic(
+    sentinel_path: &Path,
+    new_sha: &str,
+) -> Result<(), String> {
     if let Some(parent) = sentinel_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -131,7 +48,8 @@ fn write_reexec_sentinel_atomic(sentinel_path: &Path, new_sha: &str) -> Result<(
         .map_err(|e| format!("write sentinel {}: {e}", sentinel_path.display()))
 }
 
-fn execve_in_place(exe_path: &Path, args: &[String]) -> Result<(), String> {
+/// Replace PID 1 in place via `execve(2)` preserving the current process environment.
+pub(crate) fn execve_in_place(exe_path: &Path, args: &[String]) -> Result<(), String> {
     let c_path = CString::new(exe_path.to_string_lossy().as_bytes())
         .map_err(|_| format!("invalid execve path {}", exe_path.display()))?;
     let c_args: Vec<CString> = args
@@ -157,232 +75,6 @@ fn execve_in_place(exe_path: &Path, args: &[String]) -> Result<(), String> {
     ))
 }
 
-enum UsbReexecProbeOutcome {
-    Continue,
-    Stop,
-    ReadyToExec {
-        staged_path: PathBuf,
-        new_sha256: Digest,
-    },
-}
-
-fn mount_usb_reexec_candidate_ro(dev: &str, mount_dir: &Path) -> Option<TempUsbReexecMountGuard> {
-    if !ensure_sd_block_node(dev) {
-        return None;
-    }
-    let mnt_str = mount_dir.to_string_lossy().to_string();
-    for fstype in ["vfat", "ext4"] {
-        if mount_fs(
-            dev,
-            &mnt_str,
-            fstype,
-            MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
-            "",
-        )
-        .is_ok()
-        {
-            return Some(TempUsbReexecMountGuard {
-                mount_dir: mount_dir.to_path_buf(),
-            });
-        }
-    }
-    None
-}
-
-fn probe_usb_reexec_candidate(
-    dev: &str,
-    mount_dir: &Path,
-    self_exe: &Path,
-    raw_args: &[String],
-) -> UsbReexecProbeOutcome {
-    let Some(mnt_guard) = mount_usb_reexec_candidate_ro(dev, mount_dir) else {
-        return UsbReexecProbeOutcome::Continue;
-    };
-    let bundle_dir = if mnt_guard.dir().join("cmu-boot.toml").is_file() {
-        Some(mnt_guard.dir().to_path_buf())
-    } else if mnt_guard.dir().join("boot/cmu-boot.toml").is_file() {
-        Some(mnt_guard.dir().join("boot"))
-    } else {
-        None
-    };
-    let Some(bundle_dir) = bundle_dir else {
-        return UsbReexecProbeOutcome::Continue;
-    };
-
-    match stage_verified_usb_mzd_boot_for_reexec(
-        &bundle_dir,
-        self_exe,
-        Path::new(USB_REEXEC_STAGED_BIN_PATH),
-        Path::new(USB_REEXEC_SENTINEL_PATH),
-        raw_args,
-    ) {
-        Ok(UsbReexecDecision::AlreadyReexeced) => UsbReexecProbeOutcome::Stop,
-        Ok(UsbReexecDecision::UpToDate { sha256 }) => {
-            mzd_boot_menu::diag_log::log_stdout(&format!(
-                "STAGE2_USB_REEXEC_SKIP: dev={dev} reason=up_to_date sha={sha256}"
-            ));
-            UsbReexecProbeOutcome::Stop
-        }
-        Ok(UsbReexecDecision::NotApplicable { reason }) => {
-            mzd_boot_menu::diag_log::log_stdout(&format!(
-                "STAGE2_USB_REEXEC_SKIP: dev={dev} reason={reason}"
-            ));
-            UsbReexecProbeOutcome::Continue
-        }
-        Err(e) => {
-            mzd_boot_menu::diag_log::log_stderr(&format!(
-                "STAGE2_USB_REEXEC_SKIP: dev={dev} err={e}"
-            ));
-            let _ = std::fs::remove_file(USB_REEXEC_STAGED_BIN_PATH);
-            UsbReexecProbeOutcome::Continue
-        }
-        Ok(UsbReexecDecision::ReadyToExec {
-            staged_path,
-            old_sha256,
-            new_sha256,
-            size_bytes,
-        }) => {
-            mzd_boot_menu::diag_log::log_stdout(&format!(
-                "STAGE2_USB_REEXEC: dev={dev} old_sha={old_sha256} new_sha={new_sha256} bytes={size_bytes}"
-            ));
-            // Flush pre-reexec diagnostics while the verified USB partition is mounted
-            // RO (zero writes unless `MZD_DRIVE_DIAG` regular marker is present!).
-            mzd_boot_menu::diag_log::flush_final_before_reboot_best_effort(Some((
-                dev,
-                mnt_guard.dir(),
-            )));
-            UsbReexecProbeOutcome::ReadyToExec {
-                staged_path,
-                new_sha256,
-            }
-        }
-    }
-}
-
-fn perform_usb_reexec(
-    fb_prog: Fb0ProgressPresenter,
-    vip_guard: Option<VipKeepaliveGuard>,
-    staged_path: &Path,
-    new_sha256: Digest,
-    raw_args: &[String],
-) -> (Fb0ProgressPresenter, Option<VipKeepaliveGuard>) {
-    if let Err(e) =
-        write_reexec_sentinel_atomic(Path::new(USB_REEXEC_SENTINEL_PATH), &new_sha256.to_string())
-    {
-        mzd_boot_menu::diag_log::log_stderr(&format!(
-            "STAGE2_USB_REEXEC_FAIL: {e}; falling back to p3 /mzd-boot"
-        ));
-        let _ = std::fs::remove_file(staged_path);
-        return (fb_prog, vip_guard);
-    }
-
-    // Release `/dev/spidev1.0` and `/dev/fb0` cleanly before replacing PID 1
-    // (the new binary re-opens VIP within < 200 ms, well inside 7 s WDT).
-    stop_vip_and_log(vip_guard);
-    drop(fb_prog);
-
-    let new_argv = build_usb_reexec_argv(raw_args);
-    match execve_in_place(staged_path, &new_argv) {
-        Ok(()) => unreachable!("execve never returns Ok"),
-        Err(err) => {
-            mzd_boot_menu::diag_log::log_stderr(&format!(
-                "STAGE2_USB_REEXEC_FAIL: {err}; falling back to p3 /mzd-boot"
-            ));
-            let _ = std::fs::remove_file(staged_path);
-            let recovered_fb = Fb0ProgressPresenter::open_best_effort();
-            let recovered_vip = VipKeepaliveGuard::start().ok();
-            (recovered_fb, recovered_vip)
-        }
-    }
-}
-
-/// Wave 20D Pillar 1: Probe removable USB partitions strictly read-only while `VipKeepaliveGuard`
-/// is active (before mounting `p3`/`p4`, consuming `next-action`, or painting any Stage 2 UI).
-/// If a fully SHA-256-verified USB bundle carries a newer/different static ARM32 `/mzd-boot`
-/// inside `stage2-overlay.cpio[.gz]`, stage it to `/tmp/mzd-boot-usb-exec` (`0700`), flush
-/// `mzd-boot.log`, stop VIP cleanly, write `/run/mzd-boot-reexeced`, and `execve` in-place as
-/// PID 1! Any absence, mismatch, or failure falls back seamlessly to `p3`'s proven `/mzd-boot`.
-pub(in crate::pid1_helper) fn try_usb_reexec_before_stage2_menu(
-    fb_prog: Fb0ProgressPresenter,
-    vip_guard: Option<VipKeepaliveGuard>,
-    raw_args: &[String],
-) -> (Fb0ProgressPresenter, Option<VipKeepaliveGuard>) {
-    const MIN_SETTLE_MS: u64 = 800;
-    const MAX_SETTLE_MS: u64 = 2_500;
-    const USB_REEXEC_MOUNT_DIR: &str = "/tmp/mzd-boot-reexec-usb";
-
-    let mount_dir = PathBuf::from(USB_REEXEC_MOUNT_DIR);
-    if let Ok(m) = std::fs::symlink_metadata(&mount_dir)
-        && (m.file_type().is_symlink() || !m.file_type().is_dir())
-    {
-        mzd_boot_menu::diag_log::log_stderr(
-            "STAGE2_USB_REEXEC_SKIP: refusing non-dir/symlink /tmp/mzd-boot-reexec-usb",
-        );
-        return (fb_prog, vip_guard);
-    }
-    if let Err(e) = std::fs::create_dir_all(&mount_dir) {
-        mzd_boot_menu::diag_log::log_stderr(&format!(
-            "STAGE2_USB_REEXEC_SKIP: mkdir {}: {e}",
-            mount_dir.display()
-        ));
-        return (fb_prog, vip_guard);
-    }
-
-    let self_exe = if Path::new("/proc/self/exe").exists() {
-        PathBuf::from("/proc/self/exe")
-    } else {
-        PathBuf::from("/mzd-boot")
-    };
-
-    let mut probed_devs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let started = Instant::now();
-    let mut last_auth = Instant::now();
-    authorize_usb_devices_best_effort();
-
-    loop {
-        let now = Instant::now();
-        if now.saturating_duration_since(last_auth) >= Duration::from_millis(200) {
-            authorize_usb_devices_best_effort();
-            last_auth = now;
-        }
-
-        for dev in list_nonempty_pid1_removable_candidates() {
-            if !probed_devs.insert(dev.clone()) {
-                continue;
-            }
-            match probe_usb_reexec_candidate(&dev, &mount_dir, &self_exe, raw_args) {
-                UsbReexecProbeOutcome::Continue => {}
-                UsbReexecProbeOutcome::Stop => return (fb_prog, vip_guard),
-                UsbReexecProbeOutcome::ReadyToExec {
-                    staged_path,
-                    new_sha256,
-                } => {
-                    return perform_usb_reexec(
-                        fb_prog,
-                        vip_guard,
-                        &staged_path,
-                        new_sha256,
-                        raw_args,
-                    );
-                }
-            }
-        }
-
-        let elapsed_ms = now.saturating_duration_since(started).as_millis() as u64;
-        if elapsed_ms >= MAX_SETTLE_MS {
-            break;
-        }
-        let usb_msc = count_usb_mass_storage_interfaces();
-        let (sd_disks, unpart_nonempty) = count_sysfs_sd_disks();
-        if elapsed_ms >= MIN_SETTLE_MS && sd_disks >= usb_msc && !unpart_nonempty {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    (fb_prog, vip_guard)
-}
-
 /// Parameters for launching the interactive Stage 2 `/dev/fb0` menu session as PID 1.
 pub(in crate::pid1_helper) struct Stage2MenuLaunch {
     pub(in crate::pid1_helper) initial_screen: Stage2InitialScreen,
@@ -393,6 +85,9 @@ pub(in crate::pid1_helper) struct Stage2MenuLaunch {
     pub(in crate::pid1_helper) kexec_module_path: Option<PathBuf>,
     pub(in crate::pid1_helper) bench_stdin: bool,
     pub(in crate::pid1_helper) cancel_exits_to_stock: bool,
+    pub(in crate::pid1_helper) raw_args: Vec<String>,
+    pub(in crate::pid1_helper) lvds_awake: bool,
+    pub(in crate::pid1_helper) resume_plan: Option<ReexecResumePlan>,
 }
 
 struct Stage2MmcPresence {
@@ -558,12 +253,14 @@ pub(in crate::pid1_helper) fn run_pid1_stage2_menu(
         false,
         true,
     );
-    let mut hw = LinuxStage2Hardware::new_with_storage_state(
+    let mut hw = LinuxStage2Hardware::new_with_reexec_state(
         paths,
         cfg.clone(),
         Some(fb_prog.into_display()),
-        false,
+        launch.lvds_awake,
         Some(initial_storage_state),
+        launch.raw_args,
+        launch.resume_plan,
     );
     match run_stage2_session(&cfg, &mut store, &mut hw) {
         Ok(reason) => {
@@ -574,9 +271,11 @@ pub(in crate::pid1_helper) fn run_pid1_stage2_menu(
 
     let final_carrier = hw.carrier_bin_path().to_path_buf();
     hw.blank_display_before_reboot();
+    blank_lvds_display_best_effort();
+    let exit_vip = VipKeepaliveGuard::start().ok();
     umount_path("/tmp/mzd-p3");
     umount_path("/tmp/mzd-data");
-    blank_lvds_display_best_effort();
     mzd_boot_menu::diag_log::flush_final_before_reboot_best_effort(None);
+    stop_vip_and_log(exit_vip);
     sync_and_reboot_with_carrier(Some(&final_carrier));
 }

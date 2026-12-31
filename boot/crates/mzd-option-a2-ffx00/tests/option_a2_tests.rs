@@ -470,92 +470,24 @@ fn assert_pid1_action_env_and_uninstall_round_trip() {
     assert!(!should_auto_run_pid1(Some("option-a2-ffx00")));
     assert!(!should_auto_run_pid1(None));
 
-    // Parser fail-closed checks (retired Split-TOOB `update` & 3-part `path-a-install` MUST fail closed!)
+    // Parser fail-closed checks: retired non-Stage2 `uninstall`, `update`, and `path-a-install` MUST fail closed!
     assert!(parse_action_env("GL_FH_ACTION=bogus\n").is_err());
-    assert!(parse_action_env("GL_FH_ACTION=uninstall\nUNKNOWN_KEY=1\n").is_err());
+    assert!(parse_action_env("GL_FH_ACTION=uninstall\n").is_err());
     assert!(parse_action_env("GL_FH_ACTION=update\n").is_err());
     assert!(parse_action_env("GL_FH_ACTION=path-a-install\n").is_err());
+    assert!(parse_action_env("GL_FH_ACTION=path-a-uninstall\nUNKNOWN_KEY=1\n").is_err());
     assert!(matches!(
-        parse_action_env("GL_FH_ACTION='uninstall'\nGL_FH_RESTORE_ERASED_FILL='1'\n").unwrap(),
-        FlashHelperConfig::Uninstall {
-            restore_erased_fill: true,
-            ..
-        }
+        parse_action_env("GL_FH_ACTION='path-a-uninstall'\nGL_FH_OS_NAME='Greenlight'\n").unwrap(),
+        FlashHelperConfig::PathAUninstall { .. }
     ));
 
-    let dir = TempDir::new("pid1-flash-helper");
-    let ffx = dir.path().join("mock-ffx00.bin");
-    let factory_s0_path = dir.path().join("factory-sector0.bin");
-    let s1_path = dir.path().join("mzd-stage1.bin");
-    let env_uninstall = dir.path().join("action-uninstall.env");
-
-    let (factory_img, factory_s0) = make_synthetic_factory_ffx00();
-    let factory_full_sha = Sha256::hash_bytes(&factory_img);
-    let stock_start = (STOCK_PROTECTED_FIRST_SECTOR as usize) * SECTOR_SIZE;
-    let stock_end = ((STOCK_PROTECTED_LAST_SECTOR_INCL + 1) as usize) * SECTOR_SIZE;
-    let factory_stock_sha = Sha256::hash_bytes(&factory_img[stock_start..stock_end]);
-
-    fs::write(&ffx, &factory_img).unwrap();
-    fs::write(&factory_s0_path, factory_s0).unwrap();
-
-    let s1 =
-        mzd_boot_layout::mzd1::build_synthetic_mzd1_image(1, 0, 0, 1, &vec![0xaau8; 76 * 1024]);
-    fs::write(&s1_path, &s1).unwrap();
-
-    let auth = WriteSafetyAuth {
-        allow_regular_file: true,
-        ..WriteSafetyAuth::default()
-    };
-    install_stage1_toob(
-        &ffx,
-        &s1_path,
-        &factory_s0,
-        &Stage1InstallOptions {
-            expected_stock_sha256: Some(factory_stock_sha),
-            dry_run: false,
-            auth,
-            ..Stage1InstallOptions::default()
-        },
-    )
-    .expect("seed Stage 1 MZD1");
-
+    // Retired `flash-helper-exec` subcommand must be rejected while `revert` remains intact.
     let bin = env!("CARGO_BIN_EXE_option-a2-ffx00");
-    fs::write(
-        &env_uninstall,
-        format!(
-            "GL_FH_ACTION=uninstall\n\
-             GL_FH_FACTORY_SECTOR0={}\n\
-             GL_FH_RESTORE_ERASED_FILL=1\n\
-             GL_FH_EXPECTED_STOCK_SHA256={factory_stock_sha}\n",
-            factory_s0_path.display(),
-        ),
-    )
-    .unwrap();
-
-    let out_un = Command::new(bin)
-        .args([
-            "flash-helper-exec",
-            "--target",
-            ffx.to_str().unwrap(),
-            "--action-env",
-            env_uninstall.to_str().unwrap(),
-            "--allow-regular-file",
-        ])
+    let retired = Command::new(bin)
+        .args(["flash-helper-exec", "--target", "/tmp/nonexistent"])
         .output()
-        .expect("run flash-helper-exec uninstall");
-    assert!(
-        out_un.status.success(),
-        "flash-helper-exec uninstall failed: {}",
-        String::from_utf8_lossy(&out_un.stderr)
-    );
-    let un_stdout = String::from_utf8_lossy(&out_un.stdout);
-    assert!(un_stdout.contains("GL_FLASH_HELPER_OK: action=uninstall"));
-
-    let restored_sha = Sha256::hash_bytes(&fs::read(&ffx).unwrap());
-    assert_eq!(
-        restored_sha, factory_full_sha,
-        "flash-helper uninstall must restore byte-exact 22.9 MiB factory image (cmp=0)!"
-    );
+        .expect("run retired flash-helper-exec");
+    assert!(!retired.status.success());
 }
 
 fn assert_backup_stock_symlink_guard_and_flashfx_module_resolvers() {
@@ -791,20 +723,11 @@ fn phase2b_vip_keepalive_policy_and_relfs_spidev_resolvers() {
         bench_stdin: false,
         cancel_exits_to_stock: false,
     }));
-    assert!(requires_vip_keepalive(&FlashHelperConfig::Uninstall {
+    assert!(requires_vip_keepalive(&FlashHelperConfig::PathAUninstall {
         factory_sector0_path: PathBuf::from("/gl-fh/factory-sector0.bin"),
-        restore_erased_fill: true,
-        scrub_boot1: true,
-        boot1_path: None,
         os_name: "Custom OS".to_string(),
-        expected_stock_sha256: None,
-    }));
-    assert!(!requires_vip_keepalive(&FlashHelperConfig::Uninstall {
-        factory_sector0_path: PathBuf::from("/gl-fh/factory-sector0.bin"),
-        restore_erased_fill: false,
-        scrub_boot1: false,
+        scratch_dev: None,
         boot1_path: None,
-        os_name: "Custom OS".to_string(),
         expected_stock_sha256: None,
     }));
 

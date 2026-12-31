@@ -15,8 +15,9 @@ const PATH_A_INTENT_MNT: &str = "/run/mzd-boot/p3-intent";
 
 /// Planned `#38` Stage 1 `MZB1` handoff for a Path A `next-action` request:
 /// - `menu` and `boot-stock` write ONLY `MZB1.next_action` on `boot1` (ZERO `p4` remount).
-/// - `confirm-install` and `confirm-restore` write `p4:/mzd-boot/next-action` AND arm
-///   `MZB1.next_action = boot-menu` so Stage 1 enters Stage 2 directly on the requested confirm screen.
+/// - `confirm-install`, `confirm-restore`, and `apply-staged-update` write
+///   `p4:/mzd-boot/next-action` AND arm `MZB1.next_action = boot-menu` so Stage 1 enters Stage 2
+///   directly on the requested screen or staged update execution path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Mzb1HandoffPlan {
@@ -43,7 +44,11 @@ pub(crate) fn plan_mzb1_next_action(action: &str) -> Result<Mzb1HandoffPlan, Str
             mzb1_action: "boot-menu",
             write_data_file_action: Some("confirm-restore"),
         }),
-        _ => unreachable!("validate_path_a_next_action covers all 4 actions"),
+        "apply-staged-update" => Ok(Mzb1HandoffPlan {
+            mzb1_action: "boot-menu",
+            write_data_file_action: Some("apply-staged-update"),
+        }),
+        _ => unreachable!("validate_path_a_next_action covers all 5 actions"),
     }
 }
 
@@ -52,9 +57,10 @@ pub(crate) fn validate_path_a_next_action(action: &str) -> Result<&'static str, 
         "menu" => Ok("menu"),
         "confirm-install" => Ok("confirm-install"),
         "confirm-restore" => Ok("confirm-restore"),
+        "apply-staged-update" => Ok("apply-staged-update"),
         "boot-stock" => Ok("boot-stock"),
         other => Err(format!(
-            "unsupported Path A next-action '{other}' (expected menu, confirm-install, confirm-restore, or boot-stock)"
+            "unsupported Path A next-action '{other}' (expected menu, confirm-install, confirm-restore, apply-staged-update, or boot-stock)"
         )),
     }
 }

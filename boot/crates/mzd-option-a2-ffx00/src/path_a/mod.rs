@@ -157,16 +157,8 @@ pub struct SingleSlotUpdateOptions {
 /// Source of the OS rootfs payload staged into `mmcblk0p4:/mzd-boot/os/rootfs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootfsSource {
-    /// Directory tree (e.g. host staging directory or ext4 USB partition).
-    Directory(PathBuf),
-    /// Single plain POSIX USTAR `.tar` archive (100% FAT32-safe: preserves POSIX permissions,
-    /// executable bits, and internal symlinks directly on a plain FAT32 USB stick!).
-    TarFile {
-        path: PathBuf,
-        expected_sha256: Option<Digest>,
-    },
     /// Unified OS initramfs archive (zero-gap multi-frame RFC 8878 Zstandard and/or SVR4 `newc`
-    /// CPIO, 100% FAT32-safe and hardlink-preserving, eliminating duplicate `rootfs.tar` storage).
+    /// CPIO, 100% FAT32-safe and hardlink-preserving).
     InitramfsCpioZst {
         path: PathBuf,
         expected_sha256: Option<Digest>,
@@ -179,7 +171,7 @@ pub struct OsInstallSpec {
     pub os_id: Option<String>,
     pub os_name: String,
     pub os_version: Option<String>,
-    /// Directory tree, POSIX USTAR `.tar`, or unified `.cpio.zst` / `.cpio` initramfs staged into `mzd-boot/os/rootfs`.
+    /// Unified `.cpio.zst` / `.cpio` initramfs staged into `mzd-boot/os/rootfs`.
     pub rootfs_source: RootfsSource,
     pub cmdline: Option<String>,
 }

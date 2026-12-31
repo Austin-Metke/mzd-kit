@@ -103,6 +103,47 @@ pub(super) fn has_valid_initramfs_magic(buf: &[u8], allow_modern_compression: bo
     }
 }
 
+/// Validate that a bundle initramfs header prefix is extractable for permanent slot install
+/// (zstd `.cpio.zst` or uncompressed SVR4 `newc`/`crc` CPIO).
+pub fn validate_install_initramfs_magic(prefix: &[u8]) -> Result<(), String> {
+    match mzd_boot_layout::SlotInitramfsFormat::classify_magic(prefix) {
+        Some(
+            mzd_boot_layout::SlotInitramfsFormat::Zstd
+            | mzd_boot_layout::SlotInitramfsFormat::NewcCpio,
+        ) => Ok(()),
+        Some(mzd_boot_layout::SlotInitramfsFormat::Gzip) => Err(
+            "bundle initramfs is gzip; install requires zstd (.cpio.zst) or newc CPIO".to_string(),
+        ),
+        Some(mzd_boot_layout::SlotInitramfsFormat::Lz4Legacy) => Err(
+            "bundle initramfs is lz4; install requires zstd (.cpio.zst) or newc CPIO".to_string(),
+        ),
+        None => {
+            Err("bundle initramfs has unsupported format (expected zstd or newc CPIO)".to_string())
+        }
+    }
+}
+
+/// Verify that `path` is a regular non-symlink file carrying zstd or SVR4 `newc` CPIO magic
+/// suitable for Stage 2 permanent slot extraction.
+pub fn check_initramfs_file_installable(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("lstat initramfs {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "refusing non-regular or symlink initramfs {}",
+            path.display()
+        ));
+    }
+    let mut f =
+        fs::File::open(path).map_err(|e| format!("open initramfs {}: {e}", path.display()))?;
+    let mut buf = [0u8; 8];
+    let n = f
+        .read(&mut buf)
+        .map_err(|e| format!("read initramfs header {}: {e}", path.display()))?;
+    validate_install_initramfs_magic(&buf[..n])
+}
+
 /// Verified read-only summary of an OS-agnostic `cmu-boot.toml` bundle directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedBundleReport {
@@ -125,6 +166,9 @@ pub struct VerifiedBundleReport {
     pub initramfs_path: Option<PathBuf>,
     pub initramfs_bytes: Option<usize>,
     pub initramfs_sha256: Option<String>,
+    /// `Some(reason)` when the bundle cannot be permanently installed by Stage 2 (missing
+    /// initramfs or non-zstd/non-newc initramfs format), while still permitting Live-USB try.
+    pub initramfs_install_error: Option<String>,
     pub stage1_bin_path: Option<PathBuf>,
     pub stage1_bin_bytes: Option<usize>,
     pub stage1_bin_sha256: Option<String>,
@@ -204,6 +248,8 @@ enum InitramfsMagicCheck {
 struct VerifiedOptionalArtifact {
     bytes: Option<usize>,
     sha256: Option<String>,
+    prefix: [u8; 16],
+    prefix_len: usize,
 }
 
 struct VerifiedStage1Artifact {
@@ -261,6 +307,8 @@ fn verify_streamed_optional_artifact(
         return Ok(VerifiedOptionalArtifact {
             bytes: None,
             sha256: None,
+            prefix: [0u8; 16],
+            prefix_len: 0,
         });
     };
     let info = stream_hash_artifact_under_root_cancellable(boot_dir, rel, max_bytes, cancel)?;
@@ -293,6 +341,8 @@ fn verify_streamed_optional_artifact(
     Ok(VerifiedOptionalArtifact {
         bytes: Some(info.bytes),
         sha256: Some(info.digest.to_hex()),
+        prefix: info.prefix,
+        prefix_len: info.prefix_len,
     })
 }
 
@@ -451,6 +501,11 @@ pub fn verify_os_bundle_cancellable(
         InitramfsMagicCheck::None,
         cancel,
     )?;
+    let initramfs_install_error = if manifest.initramfs.is_some() {
+        validate_install_initramfs_magic(&initramfs.prefix[..initramfs.prefix_len]).err()
+    } else {
+        Some("bundle cmu-boot.toml has no initramfs entry for install".to_string())
+    };
     let stage1 = verify_stage1_bin_artifact(
         boot_dir,
         manifest.stage1_bin.as_ref(),
@@ -510,6 +565,7 @@ pub fn verify_os_bundle_cancellable(
         initramfs_path: manifest.initramfs,
         initramfs_bytes: initramfs.bytes,
         initramfs_sha256: initramfs.sha256,
+        initramfs_install_error,
         stage1_bin_path: manifest.stage1_bin,
         stage1_bin_bytes: stage1.bytes,
         stage1_bin_sha256: stage1.sha256,

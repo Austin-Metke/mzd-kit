@@ -17,8 +17,9 @@ impl MenuState {
         if media.is_some() {
             self.scratch_issue = None;
         }
-        if let Screen::ConfirmUninstall { focus, return_to } = self.screen {
-            if !self.uninstall_ready() && focus > 0 {
+        if let Screen::ConfirmUninstall { focus, return_to } = &self.screen {
+            if !self.uninstall_ready() && *focus > 0 {
+                let return_to = *return_to;
                 // Immediately clamp focus back to Cancel if scratch drive is unplugged.
                 self.screen = Screen::ConfirmUninstall {
                     focus: 0,
@@ -40,7 +41,7 @@ impl MenuState {
         // Preserve cursor focus strictly by logical `MainMenuItem` identity (never jumping from
         // `BootInstalled` onto `TryUsb` or `InstallUsb`), and arm the press-inhibit guard whenever
         // visible USB items or the active USB bundle target mutate.
-        match self.screen {
+        match &self.screen {
             Screen::Main { .. } | Screen::MainWithUsb { .. } => {
                 self.screen = Screen::MainWithUsb { focus: 0 };
                 let restored = prev_item
@@ -52,6 +53,8 @@ impl MenuState {
                 }
             }
             Screen::ConfirmInstall { focus, return_to } => {
+                let focus = *focus;
+                let return_to = *return_to;
                 let max_idx = self.row_count().saturating_sub(1);
                 if usb_changed || focus > max_idx {
                     // Different USB bundle arrived under an open install confirmation: reset focus
@@ -65,6 +68,7 @@ impl MenuState {
                 }
             }
             Screen::ParkedPopup { focus } => {
+                let focus = *focus;
                 let max_idx = self.row_count().saturating_sub(1);
                 if usb_changed || focus > max_idx {
                     self.screen = Screen::ParkedPopup { focus: 0 };
@@ -81,7 +85,7 @@ impl MenuState {
         let prev_item = self.focused_main_item();
         let prev_items = self.main_menu_items();
         self.usb = None;
-        match self.screen {
+        match &self.screen {
             Screen::MainWithUsb { .. } => {
                 self.screen = Screen::Main { focus: 0 };
                 // Preserve exact logical item when focused on a non-USB row; fall back safely to
@@ -96,7 +100,7 @@ impl MenuState {
                 MenuAction::None
             }
             Screen::ConfirmInstall { return_to, .. } => {
-                if return_to == ReturnScreen::ParkedPopup {
+                if *return_to == ReturnScreen::ParkedPopup {
                     MenuAction::Preempted
                 } else {
                     self.screen = Screen::Main { focus: 0 };

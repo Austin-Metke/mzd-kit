@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Interactive Stage 2 `mzd-boot` state-machine runner and hardware abstraction trait.
 
+use super::error_report::{ERR_BOOT_STOCK, ERR_TRY_USB, ERR_UPD_RESUME, ERR_UPD_STAGED_MISSING};
+use super::session_actions::{
+    enter_stage2_error, handle_apply_staged_update, handle_boot_installed, handle_install_usb,
+    handle_reexec_resume, handle_uninstall_stock,
+};
 use super::{
-    BootControlStore, Stage2ActionOutcome, Stage2BootIntent, Stage2ExitReason, Stage2InitialScreen,
-    Stage2MenuRunResult, Stage2SessionConfig, check_stage2_battery_mv, default_os_to_choice,
+    BootControlStore, OsUpdateSource, SelfReexecError, SelfReexecRequest, Stage2ActionOutcome,
+    Stage2BootIntent, Stage2ExitReason, Stage2InitialScreen, Stage2MenuRunResult,
+    Stage2SessionConfig, default_os_to_choice,
 };
 use crate::fb_progress::FbProgressKind;
 use crate::path_a::PathAProgressPhase;
+use crate::pid1_helper::ReexecResumePlan;
 use mzd_boot_layout::classifier::CmuStorageState;
 use mzd_boot_layout::os_meta::OsMeta;
-use mzd_boot_layout::recovery::{
-    RECOVERY_DIR_NAME, RECOVERY_JOURNAL_FILE, RecoveryOperation, load_recovery_journal,
-};
 use mzd_boot_menu::state::{
-    CompleteKind, DEFAULT_COMPLETE_AUTO_RESTART_S, DefaultOsChoice, ErrorScreenKind, InitialScreen,
-    MenuAction, MenuState, Screen, UsbBundleInfo,
+    DefaultOsChoice, ErrorScreenKind, InitialScreen, MenuAction, MenuState, Screen, UsbBundleInfo,
 };
 use std::path::{Path, PathBuf};
 
@@ -46,6 +49,7 @@ pub trait Stage2HardwareOps {
         &mut self,
         bundle: &UsbBundleInfo,
         usb_dev: Option<&Path>,
+        source: OsUpdateSource,
         store: &mut dyn BootControlStore,
     ) -> Stage2ActionOutcome;
 
@@ -72,6 +76,52 @@ pub trait Stage2HardwareOps {
     fn is_media_removed(&self, dev: &Path) -> bool;
 
     fn reboot_system(&mut self) -> Result<(), String>;
+
+    /// Persist durable `last-boot-error.txt` (when `p4` is mounted RW) and perform an immediate
+    /// blocking diagnostic log flush BEFORE Stage 2 paints `Screen::Error`.
+    fn on_stage2_error(
+        &mut self,
+        _code: &'static str,
+        _detail: &str,
+        _store: &dyn BootControlStore,
+    ) {
+    }
+
+    /// Take any one-shot [`ReexecResumePlan`] consumed from `/run/mzd-boot-resume.toml` on
+    /// startup after an event-driven Stage 2 PID-1 self-reexec.
+    fn take_reexec_resume(&mut self) -> Option<ReexecResumePlan> {
+        None
+    }
+
+    /// Event-driven self-reexec hook invoked when the user confirms a verified USB Install/Upgrade
+    /// or when `next-action = apply-staged-update` prepares a verified staged bundle.
+    fn maybe_reexec_from_bundle(
+        &mut self,
+        _req: &SelfReexecRequest<'_>,
+    ) -> Result<(), SelfReexecError> {
+        Ok(())
+    }
+
+    /// Locate and SHA-256-verify `p4:/mzd-boot/staged-update/` (or `.../boot`) for
+    /// `next-action = apply-staged-update`.
+    fn prepare_staged_update_bundle(&mut self) -> Result<UsbBundleInfo, (&'static str, String)> {
+        Err((
+            ERR_UPD_STAGED_MISSING,
+            "staged-update bundle loader not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Mount strictly RO and SHA-256-verify the USB bundle described in `plan` immediately after
+    /// an event-driven USB self-reexec.
+    fn prepare_resumed_usb_bundle(
+        &mut self,
+        _plan: &ReexecResumePlan,
+    ) -> Result<(UsbBundleInfo, PathBuf), (&'static str, String)> {
+        Err((
+            ERR_UPD_RESUME,
+            "USB reexec resume loader not supported by this backend".to_string(),
+        ))
+    }
 }
 
 /// Construct the initial [`MenuState`] from persisted [`BootControlStore`] metadata and session
@@ -189,22 +239,14 @@ pub(super) fn refresh_menu_state_from_store(state: &mut MenuState, store: &dyn B
     }
 }
 
-fn usb_bundle_has_install_resume_journal(bundle_dir: &Path) -> bool {
-    let jpath = bundle_dir
-        .join(RECOVERY_DIR_NAME)
-        .join(RECOVERY_JOURNAL_FILE);
-    std::fs::symlink_metadata(&jpath)
-        .map(|m| m.file_type().is_file())
-        .unwrap_or(false)
-        && load_recovery_journal(&jpath).is_ok_and(|j| j.operation == RecoveryOperation::Install)
-}
-
 fn run_storage_refusal_screen<S: BootControlStore, H: Stage2HardwareOps>(
     version: &str,
     code: &'static str,
+    reason: &str,
     store: &mut S,
     hw: &mut H,
 ) -> Result<Stage2ExitReason, String> {
+    hw.on_stage2_error(code, reason, store);
     let mut refusal_state =
         MenuState::new_error(version, ErrorScreenKind::UnsupportedStorage { code }, false);
     let res = hw.run_menu_step(&mut refusal_state, InitialScreen::Menu, true, None, store)?;
@@ -229,17 +271,19 @@ fn check_upfront_storage_guard<S: BootControlStore, H: Stage2HardwareOps>(
     match hw.classify_storage() {
         CmuStorageState::UnsupportedStorage(reason) => {
             let code = reason.code();
+            let detail = reason.to_string();
             mzd_boot_menu::diag_log::log_stderr(&format!(
-                "STAGE2_STORAGE_REFUSED: code={code} reason={reason}"
+                "STAGE2_STORAGE_REFUSED: code={code} reason={detail}"
             ));
-            run_storage_refusal_screen(&cfg.version, code, store, hw).map(Some)
+            run_storage_refusal_screen(&cfg.version, code, &detail, store, hw).map(Some)
         }
         CmuStorageState::LegacyThreePartInstalled => {
             let code = "CMU-LEG-01";
+            let detail = "legacy 3-partition Split-TOOB layout is retired; restore factory Mazda Connect with a legacy recovery build before reinstalling Two-Stage";
             mzd_boot_menu::diag_log::log_stderr(&format!(
-                "STAGE2_STORAGE_REFUSED: code={code} reason=legacy 3-partition Split-TOOB layout is retired; restore factory Mazda Connect with a legacy recovery build before reinstalling Two-Stage"
+                "STAGE2_STORAGE_REFUSED: code={code} reason={detail}"
             ));
-            run_storage_refusal_screen(&cfg.version, code, store, hw).map(Some)
+            run_storage_refusal_screen(&cfg.version, code, detail, store, hw).map(Some)
         }
         CmuStorageState::IncompleteRecovery { ref detail } => {
             mzd_boot_menu::diag_log::log_stdout(&format!(
@@ -257,187 +301,81 @@ fn check_upfront_storage_guard<S: BootControlStore, H: Stage2HardwareOps>(
     }
 }
 
-fn handle_boot_installed<S: BootControlStore, H: Stage2HardwareOps>(
-    state: &mut MenuState,
-    watch_removed_dev: &mut Option<PathBuf>,
-    store: &mut S,
-    hw: &mut H,
-) -> Option<Stage2ExitReason> {
-    let target = match store.load() {
-        Ok(Some(snap)) => match snap.os_meta {
-            Some(meta) => Ok(meta),
-            None if snap.has_legacy_v1_mzb1 => Err(
-                "legacy MZB1 v1 install detected; plug in an OS USB drive to upgrade to single-slot MZB1 v2"
-                    .to_string(),
-            ),
-            None => Err("no installed OS found in /mzd-boot/os/meta.toml".to_string()),
-        },
-        Ok(None) => Err("no installed OS found in /mzd-boot/os/meta.toml".to_string()),
-        Err(e) => Err(e),
-    };
-    match target.and_then(|meta| hw.boot_installed_os(&meta, store)) {
-        Ok(()) => Some(Stage2ExitReason::BootedInstalled),
-        Err(e) => {
-            mzd_boot_menu::diag_log::log_stderr(&format!("STAGE2_BOOT_INSTALLED_FAIL: {e}"));
-            *watch_removed_dev = None;
-            state.screen = Screen::Error {
-                kind: ErrorScreenKind::InstallFailedPreWrite,
-                can_return_to_menu: true,
-            };
-            None
-        }
-    }
+enum BootPreambleOutcome {
+    Exited(Stage2ExitReason),
+    EnterLoop {
+        state: Box<MenuState>,
+        effective_initial: Stage2InitialScreen,
+        watch_removed_dev: Option<PathBuf>,
+    },
 }
 
-fn handle_install_usb<S: BootControlStore, H: Stage2HardwareOps>(
-    bundle: &UsbBundleInfo,
-    res: &Stage2MenuRunResult,
-    state: &mut MenuState,
-    watch_removed_dev: &mut Option<PathBuf>,
+fn run_stage2_boot_preamble<S: BootControlStore, H: Stage2HardwareOps>(
+    cfg: &Stage2SessionConfig,
     store: &mut S,
     hw: &mut H,
-) {
-    if let Err(mv) = check_stage2_battery_mv(res.last_battery_mv) {
-        mzd_boot_menu::diag_log::log_stderr(&format!(
-            "STAGE2_LOW_BATTERY_REFUSED: action=install battery_mv={mv} min_mv={}",
-            mzd_boot_layout::MIN_SAFE_BATTERY_MV
-        ));
-        *watch_removed_dev = None;
-        state.screen = Screen::Error {
-            kind: ErrorScreenKind::LowBatteryPreWrite,
-            can_return_to_menu: !state.is_first_time_install,
-        };
-        return;
-    }
-    let is_first_time =
-        state.is_first_time_install || usb_bundle_has_install_resume_journal(&bundle.bundle_dir);
-    mzd_boot_menu::diag_log::log_stdout(&format!(
-        "STAGE2_INSTALL_START: mode={} os={} ver={}",
-        if is_first_time {
-            "first_time"
-        } else {
-            "update"
-        },
-        bundle.name,
-        bundle.version.as_deref().unwrap_or("")
-    ));
-    let is_same_os_upgrade = !is_first_time && state.is_same_os_upgrade();
-    let outcome = if is_first_time {
-        hw.execute_first_time_install(
-            bundle,
-            res.usb_dev.as_deref(),
-            res.scratch_dev.as_deref(),
-            res.recovered_stock_toob.as_deref(),
-        )
-    } else {
-        hw.execute_os_update(bundle, res.usb_dev.as_deref(), store)
-    };
-    match outcome {
-        Stage2ActionOutcome::Succeeded { watched_dev: _ } => {
-            mzd_boot_menu::diag_log::log_stdout(&format!(
-                "STAGE2_INSTALL_OK: mode={}",
-                if is_first_time {
-                    "first_time"
-                } else {
-                    "update"
+) -> BootPreambleOutcome {
+    let mut effective_initial = cfg.initial_screen;
+    let mut watch_removed_dev: Option<PathBuf> = None;
+
+    // Check event-driven self-reexec resume BEFORE consuming `next-action` (the pre-reexec PID 1
+    // already consumed any `next-action` before staging `/run/mzd-boot-resume.toml`).
+    let state = if let Some(plan) = hw.take_reexec_resume() {
+        let mut st = build_initial_menu_state(store, cfg);
+        handle_reexec_resume(&plan, &mut st, &mut watch_removed_dev, store, hw);
+        st
+    } else if let Some(intent) = store.consume_next_action() {
+        mzd_boot_menu::diag_log::log_stdout(&format!("STAGE2_NEXT_ACTION: {intent:?}"));
+        match intent {
+            Stage2BootIntent::BootStock => match hw.boot_stock_mazda_connect(store) {
+                Ok(()) => return BootPreambleOutcome::Exited(Stage2ExitReason::BootedStock),
+                Err(e) => {
+                    mzd_boot_menu::diag_log::log_stderr(&format!(
+                        "STAGE2_NEXT_ACTION_BOOT_STOCK_FAIL: {e}"
+                    ));
+                    effective_initial = Stage2InitialScreen::Menu;
+                    let mut st = build_initial_menu_state(store, cfg);
+                    enter_stage2_error(
+                        &mut st,
+                        &mut watch_removed_dev,
+                        ErrorScreenKind::RestoreFailedPreWrite {
+                            code: ERR_BOOT_STOCK,
+                            detail: e,
+                        },
+                        true,
+                        store,
+                        hw,
+                    );
+                    st
                 }
-            ));
-            refresh_menu_state_from_store(state, store);
-            // Both First-Time Install and OS Update commit `MZB1_ACTION_INSTALL_COMPLETE`
-            // which boots directly into the installed custom OS (NOT Stock Mazda Connect),
-            // and `mzdd` suppresses identical-bundle USB prompts — so we auto-restart in
-            // 3 s (with immediate OK override) without forcing USB unplug!
-            *watch_removed_dev = None;
-            state.screen = Screen::ActionComplete {
-                kind: if is_same_os_upgrade {
-                    CompleteKind::Update
-                } else {
-                    CompleteKind::Install
-                },
-                media_removed: true,
-                auto_restart_s: Some(DEFAULT_COMPLETE_AUTO_RESTART_S),
-            };
+            },
+            Stage2BootIntent::ApplyStagedUpdate => {
+                let mut st = build_initial_menu_state(store, cfg);
+                handle_apply_staged_update(&mut st, &mut watch_removed_dev, store, hw);
+                st
+            }
+            Stage2BootIntent::Menu
+            | Stage2BootIntent::ConfirmInstall
+            | Stage2BootIntent::ConfirmRestore => {
+                effective_initial = match intent {
+                    Stage2BootIntent::Menu => Stage2InitialScreen::Menu,
+                    Stage2BootIntent::ConfirmInstall => Stage2InitialScreen::ConfirmInstall,
+                    Stage2BootIntent::ConfirmRestore => Stage2InitialScreen::ConfirmRestore,
+                    _ => unreachable!(),
+                };
+                let mut eff_cfg = cfg.clone();
+                eff_cfg.initial_screen = effective_initial;
+                build_initial_menu_state(store, &eff_cfg)
+            }
         }
-        Stage2ActionOutcome::Failed {
-            err,
-            recovery_in_progress,
-        } => {
-            mzd_boot_menu::diag_log::log_stderr(&format!(
-                "STAGE2_INSTALL_FAIL: recovery={recovery_in_progress} {err}"
-            ));
-            *watch_removed_dev = None;
-            state.screen = Screen::Error {
-                kind: if recovery_in_progress {
-                    ErrorScreenKind::RecoverySafeToResume
-                } else if is_same_os_upgrade {
-                    ErrorScreenKind::UpdateFailedPreWrite
-                } else {
-                    ErrorScreenKind::InstallFailedPreWrite
-                },
-                can_return_to_menu: !recovery_in_progress,
-            };
-        }
-    }
-}
+    } else {
+        build_initial_menu_state(store, cfg)
+    };
 
-fn handle_uninstall_stock<H: Stage2HardwareOps>(
-    res: &Stage2MenuRunResult,
-    state: &mut MenuState,
-    watch_removed_dev: &mut Option<PathBuf>,
-    hw: &mut H,
-) {
-    if let Err(mv) = check_stage2_battery_mv(res.last_battery_mv) {
-        mzd_boot_menu::diag_log::log_stderr(&format!(
-            "STAGE2_LOW_BATTERY_REFUSED: action=restore battery_mv={mv} min_mv={}",
-            mzd_boot_layout::MIN_SAFE_BATTERY_MV
-        ));
-        *watch_removed_dev = None;
-        state.screen = Screen::Error {
-            kind: ErrorScreenKind::LowBatteryPreWrite,
-            can_return_to_menu: !state.is_first_time_install,
-        };
-        return;
-    }
-    let os_name = state.installed_name.clone();
-    mzd_boot_menu::diag_log::log_stdout(&format!("STAGE2_RESTORE_START: os={os_name}"));
-    match hw.execute_restore_factory(&os_name, res.scratch_dev.as_deref()) {
-        Stage2ActionOutcome::Succeeded { watched_dev } => {
-            mzd_boot_menu::diag_log::log_stdout("STAGE2_RESTORE_OK");
-            state.is_first_time_install = true;
-            state.allow_uninstall = false;
-            state.installed_id = None;
-            state.installed_version = None;
-            state.installed_rootfs_sha256 = None;
-            state.installed_mzd_boot_sha256 = None;
-            // No-deadlock fallback: if no removable device handle is available to watch,
-            // initialize media_removed = true so Restart is immediately active.
-            let removed = watched_dev
-                .as_deref()
-                .is_none_or(|d| hw.is_media_removed(d));
-            *watch_removed_dev = watched_dev;
-            state.screen = Screen::ActionComplete {
-                kind: CompleteKind::Restore,
-                media_removed: removed,
-                auto_restart_s: None,
-            };
-        }
-        Stage2ActionOutcome::Failed {
-            err,
-            recovery_in_progress,
-        } => {
-            mzd_boot_menu::diag_log::log_stderr(&format!(
-                "STAGE2_RESTORE_FAIL: recovery={recovery_in_progress} {err}"
-            ));
-            *watch_removed_dev = None;
-            state.screen = Screen::Error {
-                kind: if recovery_in_progress {
-                    ErrorScreenKind::RecoverySafeToResume
-                } else {
-                    ErrorScreenKind::RestoreFailedPreWrite
-                },
-                can_return_to_menu: !recovery_in_progress,
-            };
-        }
+    BootPreambleOutcome::EnterLoop {
+        state: Box::new(state),
+        effective_initial,
+        watch_removed_dev,
     }
 }
 
@@ -453,34 +391,20 @@ pub fn run_stage2_session<S: BootControlStore, H: Stage2HardwareOps>(
         return Ok(refusal_exit);
     }
 
-    let mut effective_initial = cfg.initial_screen;
-    if let Some(intent) = store.consume_next_action() {
-        mzd_boot_menu::diag_log::log_stdout(&format!("STAGE2_NEXT_ACTION: {intent:?}"));
-        match intent {
-            Stage2BootIntent::BootStock => match hw.boot_stock_mazda_connect(store) {
-                Ok(()) => return Ok(Stage2ExitReason::BootedStock),
-                Err(e) => {
-                    mzd_boot_menu::diag_log::log_stderr(&format!(
-                        "STAGE2_NEXT_ACTION_BOOT_STOCK_FAIL: {e}"
-                    ));
-                    effective_initial = Stage2InitialScreen::Menu;
-                }
-            },
-            Stage2BootIntent::Menu => effective_initial = Stage2InitialScreen::Menu,
-            Stage2BootIntent::ConfirmInstall => {
-                effective_initial = Stage2InitialScreen::ConfirmInstall;
-            }
-            Stage2BootIntent::ConfirmRestore => {
-                effective_initial = Stage2InitialScreen::ConfirmRestore;
-            }
-        }
-    }
+    let (mut state, effective_initial, mut watch_removed_dev) =
+        match run_stage2_boot_preamble(cfg, store, hw) {
+            BootPreambleOutcome::Exited(reason) => return Ok(reason),
+            BootPreambleOutcome::EnterLoop {
+                state,
+                effective_initial,
+                watch_removed_dev,
+            } => (*state, effective_initial, watch_removed_dev),
+        };
 
-    let mut eff_cfg = cfg.clone();
-    eff_cfg.initial_screen = effective_initial;
-    let mut state = build_initial_menu_state(store, &eff_cfg);
-    let mut first_entry = true;
-    let mut watch_removed_dev: Option<PathBuf> = None;
+    let mut first_entry = !matches!(
+        state.screen,
+        Screen::ActionComplete { .. } | Screen::Error { .. }
+    );
 
     loop {
         let skip_override = !first_entry || matches!(state.screen, Screen::Recovery { .. });
@@ -511,11 +435,17 @@ pub fn run_stage2_session<S: BootControlStore, H: Stage2HardwareOps>(
                 Ok(()) => return Ok(Stage2ExitReason::BootedStock),
                 Err(e) => {
                     mzd_boot_menu::diag_log::log_stderr(&format!("STAGE2_BOOT_STOCK_FAIL: {e}"));
-                    watch_removed_dev = None;
-                    state.screen = Screen::Error {
-                        kind: ErrorScreenKind::RestoreFailedPreWrite,
-                        can_return_to_menu: true,
-                    };
+                    enter_stage2_error(
+                        &mut state,
+                        &mut watch_removed_dev,
+                        ErrorScreenKind::RestoreFailedPreWrite {
+                            code: ERR_BOOT_STOCK,
+                            detail: e,
+                        },
+                        true,
+                        store,
+                        hw,
+                    );
                 }
             },
             MenuAction::TryUsb(bundle) => {
@@ -524,11 +454,17 @@ pub fn run_stage2_session<S: BootControlStore, H: Stage2HardwareOps>(
                     Ok(()) => return Ok(Stage2ExitReason::TriedUsb { os_name }),
                     Err(e) => {
                         mzd_boot_menu::diag_log::log_stderr(&format!("STAGE2_TRY_USB_FAIL: {e}"));
-                        watch_removed_dev = None;
-                        state.screen = Screen::Error {
-                            kind: ErrorScreenKind::InstallFailedPreWrite,
-                            can_return_to_menu: true,
-                        };
+                        enter_stage2_error(
+                            &mut state,
+                            &mut watch_removed_dev,
+                            ErrorScreenKind::InstallFailedPreWrite {
+                                code: ERR_TRY_USB,
+                                detail: e,
+                            },
+                            true,
+                            store,
+                            hw,
+                        );
                     }
                 }
             }
@@ -536,7 +472,7 @@ pub fn run_stage2_session<S: BootControlStore, H: Stage2HardwareOps>(
                 handle_install_usb(bundle, &res, &mut state, &mut watch_removed_dev, store, hw);
             }
             MenuAction::UninstallStock => {
-                handle_uninstall_stock(&res, &mut state, &mut watch_removed_dev, hw);
+                handle_uninstall_stock(&res, &mut state, &mut watch_removed_dev, store, hw);
             }
             MenuAction::Restart => {
                 hw.reboot_system()?;

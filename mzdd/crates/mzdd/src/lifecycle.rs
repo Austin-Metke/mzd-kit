@@ -5,7 +5,7 @@
 use crate::lvds_sync::{compute_lvds_sleep_dark, pre_dispatch_lvds_blank};
 use crate::path_a::{
     invoke_boot_menu, invoke_reboot_stock, invoke_uninstall, invoke_usb_update,
-    is_p3_persist_rw_ready, wait_pid_gone, PATH_A_P4_RW_READY_MARKER,
+    is_p3_persist_rw_ready, PATH_A_P4_RW_READY_MARKER,
 };
 use crate::reactor::ReactorCtx;
 use crate::runtime_workers::WorkerSpawnContext;
@@ -213,6 +213,14 @@ impl ReactorCtx {
         let Some(pid) = agg.evict_guest_pid.take() else {
             return;
         };
+        if matches!(agg.lifecycle_request, Some(LifecycleRequest::BootMenu))
+            && !crate::path_a::path_a_p4_has_os_meta()
+            && !self.mode.live_usb
+        {
+            // Never SIGKILL the running Guest when BootMenu is unavailable (no Two-Stage p4 and
+            // not Live-USB Try; interactive Linux 7 menu is retired).
+            return;
+        }
         let own_pid = unsafe { libc::getpid() };
         if pid <= 1 || pid == own_pid {
             return;
@@ -221,11 +229,6 @@ impl ReactorCtx {
             let _ = libc::kill(pid, libc::SIGKILL);
         }
         self.server.drop_clients_by_pid(pid);
-        if matches!(agg.lifecycle_request, Some(LifecycleRequest::BootMenu)) {
-            // Ensure kernel finishes closing the evicted Guest's DRM FD before
-            // `/bin/mzd-boot menu` opens KMS and calls `drmModeSetCrtc`.
-            wait_pid_gone(pid, 100);
-        }
     }
 
     pub(crate) fn sync_drm_failover_and_boot_prompt(&mut self) {
@@ -268,15 +271,6 @@ impl ReactorCtx {
         self.boot_prompt.preempt_now();
         self.drm_failover.stop();
 
-        // Inline non-Path-A boot menu hands DRM/LVDS directly to `mzd-boot menu` without a
-        // hardware reboot, so stop workers cleanly WITHOUT sleeping the Display MCU first.
-        #[cfg(target_os = "linux")]
-        if matches!(req, LifecycleRequest::BootMenu) && !crate::path_a::path_a_p4_has_os_meta() {
-            self.lvds.sleep_on_stop.store(false, Ordering::Release);
-            self.stop_workers.store(true, Ordering::Release);
-            self.workers.join_core_workers();
-        }
-
         // Helper invoked strictly after reboot prep succeeds and immediately before
         // `libc::reboot(LINUX_REBOOT_CMD_RESTART)`: puts the Display MCU into Stock SleepMode
         // (`PWM=0` + 8 ms + mode 6) and cleanly joins `mzd-lvds` + all workers so warm reboots
@@ -296,7 +290,7 @@ impl ReactorCtx {
         match req {
             LifecycleRequest::BootMenu => {
                 invoke_boot_menu(
-                    &self.cli.stock_backup,
+                    self.mode.live_usb,
                     &mut self.server.engine.flight,
                     ts_ms,
                     &mut sleep_lvds_before_reboot,

@@ -2,21 +2,24 @@
 //! Live Stock `3.0.35` `/dev/fb0` Stage 2 hardware driver implementing [`Stage2HardwareOps`].
 
 mod install;
+mod reexec_staged;
 mod restore;
 mod update;
 
 use super::storage_probe::read_prefix_512_nofollow;
 use super::{
-    BootControlStore, Stage2ActionOutcome, Stage2HardwareOps, Stage2MenuRunResult,
-    Stage2SessionConfig, StockCmdlineSource, build_stage2_boot_installed_args,
-    build_stage2_boot_stock_args, build_stage2_try_usb_args, probe_cmu_storage_from_paths,
-    sanitize_stock_cmdline_fallback,
+    BootControlStore, OsUpdateSource, SelfReexecError, SelfReexecRequest, Stage2ActionOutcome,
+    Stage2HardwareOps, Stage2MenuRunResult, Stage2SessionConfig, StockCmdlineSource,
+    build_stage2_boot_installed_args, build_stage2_boot_stock_args, build_stage2_try_usb_args,
+    probe_cmu_storage_from_paths, sanitize_stock_cmdline_fallback,
 };
 use crate::WriteSafetyAuth;
 use crate::fb_progress::Fb0ProgressPresenter;
+use crate::pid1_helper::ReexecResumePlan;
 use crate::pid1_helper::linux_sys::{
-    MS_NOATIME, MS_RDONLY, blank_lvds_display_best_effort, mount_fs, sync_all_filesystems,
-    sync_and_reboot_with_carrier, umount_path, wait_block_dev,
+    MS_NOATIME, MS_RDONLY, VipKeepaliveGuard, blank_lvds_display_best_effort, mount_fs,
+    stop_vip_and_log, sync_all_filesystems, sync_and_reboot_with_carrier, umount_path,
+    wait_block_dev,
 };
 use crate::sha256::Digest;
 use mzd_boot_layout::SECTOR_SIZE as LAYOUT_SECTOR_SIZE;
@@ -109,17 +112,21 @@ impl Default for LinuxStage2Paths {
     }
 }
 
+use reexec_staged::ActiveUsbMount;
+
 /// Live Stock `3.0.35` `/dev/fb0` hardware driver implementing [`Stage2HardwareOps`].
 /// Holds ONE continuous `Fb0Display` handle across Menu <-> Progress <-> Complete/Error,
-/// and preserves any active RO USB mount across `TryUsb` / `execute_ab_update` while cleanly
+/// and preserves any active RO USB mount across `TryUsb` / `execute_os_update` while cleanly
 /// releasing it before single-stick RW `execute_first_time_install` (zero `-EBUSY`!).
 pub struct LinuxStage2Hardware {
     pub(super) paths: LinuxStage2Paths,
-    cfg: Stage2SessionConfig,
-    fb0: Option<Fb0Display>,
-    lvds_awake: bool,
-    pub(super) active_usb_guard: Option<mzd_boot_menu::hw_linux::StandaloneMenuOutcome>,
+    pub(super) cfg: Stage2SessionConfig,
+    pub(super) fb0: Option<Fb0Display>,
+    pub(super) lvds_awake: bool,
+    active_usb: Option<ActiveUsbMount>,
     cached_storage_state: Option<CmuStorageState>,
+    pub(super) raw_args: Vec<String>,
+    pending_reexec_resume: Option<ReexecResumePlan>,
 }
 
 impl LinuxStage2Hardware {
@@ -129,24 +136,32 @@ impl LinuxStage2Hardware {
         initial_fb0: Option<Fb0Display>,
         lvds_awake: bool,
     ) -> Self {
-        Self::new_with_storage_state(paths, cfg, initial_fb0, lvds_awake, None)
+        Self::new_with_reexec_state(paths, cfg, initial_fb0, lvds_awake, None, Vec::new(), None)
     }
 
-    pub fn new_with_storage_state(
+    pub fn new_with_reexec_state(
         paths: LinuxStage2Paths,
         cfg: Stage2SessionConfig,
         initial_fb0: Option<Fb0Display>,
         lvds_awake: bool,
         initial_storage_state: Option<CmuStorageState>,
+        raw_args: Vec<String>,
+        pending_reexec_resume: Option<ReexecResumePlan>,
     ) -> Self {
         Self {
             paths,
             cfg,
             fb0: initial_fb0,
             lvds_awake,
-            active_usb_guard: None,
+            active_usb: None,
             cached_storage_state: initial_storage_state,
+            raw_args,
+            pending_reexec_resume,
         }
+    }
+
+    pub(super) fn active_usb_ro_mount(&self) -> Option<(&str, &Path)> {
+        self.active_usb.as_ref().and_then(ActiveUsbMount::ro_mount)
     }
 
     pub fn carrier_bin_path(&self) -> &Path {
@@ -234,25 +249,19 @@ impl LinuxStage2Hardware {
             10,
             Duration::from_millis(20),
         );
-        if self.paths.data_dir != self.paths.p3_dir && has_p4 {
-            if let Err(e) = mount_fs("/dev/mmcblk0p4", &data_str, "ext4", data_flags, "") {
-                eprintln!("STAGE2_REMOUNT_WARN: /dev/mmcblk0p4 -> {data_str}: {e}");
-            }
-            if has_p3
-                && let Err(e) = mount_fs(
-                    "/dev/mmcblk0p3",
-                    &p3_str,
-                    "ext4",
-                    MS_RDONLY | MS_NOATIME,
-                    "",
-                )
-            {
-                eprintln!("STAGE2_REMOUNT_WARN: /dev/mmcblk0p3 -> {p3_str}: {e}");
-            }
-        } else if has_p3
-            && let Err(e) = mount_fs("/dev/mmcblk0p3", &data_str, "ext4", data_flags, "")
+        if has_p4 && let Err(e) = mount_fs("/dev/mmcblk0p4", &data_str, "ext4", data_flags, "") {
+            eprintln!("STAGE2_REMOUNT_WARN: /dev/mmcblk0p4 -> {data_str}: {e}");
+        }
+        if has_p3
+            && let Err(e) = mount_fs(
+                "/dev/mmcblk0p3",
+                &p3_str,
+                "ext4",
+                MS_RDONLY | MS_NOATIME,
+                "",
+            )
         {
-            eprintln!("STAGE2_REMOUNT_WARN: /dev/mmcblk0p3 -> {data_str}: {e}");
+            eprintln!("STAGE2_REMOUNT_WARN: /dev/mmcblk0p3 -> {p3_str}: {e}");
         }
     }
 
@@ -290,13 +299,11 @@ impl LinuxStage2Hardware {
             blank_lvds_display_best_effort();
         }
         mzd_boot_menu::diag_log::log_stdout(&format!("STAGE2_CARRIER_EXEC: ctx={ctx}"));
-        let existing_ro = self.active_usb_guard.as_ref().and_then(|g| {
-            let dev = g.usb_dev.as_deref()?.to_str()?;
-            let mnt = g.usb_mount_dir()?;
-            Some((dev, mnt))
-        });
+        let flush_vip = VipKeepaliveGuard::start().ok();
+        let existing_ro = self.active_usb_ro_mount();
         mzd_boot_menu::diag_log::flush_final_before_reboot_best_effort(existing_ro);
         sync_all_filesystems();
+        stop_vip_and_log(flush_vip);
         let out = Command::new(&self.paths.carrier_bin)
             .args(args)
             .output()
@@ -342,7 +349,7 @@ impl Stage2HardwareOps for LinuxStage2Hardware {
         store: &mut dyn BootControlStore,
     ) -> Result<Stage2MenuRunResult, String> {
         // Release any prior step's RO USB mount before scanning fresh hotplug devices.
-        self.active_usb_guard = None;
+        self.active_usb = None;
         let menu_cfg = StandaloneMenuConfig {
             drm_device: None,
             probe_ms: 0,
@@ -376,7 +383,7 @@ impl Stage2HardwareOps for LinuxStage2Hardware {
             res.action,
             MenuAction::TryUsb(_) | MenuAction::InstallUsb(_)
         ) {
-            self.active_usb_guard = Some(outcome);
+            self.active_usb = Some(ActiveUsbMount::FromMenu(Box::new(outcome)));
         }
         Ok(res)
     }
@@ -401,9 +408,10 @@ impl Stage2HardwareOps for LinuxStage2Hardware {
         &mut self,
         bundle: &UsbBundleInfo,
         usb_dev: Option<&Path>,
+        source: OsUpdateSource,
         store: &mut dyn BootControlStore,
     ) -> Stage2ActionOutcome {
-        update::execute_os_update(self, bundle, usb_dev, store)
+        update::execute_os_update(self, bundle, usb_dev, source, store)
     }
 
     fn execute_restore_factory(
@@ -529,13 +537,39 @@ impl Stage2HardwareOps for LinuxStage2Hardware {
         mzd_boot_menu::diag_log::log_stdout(
             "STAGE2_REBOOT: unmounting filesystems and flushing diag log",
         );
-        self.active_usb_guard = None;
+        let reboot_vip = VipKeepaliveGuard::start().ok();
+        self.active_usb = None;
         umount_path(&self.paths.data_dir.to_string_lossy());
-        if self.paths.p3_dir != self.paths.data_dir {
-            umount_path(&self.paths.p3_dir.to_string_lossy());
-        }
+        umount_path(&self.paths.p3_dir.to_string_lossy());
         mzd_boot_menu::diag_log::flush_final_before_reboot_best_effort(None);
         sync_all_filesystems();
+        stop_vip_and_log(reboot_vip);
         sync_and_reboot_with_carrier(Some(&self.paths.carrier_bin));
+    }
+
+    fn on_stage2_error(&mut self, code: &'static str, detail: &str, store: &dyn BootControlStore) {
+        reexec_staged::on_stage2_error(self, code, detail, store);
+    }
+
+    fn take_reexec_resume(&mut self) -> Option<ReexecResumePlan> {
+        self.pending_reexec_resume.take()
+    }
+
+    fn maybe_reexec_from_bundle(
+        &mut self,
+        req: &SelfReexecRequest<'_>,
+    ) -> Result<(), SelfReexecError> {
+        reexec_staged::maybe_reexec_from_bundle(self, req)
+    }
+
+    fn prepare_staged_update_bundle(&mut self) -> Result<UsbBundleInfo, (&'static str, String)> {
+        reexec_staged::prepare_staged_update_bundle(&self.paths.data_dir)
+    }
+
+    fn prepare_resumed_usb_bundle(
+        &mut self,
+        plan: &ReexecResumePlan,
+    ) -> Result<(UsbBundleInfo, PathBuf), (&'static str, String)> {
+        reexec_staged::prepare_resumed_usb_bundle(self, plan)
     }
 }

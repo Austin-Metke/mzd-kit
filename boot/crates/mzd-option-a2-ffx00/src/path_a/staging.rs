@@ -10,8 +10,7 @@ use super::payloads::{
 use super::{OsInstallSpec, PathAProgressPhase, RootfsSource, lerp_pct};
 use crate::sha256::{Digest, Sha256};
 use crate::tar_stream::{
-    TarTreePolicy, TarWritebackMode, archive_dir_to_tar_with_policy,
-    extract_cpio_zst_to_dir_with_writeback, extract_tar_to_dir_with_writeback,
+    TarTreePolicy, TarWritebackMode, extract_cpio_zst_to_dir_with_writeback,
     hash_dir_tree_with_policy,
 };
 use crate::{
@@ -280,98 +279,12 @@ pub(super) struct OsStageRequest<'a> {
 }
 
 fn stage_rootfs_payload(
-    p4_dir: &Path,
     rootfs_dst: &Path,
     source: &RootfsSource,
     range: StageProgressRange,
     on_progress: &mut dyn FnMut(PathAProgressPhase, u8),
 ) -> Result<(Digest, Option<Digest>), OptionA2Error> {
     match source {
-        RootfsSource::Directory(src_dir) => {
-            // Stream via tar into a temp archive and extract into `rootfs_dst` so permissions,
-            // symlinks, and canonical `tree_sha256` verification are 100% uniform!
-            let tmp_tar = p4_dir.join(format!("mzd-boot/.os-stage-{}.tar", std::process::id()));
-            let _ = fs::remove_file(&tmp_tar);
-            let mid = range
-                .extract_start
-                .saturating_add((range.extract_end.saturating_sub(range.extract_start)) / 2);
-            let rep = archive_dir_to_tar_with_policy(
-                src_dir,
-                &tmp_tar,
-                TarTreePolicy::OsRootfs,
-                |done, total| {
-                    on_progress(
-                        PathAProgressPhase::InstallingOs,
-                        lerp_pct(range.extract_start, mid, done, total),
-                    );
-                },
-            )?;
-            let ext_res = extract_tar_to_dir_with_writeback(
-                &tmp_tar,
-                rootfs_dst,
-                Some(rep.tar_sha256),
-                TarTreePolicy::OsRootfs,
-                TarWritebackMode::Incremental,
-                |done, total| {
-                    on_progress(
-                        PathAProgressPhase::InstallingOs,
-                        lerp_pct(mid, range.extract_end, done, total),
-                    );
-                },
-            );
-            let _ = fs::remove_file(&tmp_tar);
-            ext_res?;
-            on_progress(PathAProgressPhase::Verifying, range.extract_end);
-            let verify =
-                hash_dir_tree_with_policy(rootfs_dst, TarTreePolicy::OsRootfs, |done, total| {
-                    on_progress(
-                        PathAProgressPhase::Verifying,
-                        lerp_pct(range.extract_end, range.verify_end, done, total),
-                    );
-                })?;
-            if verify.tree_sha256 != rep.tree_sha256 {
-                return Err(OptionA2Error::IntegrityMismatch(
-                    "OS rootfs readback SHA-256 mismatch".to_string(),
-                ));
-            }
-            Ok((verify.tree_sha256, None))
-        }
-        RootfsSource::TarFile {
-            path,
-            expected_sha256,
-        } => {
-            // Direct FAT32-safe `.tar` streaming straight into `os[.next]/rootfs` with
-            // double-buffered incremental `sync_file_range` writeback (zero temp copy on
-            // `mmcblk0p4`, preserving POSIX modes & symlinks!).
-            let ext = extract_tar_to_dir_with_writeback(
-                path,
-                rootfs_dst,
-                *expected_sha256,
-                TarTreePolicy::OsRootfs,
-                TarWritebackMode::Incremental,
-                |done, total| {
-                    on_progress(
-                        PathAProgressPhase::InstallingOs,
-                        lerp_pct(range.extract_start, range.extract_end, done, total),
-                    );
-                },
-            )?;
-            if ext.extracted_files == 0 {
-                return Err(OptionA2Error::InvalidInput(format!(
-                    "rootfs tar archive {} contains zero regular files",
-                    path.display()
-                )));
-            }
-            on_progress(PathAProgressPhase::Verifying, range.extract_end);
-            let verify =
-                hash_dir_tree_with_policy(rootfs_dst, TarTreePolicy::OsRootfs, |done, total| {
-                    on_progress(
-                        PathAProgressPhase::Verifying,
-                        lerp_pct(range.extract_end, range.verify_end, done, total),
-                    );
-                })?;
-            Ok((verify.tree_sha256, Some(ext.tar_sha256)))
-        }
         RootfsSource::InitramfsCpioZst {
             path,
             expected_sha256,
@@ -439,13 +352,8 @@ pub(super) fn stage_os_into_dir_with_progress(
         .map_err(|e| OptionA2Error::Io(format!("mkdir {}: {e}", rootfs_dst.display())))?;
 
     on_progress(PathAProgressPhase::InstallingOs, range.extract_start);
-    let (rootfs_tree_sha, rootfs_tar_sha) = stage_rootfs_payload(
-        req.p4_dir,
-        &rootfs_dst,
-        &req.spec.rootfs_source,
-        range,
-        on_progress,
-    )?;
+    let (rootfs_tree_sha, rootfs_tar_sha) =
+        stage_rootfs_payload(&rootfs_dst, &req.spec.rootfs_source, range, on_progress)?;
 
     on_progress(PathAProgressPhase::InstallingOs, range.boot_start);
     stage_os_boot_files_with_progress(

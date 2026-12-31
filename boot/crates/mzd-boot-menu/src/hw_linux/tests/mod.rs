@@ -4,7 +4,7 @@
 mod sysfs_linux;
 mod vip_lvds;
 
-use super::*;
+use crate::state::UsbBundleInfo;
 use std::path::{Path, PathBuf};
 
 fn sample_usb_bundle(bundle_dir: &str, id: &str, name: &str, version: &str) -> UsbBundleInfo {
@@ -25,6 +25,7 @@ fn sample_usb_bundle(bundle_dir: &str, id: &str, name: &str, version: &str) -> U
         bundled_mzd_boot_sha256: None,
         bundled_mzd_boot_version: None,
         install_tips: Vec::new(),
+        rootfs_install_error: None,
     }
 }
 

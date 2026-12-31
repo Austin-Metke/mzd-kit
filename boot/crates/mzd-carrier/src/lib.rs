@@ -40,12 +40,9 @@ pub use bt_mgmt::{
 };
 pub use engine::{BootOutcome, DryRunOutcome, FallthroughReason, dry_run, execute_boot};
 pub use flash_helper::{
-    DEFAULT_EMBEDDED_STOCK_PATH, DEFAULT_OPTION_A2_BIN_PATH, FLASH_HELPER_DATA_DIR,
-    FLASH_HELPER_INIT_PATH, FlashHelperAction, FlashHelperBuildInputs, FlashHelperBuildResult,
-    MAX_OPTION_A2_BIN_BYTES, MAX_STAGE2_OVERLAY_BYTES, STAGE2_INIT_PATH, Stage2OverlayAction,
-    Stage2OverlayBuildInputs, Stage2OverlayBuildResult, build_flash_helper_initrd,
-    build_stage2_overlay_initrd, patch_cmdline_for_flash_helper, patch_cmdline_for_stage2_menu,
-    validate_factory_sector0_for_helper,
+    FLASH_HELPER_DATA_DIR, MAX_STAGE2_OVERLAY_BYTES, STAGE2_INIT_PATH, Stage2OverlayAction,
+    Stage2OverlayBuildInputs, Stage2OverlayBuildResult, build_stage2_overlay_initrd,
+    patch_cmdline_for_stage2_menu, validate_factory_sector0_for_helper,
 };
 pub use kexec_stock::{
     ARM_SHIM_BYTES, ATAG_CMDLINE, ATAG_CORE, ATAG_INITRD2, ATAG_MEM, ATAG_NONE, ATAG_RAMDISK,

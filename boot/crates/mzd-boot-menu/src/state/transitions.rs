@@ -112,12 +112,12 @@ impl MenuState {
                     kind,
                     auto_restart_s,
                     ..
-                } = self.screen
+                } = &self.screen
                 {
                     self.screen = Screen::ActionComplete {
-                        kind,
+                        kind: *kind,
                         media_removed: true,
-                        auto_restart_s,
+                        auto_restart_s: *auto_restart_s,
                     };
                 }
                 MenuAction::None
@@ -154,19 +154,19 @@ impl MenuState {
     }
 
     fn handle_tick_1s(&mut self) -> MenuAction {
-        match self.screen {
+        match &self.screen {
             Screen::Recovery {
                 focus,
                 countdown_s,
                 paused,
             } => {
                 if !paused {
-                    if countdown_s <= 1 {
+                    if *countdown_s <= 1 {
                         return MenuAction::BootStock;
                     }
                     self.screen = Screen::Recovery {
-                        focus,
-                        countdown_s: countdown_s - 1,
+                        focus: *focus,
+                        countdown_s: *countdown_s - 1,
                         paused: false,
                     };
                 }
@@ -175,14 +175,14 @@ impl MenuState {
                 kind,
                 media_removed,
                 auto_restart_s: Some(secs),
-            } if !kind.requires_media_removal() || media_removed => {
-                if secs <= 1 {
+            } if !kind.requires_media_removal() || *media_removed => {
+                if *secs <= 1 {
                     return MenuAction::Restart;
                 }
                 self.screen = Screen::ActionComplete {
-                    kind,
-                    media_removed,
-                    auto_restart_s: Some(secs - 1),
+                    kind: *kind,
+                    media_removed: *media_removed,
+                    auto_restart_s: Some(*secs - 1),
                 };
             }
             _ => {}
@@ -215,46 +215,66 @@ impl MenuState {
                 .saturating_add(delta)
                 .clamp(0, (n - 1) as isize) as usize
         };
-        self.screen = match self.screen {
-            Screen::Main { focus } => Screen::Main { focus: step(focus) },
+        match &self.screen {
+            Screen::Main { focus } => {
+                self.screen = Screen::Main {
+                    focus: step(*focus),
+                };
+            }
             Screen::Recovery {
                 focus, countdown_s, ..
-            } => Screen::Recovery {
-                focus: step(focus),
-                countdown_s,
-                paused: true,
-            },
-            Screen::MainWithUsb { focus } => Screen::MainWithUsb { focus: step(focus) },
-            Screen::ConfirmUninstall { focus, return_to } => Screen::ConfirmUninstall {
-                focus: if self.uninstall_ready() {
-                    step(focus)
+            } => {
+                self.screen = Screen::Recovery {
+                    focus: step(*focus),
+                    countdown_s: *countdown_s,
+                    paused: true,
+                };
+            }
+            Screen::MainWithUsb { focus } => {
+                self.screen = Screen::MainWithUsb {
+                    focus: step(*focus),
+                };
+            }
+            Screen::ConfirmUninstall { focus, return_to } => {
+                let next_focus = if self.uninstall_ready() {
+                    step(*focus)
                 } else {
                     0
-                },
-                return_to,
-            },
-            Screen::ConfirmInstall { focus, return_to } => Screen::ConfirmInstall {
-                focus: step(focus),
-                return_to,
-            },
-            Screen::ParkedPopup { focus } => Screen::ParkedPopup { focus: step(focus) },
-            Screen::Progress { .. } | Screen::ActionComplete { .. } | Screen::Error { .. } => {
-                self.screen
+                };
+                self.screen = Screen::ConfirmUninstall {
+                    focus: next_focus,
+                    return_to: *return_to,
+                };
             }
-        };
+            Screen::ConfirmInstall { focus, return_to } => {
+                self.screen = Screen::ConfirmInstall {
+                    focus: step(*focus),
+                    return_to: *return_to,
+                };
+            }
+            Screen::ParkedPopup { focus } => {
+                self.screen = Screen::ParkedPopup {
+                    focus: step(*focus),
+                };
+            }
+            Screen::Progress { .. } | Screen::ActionComplete { .. } | Screen::Error { .. } => {}
+        }
     }
 
     fn handle_back(&mut self) -> MenuAction {
-        match self.screen {
+        match &self.screen {
             Screen::ConfirmUninstall { return_to, .. }
-            | Screen::ConfirmInstall { return_to, .. } => self.cancel_or_return(return_to),
+            | Screen::ConfirmInstall { return_to, .. } => {
+                let target = *return_to;
+                self.cancel_or_return(target)
+            }
             Screen::ParkedPopup { .. } => MenuAction::Dismiss,
             Screen::Recovery {
                 focus, countdown_s, ..
             } => {
                 self.screen = Screen::Recovery {
-                    focus,
-                    countdown_s,
+                    focus: *focus,
+                    countdown_s: *countdown_s,
                     paused: true,
                 };
                 MenuAction::None
@@ -335,9 +355,9 @@ impl MenuState {
     }
 
     fn handle_ok(&mut self) -> MenuAction {
-        match self.screen {
+        match &self.screen {
             Screen::Main { .. } => self.handle_ok_main_menu(ReturnScreen::Main),
-            Screen::Recovery { focus, .. } => match focus {
+            Screen::Recovery { focus, .. } => match *focus {
                 0 => MenuAction::BootStock,
                 1 => MenuAction::BootInstalled,
                 2 if self.allow_uninstall => {
@@ -351,6 +371,8 @@ impl MenuState {
             },
             Screen::MainWithUsb { .. } => self.handle_ok_main_menu(ReturnScreen::MainWithUsb),
             Screen::ConfirmUninstall { focus, return_to } => {
+                let focus = *focus;
+                let return_to = *return_to;
                 if focus == 0 || !self.uninstall_ready() {
                     self.cancel_or_return(return_to)
                 } else {
@@ -364,9 +386,11 @@ impl MenuState {
                 }
             }
             Screen::ConfirmInstall { focus, return_to } => {
+                let focus = *focus;
+                let return_to = *return_to;
                 self.handle_ok_confirm_install(focus, return_to)
             }
-            Screen::ParkedPopup { focus } => match focus {
+            Screen::ParkedPopup { focus } => match *focus {
                 0 => MenuAction::Dismiss,
                 1 => {
                     if let Some(usb) = self.usb.clone() {
@@ -390,7 +414,7 @@ impl MenuState {
                 media_removed,
                 ..
             } => {
-                if !kind.requires_media_removal() || media_removed {
+                if !kind.requires_media_removal() || *media_removed {
                     MenuAction::Restart
                 } else {
                     MenuAction::None
@@ -399,7 +423,7 @@ impl MenuState {
             Screen::Error {
                 can_return_to_menu, ..
             } => {
-                if can_return_to_menu {
+                if *can_return_to_menu {
                     self.return_to_screen(ReturnScreen::Main);
                     MenuAction::None
                 } else {
@@ -447,7 +471,7 @@ impl MenuState {
         reverse_engaged: bool,
         now: Instant,
     ) -> (MenuAction, Option<MenuAction>, bool) {
-        let prev_screen = self.screen;
+        let prev_screen = self.screen.clone();
         let prev_default = self.default_os;
         let prev_scratch_media = self.scratch_media;
         let prev_scratch_issue = self.scratch_issue;
@@ -487,7 +511,7 @@ impl MenuState {
         reverse_engaged: bool,
         now: Instant,
     ) -> (MenuAction, Option<MenuAction>) {
-        let prev_screen = self.screen;
+        let prev_screen = self.screen.clone();
         let act = self.handle_input_at(input, now);
         if reverse_engaged
             && !matches!(

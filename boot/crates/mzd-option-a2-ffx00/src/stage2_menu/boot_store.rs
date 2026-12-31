@@ -343,9 +343,11 @@ impl BootControlStore for Mzb1BootControlStore {
             }
         }
         match file_intent {
-            Some(Stage2BootIntent::ConfirmInstall | Stage2BootIntent::ConfirmRestore) => {
-                file_intent
-            }
+            Some(
+                Stage2BootIntent::ConfirmInstall
+                | Stage2BootIntent::ConfirmRestore
+                | Stage2BootIntent::ApplyStagedUpdate,
+            ) => file_intent,
             _ => mzb_intent.or(file_intent),
         }
     }

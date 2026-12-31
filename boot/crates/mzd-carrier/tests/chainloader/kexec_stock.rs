@@ -48,34 +48,6 @@ fn build_synthetic_toob_image(
     toob_img
 }
 
-/// Parse SVR4 newc CPIO entries up to `TRAILER!!!` and return `(entries, end_offset)`.
-fn parse_newc(buf: &[u8]) -> (Vec<(String, u32, Vec<u8>)>, usize) {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos + 110 <= buf.len() {
-        assert_eq!(&buf[pos..pos + 6], b"070701", "bad newc magic at {pos}");
-        let mode = u32::from_str_radix(std::str::from_utf8(&buf[pos + 14..pos + 22]).unwrap(), 16)
-            .unwrap();
-        let fsize =
-            usize::from_str_radix(std::str::from_utf8(&buf[pos + 54..pos + 62]).unwrap(), 16)
-                .unwrap();
-        let nsize =
-            usize::from_str_radix(std::str::from_utf8(&buf[pos + 94..pos + 102]).unwrap(), 16)
-                .unwrap();
-        let name = std::str::from_utf8(&buf[pos + 110..pos + 110 + nsize - 1])
-            .unwrap()
-            .to_string();
-        let data_start = (pos + 110 + nsize + 3) & !3;
-        let data = buf[data_start..data_start + fsize].to_vec();
-        pos = (data_start + fsize + 3) & !3;
-        if name == "TRAILER!!!" {
-            return (out, pos);
-        }
-        out.push((name, mode, data));
-    }
-    panic!("missing TRAILER!!! in newc CPIO");
-}
-
 fn assert_arm_kexec_shim_contract() {
     use mzd_carrier::{
         ARM_SHIM_BYTES, DEFAULT_STOCK_MACH_TYPE, KEXEC_PAGE_SIZE, PHYS_ATAGS_ADDR,
@@ -430,204 +402,6 @@ fn phase2b_kexec_stock_emmc_user_area_switch_and_missing_dev_fallback() {
             "prepare_emmc_user_area",
             "reboot_kexec",
         ]
-    );
-}
-
-fn assert_flash_helper_cli_dry_run_and_retired(toob_img: &[u8], fake_elf: &[u8]) {
-    let work = TempDir::new("kexec-stock-fh-cli");
-    let toob_path = work.path().join("ffx00-stock.bin");
-    let a2_path = work.path().join("option-a2-ffx00");
-    fs::write(&toob_path, toob_img).unwrap();
-    fs::write(&a2_path, fake_elf).unwrap();
-
-    let bin = env!("CARGO_BIN_EXE_mzd-carrier");
-    let out_un = Command::new(bin)
-        .args([
-            "kexec-stock",
-            "--ffx00-image",
-            toob_path.to_str().unwrap(),
-            "--flash-helper-action",
-            "uninstall",
-            "--restore-erased-fill",
-            "--option-a2-bin",
-            a2_path.to_str().unwrap(),
-            "--dry-run",
-        ])
-        .output()
-        .expect("run kexec-stock uninstall dry-run");
-    assert!(
-        out_un.status.success(),
-        "uninstall dry-run failed: {}",
-        String::from_utf8_lossy(&out_un.stderr)
-    );
-    let stdout_un = String::from_utf8_lossy(&out_un.stdout);
-    assert!(stdout_un.contains("flash_helper_action=uninstall"));
-    assert!(stdout_un.contains("segments=4"));
-
-    // Fail-closed: retired Split-TOOB `update` and legacy `path-a-install` actions rejected with exit 1!
-    for retired in ["update", "path-a-install"] {
-        let bad_cli = Command::new(bin)
-            .args([
-                "kexec-stock",
-                "--ffx00-image",
-                toob_path.to_str().unwrap(),
-                "--flash-helper-action",
-                retired,
-                "--dry-run",
-            ])
-            .output()
-            .expect("run retired flash-helper CLI");
-        assert_eq!(bad_cli.status.code(), Some(1));
-        assert!(
-            String::from_utf8_lossy(&bad_cli.stderr).contains("retired"),
-            "expected retired error for {retired}"
-        );
-    }
-}
-
-#[test]
-fn phase2b_clean_room_flash_helper_initrd_uninstall_update_and_cli_e2e() {
-    use mzd_carrier::{
-        FlashHelperAction, FlashHelperBuildInputs, KexecStockError, Sha256,
-        build_flash_helper_initrd, extract_stock_from_toob_bytes, patch_cmdline_for_flash_helper,
-        validate_factory_sector0_for_helper,
-    };
-
-    // Build synthetic Stock 3.0.35 TOOB image (sector 0 + zImage + cmdline + gzip-magic initrd).
-    let stock_zimg = synthetic_zimage_bytes(b"STOCK-3.0.35-ZIMAGE-FH");
-    let stock_cmd = b"console=ttymxc1,115200 lpj=8495104 ldb=sin0 init=/old rdinit=/legacy";
-    let mut stock_initrd = vec![0x1f, 0x8b, 0x08, 0x00]; // gzip magic
-    stock_initrd.extend((0..2048).map(|i| (i as u8).wrapping_mul(31)));
-    let toob_img = build_synthetic_toob_image(&stock_zimg, stock_cmd, &stock_initrd, 0, 0);
-
-    let extracted = extract_stock_from_toob_bytes(&toob_img).expect("extract TOOB");
-    validate_factory_sector0_for_helper(&extracted.factory_sector0).expect("valid Stock s0");
-    assert_eq!(extracted.initrd.as_deref(), Some(stock_initrd.as_slice()));
-
-    let patched = patch_cmdline_for_flash_helper(&extracted.cmdline);
-    assert_eq!(
-        patched,
-        "console=ttymxc1,115200 lpj=8495104 ldb=sin0 usbcore.authorized_default=1 rdinit=/gl-flash-helper"
-    );
-    assert_eq!(
-        patch_cmdline_for_flash_helper("quiet usbcore.authorized_default=0"),
-        "quiet console=ttymxc1,115200 usbcore.authorized_default=1 rdinit=/gl-flash-helper"
-    );
-
-    let mut fake_elf = vec![0x7f, b'E', b'L', b'F', 1, 1, 1, 0];
-    fake_elf.resize(1024, 0xCC);
-    let stock_sha = Sha256::hash_bytes(&toob_img[512..]);
-
-    // 1. Uninstall flash-helper initrd: overlay_cpio || stock_initrd
-    let un_res = build_flash_helper_initrd(&FlashHelperBuildInputs {
-        stock_initrd: &stock_initrd,
-        factory_sector0: &extracted.factory_sector0,
-        option_a2_bin: &fake_elf,
-        action: FlashHelperAction::Uninstall {
-            restore_erased_fill: true,
-            scrub_boot1: true,
-            os_name: Some("Greenlight".to_string()),
-        },
-        expected_stock_sha256: Some(stock_sha),
-    })
-    .expect("build uninstall initrd");
-    let (entries, end_off) = parse_newc(&un_res.initrd);
-    assert_eq!(end_off, un_res.overlay_bytes);
-    assert_eq!(
-        &un_res.initrd[end_off..],
-        stock_initrd.as_slice(),
-        "Stock gzip initrd must follow overlay cleanly with zero trailing bytes"
-    );
-    let map: std::collections::HashMap<_, _> =
-        entries.into_iter().map(|(k, m, d)| (k, (m, d))).collect();
-    assert_eq!(map["gl-flash-helper"].0, 0o100_755);
-    assert_eq!(map["gl-flash-helper"].1, fake_elf);
-    assert_eq!(
-        map["gl-fh/factory-sector0.bin"].1,
-        extracted.factory_sector0
-    );
-    let env_txt = std::str::from_utf8(&map["gl-fh/action.env"].1).unwrap();
-    assert!(env_txt.contains("GL_FH_ACTION=uninstall\n"));
-    assert!(env_txt.contains("GL_FH_RESTORE_ERASED_FILL=1\n"));
-    assert!(env_txt.contains(&format!("GL_FH_EXPECTED_STOCK_SHA256={stock_sha}\n")));
-
-    // 2. Fail-closed rejections: non-ELF binary, bad sector 0
-    assert!(matches!(
-        build_flash_helper_initrd(&FlashHelperBuildInputs {
-            stock_initrd: &stock_initrd,
-            factory_sector0: &extracted.factory_sector0,
-            option_a2_bin:
-                b"not-an-elf-binary-at-all-pad-pad-pad-pad-pad-pad-pad-pad-pad-pad-pad-pad",
-            action: FlashHelperAction::Uninstall {
-                restore_erased_fill: false,
-                scrub_boot1: false,
-                os_name: None,
-            },
-            expected_stock_sha256: None,
-        }),
-        Err(KexecStockError::InvalidInput(_))
-    ));
-    let mut bad_s0 = extracted.factory_sector0;
-    bad_s0[0x40 + 12..0x40 + 16].copy_from_slice(&8208u32.to_le_bytes()); // Option A2, not Stock!
-    assert!(matches!(
-        validate_factory_sector0_for_helper(&bad_s0),
-        Err(KexecStockError::InvalidInput(_))
-    ));
-
-    // 3. CLI E2E `--dry-run` for locked Uninstall & fail-closed rejection of retired actions!
-    assert_flash_helper_cli_dry_run_and_retired(&toob_img, &fake_elf);
-}
-
-#[test]
-fn flash_helper_initrd_builds_path_a_uninstall_overlay_and_rejects_bad_scratch_dev() {
-    use mzd_carrier::flash_helper::{
-        FlashHelperAction, FlashHelperBuildInputs, build_flash_helper_initrd,
-    };
-
-    let mut s0 = [0u8; 512];
-    s0[0..4].copy_from_slice(&0x424f_4f54u32.to_le_bytes()); // "TOOB"
-    s0[4..8].copy_from_slice(&1u32.to_le_bytes());
-    s0[0x40..0x44].copy_from_slice(&0u32.to_le_bytes()); // type=0 kernel
-    s0[0x44..0x48].copy_from_slice(&20u32.to_le_bytes());
-    s0[0x48..0x4c].copy_from_slice(&512u32.to_le_bytes());
-    s0[0x4c..0x50].copy_from_slice(&1u32.to_le_bytes());
-    s0[0x50..0x54].copy_from_slice(&1u32.to_le_bytes());
-
-    let mut fake_elf = vec![0u8; 128];
-    fake_elf[0..4].copy_from_slice(b"\x7fELF");
-    let stock_initrd = vec![
-        0x1fu8, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-
-    // 1. PathAUninstall overlay
-    let res_u = build_flash_helper_initrd(&FlashHelperBuildInputs {
-        stock_initrd: &stock_initrd,
-        factory_sector0: &s0,
-        option_a2_bin: &fake_elf,
-        action: FlashHelperAction::PathAUninstall {
-            os_name: Some("Greenlight 0.5.0".to_string()),
-            scratch_dev: Some("/dev/sdb1".to_string()),
-        },
-        expected_stock_sha256: None,
-    })
-    .expect("build PathAUninstall overlay");
-    let txt_u = String::from_utf8_lossy(&res_u.initrd[..res_u.overlay_bytes]);
-    assert!(txt_u.contains("GL_FH_ACTION=path-a-uninstall"));
-    assert!(txt_u.contains("GL_FH_SCRATCH_DEV=/dev/sdb1"));
-
-    // 2. Unsafe scratch_dev fails closed!
-    assert!(
-        build_flash_helper_initrd(&FlashHelperBuildInputs {
-            stock_initrd: &stock_initrd,
-            factory_sector0: &s0,
-            option_a2_bin: &fake_elf,
-            action: FlashHelperAction::PathAUninstall {
-                os_name: None,
-                scratch_dev: Some("/dev/mmcblk0p1".to_string()),
-            },
-            expected_stock_sha256: None,
-        })
-        .is_err()
     );
 }
 
@@ -1108,21 +882,19 @@ fn assert_stage2_overlay_cli_e2e(toob_img: &[u8], gz_overlay: &[u8]) {
         .expect("bad sha run");
     assert_eq!(bad_sha.status.code(), Some(11));
 
-    // Mutually exclusive --stage2-overlay + --flash-helper-action must fail closed
-    let conflict = Command::new(bin)
+    // Retired --flash-helper-action flag must fail closed with exit 1
+    let retired = Command::new(bin)
         .args([
             "kexec-stock",
             "--ffx00-image",
             toob_path.to_str().unwrap(),
-            "--stage2-overlay",
-            ov_path.to_str().unwrap(),
             "--flash-helper-action",
             "uninstall",
             "--dry-run",
         ])
         .output()
-        .expect("conflict run");
-    assert_eq!(conflict.status.code(), Some(1));
+        .expect("retired flash-helper-action run");
+    assert_eq!(retired.status.code(), Some(1));
 }
 
 #[test]
@@ -1193,7 +965,7 @@ fn kexec_stock_stage2_overlay_builds_direct_entry_and_rejects_invalid_inputs() {
     assert!(raw_env.contains("GL_FH_OS_NAME=Greenlight\n"));
     assert!(raw_env.contains("GL_FH_SCRATCH_DEV=/dev/sdb1\n"));
 
-    // 5. Fail-closed rejections: invalid overlay magic & invalid initial screen
+    // 5. Fail-closed rejections: invalid overlay magic, invalid initial screen, unsafe scratch_dev, bad sector 0
     assert!(matches!(
         build_stage2_overlay_initrd(&Stage2OverlayBuildInputs {
             stock_initrd: &stock_initrd,
@@ -1218,6 +990,25 @@ fn kexec_stock_stage2_overlay_builds_direct_entry_and_rejects_invalid_inputs() {
             },
             expected_stock_sha256: None,
         }),
+        Err(KexecStockError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        build_stage2_overlay_initrd(&Stage2OverlayBuildInputs {
+            stock_initrd: &stock_initrd,
+            factory_sector0: &extracted.factory_sector0,
+            stage2_overlay: &gz_overlay,
+            action: Stage2OverlayAction::PathAUninstall {
+                os_name: None,
+                scratch_dev: Some("/dev/mmcblk0p1".to_string()),
+            },
+            expected_stock_sha256: None,
+        }),
+        Err(KexecStockError::InvalidInput(_))
+    ));
+    let mut bad_s0 = extracted.factory_sector0;
+    bad_s0[0x40 + 12..0x40 + 16].copy_from_slice(&8208u32.to_le_bytes());
+    assert!(matches!(
+        mzd_carrier::validate_factory_sector0_for_helper(&bad_s0),
         Err(KexecStockError::InvalidInput(_))
     ));
 

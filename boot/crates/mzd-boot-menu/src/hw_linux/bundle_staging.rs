@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+use crate::state::{TwoStageBundleInfo, UsbBundleInfo};
+use mzd_boot_kexec::kexec::VerifiedBundleReport;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -323,6 +325,51 @@ fn write_atomic_stock_toob(dst: &Path, bytes: &[u8]) -> Option<PathBuf> {
 pub fn stage_usb_stock_toob_fallback(bundle_dir: &Path, dst: &Path) -> Option<PathBuf> {
     let bytes = read_validated_usb_stock_toob(bundle_dir)?;
     write_atomic_stock_toob(dst, &bytes)
+}
+
+/// Single-source builder converting a verified `cmu-boot.toml` report into [`UsbBundleInfo`],
+/// populating Two-Stage payload metadata, optional install tips, and upfront rootfs extractability.
+pub fn build_usb_bundle_info_from_report(dir: PathBuf, rep: VerifiedBundleReport) -> UsbBundleInfo {
+    let two_stage = match (
+        rep.stage1_bin_path,
+        rep.stage1_bin_sha256,
+        rep.stage1_version,
+        rep.stage2_overlay_path,
+        rep.stage2_overlay_sha256,
+    ) {
+        (Some(s1_rel), Some(s1_sha), Some(s1_ver), Some(s2_rel), Some(s2_sha)) => {
+            Some(TwoStageBundleInfo {
+                stage1_bin_path: dir.join(s1_rel),
+                stage1_bin_sha256: s1_sha,
+                stage1_version: s1_ver,
+                stage2_overlay_path: dir.join(s2_rel),
+                stage2_overlay_sha256: s2_sha,
+                slot_initramfs_path: rep.slot_initramfs_path.map(|p| dir.join(p)),
+                slot_initramfs_sha256: rep.slot_initramfs_sha256,
+            })
+        }
+        _ => None,
+    };
+    let install_tips = load_optional_install_tips(&dir);
+    UsbBundleInfo {
+        kernel_path: dir.join(&rep.kernel_path),
+        dtb_path: dir.join(&rep.dtb_path),
+        initramfs_path: rep.initramfs_path.map(|p| dir.join(p)),
+        bundle_dir: dir,
+        id: rep.id,
+        name: rep.name,
+        version: rep.version,
+        kernel_sha256: rep.kernel_sha256,
+        dtb_sha256: rep.dtb_sha256,
+        initramfs_sha256: rep.initramfs_sha256,
+        two_stage,
+        rootfs_tar_sha256: rep.rootfs_tar_sha256,
+        cmdline: rep.cmdline,
+        bundled_mzd_boot_sha256: rep.mzd_boot_payload_sha256,
+        bundled_mzd_boot_version: rep.mzd_boot_version,
+        install_tips,
+        rootfs_install_error: rep.initramfs_install_error,
+    }
 }
 
 #[cfg(target_os = "linux")]

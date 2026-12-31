@@ -49,6 +49,12 @@ pub const USB_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Periodic non-blocking USB flush cadence during interactive Stage 2 menu sessions.
 pub const PERIODIC_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
+/// Default tmpfs path used to carry RAM ring lines seamlessly across an in-place Stage 2 re-exec.
+pub const PRE_REEXEC_LOG_PATH: &str = "/run/mzd-boot-pre-reexec.log";
+/// Maximum serialized pre-reexec ring snapshot size (`RAM_RING_MAX_BYTES` + header headroom).
+const MAX_REEXEC_SNAPSHOT_BYTES: usize = RAM_RING_MAX_BYTES + 128;
+const REEXEC_SNAPSHOT_HEADER_PREFIX: &str = "#mzd-ring-v1 ";
+
 /// Outcome of a single USB diagnostic log flush attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlushOutcome {
@@ -225,6 +231,88 @@ impl Stage2DiagRing {
     pub fn buffered_len(&self) -> usize {
         self.buf.len()
     }
+
+    /// Return the last `max_lines` non-empty diagnostic lines currently held in the RAM ring.
+    pub fn tail_lines(&self, max_lines: usize) -> Vec<String> {
+        if max_lines == 0 || self.buf.is_empty() {
+            return Vec::new();
+        }
+        let (s1, s2) = self.buf.as_slices();
+        let mut raw = Vec::with_capacity(s1.len() + s2.len());
+        raw.extend_from_slice(s1);
+        raw.extend_from_slice(s2);
+        let text = String::from_utf8_lossy(&raw);
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        if lines.len() > max_lines {
+            lines.drain(..lines.len() - max_lines);
+        }
+        lines
+    }
+
+    /// Serialize the current RAM ring and flush cursor so a self-reexec'd PID 1 retains full
+    /// pre-reexec history without duplicating already-flushed USB bytes.
+    pub fn export_reexec_snapshot(&self) -> Vec<u8> {
+        let head_offset = self.total_written.saturating_sub(self.buf.len() as u64);
+        let flushed_in_buf = self
+            .flushed_through
+            .saturating_sub(head_offset)
+            .min(self.buf.len() as u64);
+        let header = format!(
+            "{REEXEC_SNAPSHOT_HEADER_PREFIX}flushed={flushed_in_buf} dropped={}\n",
+            self.dropped_unflushed
+        );
+        let (s1, s2) = self.buf.as_slices();
+        let mut out = Vec::with_capacity(header.len() + s1.len() + s2.len());
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(s1);
+        out.extend_from_slice(s2);
+        out
+    }
+
+    /// Restore a snapshot produced by [`Self::export_reexec_snapshot`]. Returns the payload byte
+    /// count restored into the ring buffer.
+    pub fn restore_reexec_snapshot(&mut self, raw: &[u8]) -> Result<usize, String> {
+        let Some(nl) = raw.iter().position(|&b| b == b'\n') else {
+            return Err("malformed pre-reexec diag snapshot (missing header newline)".to_string());
+        };
+        let header = std::str::from_utf8(&raw[..nl])
+            .map_err(|_| "malformed pre-reexec diag snapshot (non-UTF-8 header)".to_string())?;
+        let rest = header
+            .strip_prefix(REEXEC_SNAPSHOT_HEADER_PREFIX)
+            .ok_or_else(|| "malformed pre-reexec diag snapshot (bad magic header)".to_string())?;
+        let mut flushed_in_buf: Option<u64> = None;
+        let mut dropped: Option<u64> = None;
+        for tok in rest.split_whitespace() {
+            if let Some(v) = tok.strip_prefix("flushed=") {
+                flushed_in_buf = v.parse::<u64>().ok();
+            } else if let Some(v) = tok.strip_prefix("dropped=") {
+                dropped = v.parse::<u64>().ok();
+            }
+        }
+        let (Some(flushed), Some(dropped_cnt)) = (flushed_in_buf, dropped) else {
+            return Err("malformed pre-reexec diag snapshot (missing cursor fields)".to_string());
+        };
+        let payload = &raw[nl + 1..];
+        let trimmed = if payload.len() > self.max_bytes {
+            &payload[payload.len() - self.max_bytes..]
+        } else {
+            payload
+        };
+        let evicted = payload.len().saturating_sub(trimmed.len()) as u64;
+        self.buf.clear();
+        self.buf.extend(trimmed.iter().copied());
+        self.total_written = trimmed.len() as u64;
+        self.flushed_through = flushed.saturating_sub(evicted).min(self.total_written);
+        self.dropped_unflushed = dropped_cnt.saturating_add(evicted.saturating_sub(flushed));
+        if !trimmed.is_empty() {
+            self.session_banner_emitted = true;
+        }
+        Ok(trimmed.len())
+    }
 }
 
 fn sanitize_single_line(raw: &str) -> String {
@@ -297,4 +385,36 @@ pub fn mark_flushed(end_offset: u64, dropped_reported: u64) {
     if let Ok(mut ring) = global_ring().lock() {
         ring.mark_flushed(end_offset, dropped_reported);
     }
+}
+
+/// Return the last `max_lines` diagnostic lines currently held in the global Stage 2 RAM ring.
+pub fn tail_lines(max_lines: usize) -> Vec<String> {
+    global_ring()
+        .lock()
+        .map(|r| r.tail_lines(max_lines))
+        .unwrap_or_default()
+}
+
+/// Atomically persist the global Stage 2 RAM ring snapshot to `path` (e.g. tmpfs
+/// [`PRE_REEXEC_LOG_PATH`]) right before an in-place Stage 2 `execve`. Refuses symlinks.
+pub fn save_ring_to_path(path: &std::path::Path) -> Result<usize, String> {
+    let bytes = global_ring()
+        .lock()
+        .map_err(|_| "diag ring mutex poisoned".to_string())?
+        .export_reexec_snapshot();
+    usb_io::save_reexec_snapshot_atomic(path, &bytes)?;
+    Ok(bytes.len())
+}
+
+/// Load a pre-reexec RAM ring snapshot from `path` into the global ring and immediately unlink
+/// `path`. Returns `Ok(0)` when `path` does not exist. Refuses symlinks and oversized files.
+pub fn restore_ring_from_path_and_unlink(path: &std::path::Path) -> Result<usize, String> {
+    let Some(raw) = usb_io::read_and_unlink_reexec_snapshot(path, MAX_REEXEC_SNAPSHOT_BYTES)?
+    else {
+        return Ok(0);
+    };
+    global_ring()
+        .lock()
+        .map_err(|_| "diag ring mutex poisoned".to_string())?
+        .restore_reexec_snapshot(&raw)
 }

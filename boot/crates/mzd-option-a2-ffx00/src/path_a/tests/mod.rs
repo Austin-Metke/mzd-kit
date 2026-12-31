@@ -300,6 +300,22 @@ pub(super) fn make_synthetic_two_stage_payload(
     }
 }
 
+pub(super) fn make_test_rootfs_cpio(
+    path: &Path,
+    entries: &[crate::cpio::CpioEntry<'_>],
+) -> (RootfsSource, Digest) {
+    let raw = crate::cpio::build_newc_archive(entries).unwrap();
+    let sha = Sha256::hash_bytes(&raw);
+    fs::write(path, &raw).unwrap();
+    (
+        RootfsSource::InitramfsCpioZst {
+            path: path.to_path_buf(),
+            expected_sha256: Some(sha),
+        },
+        sha,
+    )
+}
+
 pub(super) fn seed_staged_os(
     p4_dir: &Path,
     os_rel: &str,

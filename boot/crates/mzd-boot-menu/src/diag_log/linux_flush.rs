@@ -5,7 +5,10 @@ use super::{
     flush_bytes_to_armed_mount_root, is_armed_diag_root_ro, is_removable_sd_dev_path, mark_flushed,
     mounted_devices_from_proc_mounts, parse_proc_mounts_for_target, snapshot_pending, FlushOutcome,
 };
-use crate::hw_linux::{ensure_dev_node_from_sysfs, umount2_rcu_safe, SysfsDevKind, MNT_DETACH};
+use crate::hw_linux::{
+    authorize_usb_devices_best_effort, ensure_dev_node_from_sysfs, probe_empty_removable_scsi_disk,
+    umount2_rcu_safe, SysfsDevKind, MNT_DETACH,
+};
 use std::ffi::{c_char, c_int, c_ulong, c_void, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +21,6 @@ const MS_NOEXEC: c_ulong = 8;
 const MS_REMOUNT: c_ulong = 32;
 const MS_NOATIME: c_ulong = 1024;
 const ENOENT_ERRNO: i32 = 2;
-const EBUSY_ERRNO: i32 = 16;
 const EINVAL_ERRNO: i32 = 22;
 const DIAG_TEMP_MOUNT_DIR: &str = "/tmp/mzd-boot-diag-usb";
 
@@ -100,6 +102,7 @@ impl Drop for TempDiagMountGuard<'_> {
 }
 
 fn list_removable_usb_parts_linux() -> Vec<String> {
+    authorize_usb_devices_best_effort();
     let mut parts = Vec::new();
     let Ok(rd) = fs::read_dir("/sys/block") else {
         return parts;
@@ -117,12 +120,18 @@ fn list_removable_usb_parts_linux() -> Vec<String> {
         if !removable {
             continue;
         }
-        let size_sectors = fs::read_to_string(format!("/sys/block/{disk}/size"))
+        let mut size_sectors = fs::read_to_string(format!("/sys/block/{disk}/size"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
         if size_sectors == 0 {
-            continue;
+            // Actively probe empty removable SCSI card readers (e.g., clarion Ultra HS-COMBO)
+            // once per poll cycle so hot-inserted SD cards trigger check_disk_change() and
+            // expose partitions on Stock 3.0.35 without udev.
+            size_sectors = probe_empty_removable_scsi_disk(&disk);
+            if size_sectors == 0 {
+                continue;
+            }
         }
         let mut found_part = false;
         for p in 1..=4u8 {
@@ -259,12 +268,13 @@ pub(super) fn flush_to_any_armed_usb_linux(
             )
         };
         if rc != 0 {
-            // Never permanently blacklist a transiently busy device (EBUSY).
-            if std::io::Error::last_os_error().raw_os_error() != Some(EBUSY_ERRNO) {
-                if let Some(ref mut ignored) = ignored_devs {
-                    ignored.push(dev);
-                }
-            }
+            let err = std::io::Error::last_os_error();
+            // Emit concrete errno diagnostics (never record_line to avoid self-feeding!) and
+            // do NOT blacklist devices on mount failure so transient card-reader/USB errors recover.
+            eprintln!(
+                "MZD_BOOT_DIAG_MOUNT_ERR: dev={dev} errno={:?} err={err}",
+                err.raw_os_error()
+            );
             continue;
         }
 
@@ -280,7 +290,8 @@ pub(super) fn flush_to_any_armed_usb_linux(
             continue;
         }
 
-        if remount_vfat(&mount_dir, true).is_err() {
+        if let Err(err) = remount_vfat(&mount_dir, true) {
+            eprintln!("MZD_BOOT_DIAG_REMOUNT_RW_ERR: dev={dev} err={err}");
             drop(guard);
             continue;
         }

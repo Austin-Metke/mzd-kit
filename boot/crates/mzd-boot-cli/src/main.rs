@@ -7,12 +7,9 @@
 #![forbid(unsafe_code)]
 
 mod bundle_kexec;
-mod menu_args;
-mod menu_cmd;
 mod menu_dump;
 mod mzb1_cmd;
 mod plan;
-mod uninstall_handoff;
 mod usb_prompt;
 
 #[cfg(test)]
@@ -43,14 +40,14 @@ pub(crate) fn print_usage() {
            mzd-boot verify-bundle --boot-dir <DIR> [--json]\n\
            mzd-boot mzb1 <read|settle|set-next-action|set-default> [--boot1 <PATH>] [--allow-regular-file]\n\
                          [--action none|boot-menu|boot-stock|boot-custom-once|install-complete] [--default custom|stock] [--dry-run] [--json]\n\
-           mzd-boot menu [--check-trigger] [--probe-ms <MS>] [--recovery [--countdown <S>]] [--os-meta <PATH>]\n\
-                         [--boot1 <PATH>] [--allow-regular-boot1]\n\
-                         [--initial-screen <menu|confirm-install|confirm-restore>] [--usb-settle-ms <MS>] [--bench-stdin]\n\
-                         [--installed-name <NAME>] [--installed-version <VER>] [--usb-name <NAME>] [--usb-version <VER>]\n\
-                         [--first-install] [--installed-boot-sha256 <HEX>] [--usb-boot-sha256 <HEX>] [--usb-boot-version <VER>]\n\
-                         [--default-os <custom|stock>] [--scratch-ready <none|usb|sd>] [--no-scratch-gate]\n\
-                         [--stock-toob <PATH>] [--carrier-bin <PATH>] [--stage2-overlay <PATH>] [--drm-device <PATH>]\n\
-                         [--dump-png <PATH> --screen <main|recovery|usb|confirm-uninstall|confirm-install|popup|first-install|installing|upgrading|uninstalling> [--focus <N>] [--step <N>] [--pct <N>] [--eta-secs <N>] [--paused]]\n\
+           mzd-boot menu --dump-png <PATH> --screen <main|recovery|usb|confirm-uninstall|confirm-install|popup|first-install|installing|upgrading|uninstalling|complete-install|complete-update|complete-restore|error-install|error-update|error-restore|error-recovery|error-battery>\n\
+                         [--os-meta <PATH>] [--installed-id <ID>] [--installed-name <NAME>] [--installed-version <VER>]\n\
+                         [--installed-rootfs-sha256 <HEX>] [--installed-boot-sha256 <HEX>] [--first-install]\n\
+                         [--usb-id <ID>] [--usb-name <NAME>] [--usb-version <VER>] [--usb-rootfs-sha256 <HEX>]\n\
+                         [--usb-boot-sha256 <HEX>] [--usb-boot-version <VER>] [--default-os <custom|stock>]\n\
+                         [--scratch-ready <none|usb|sd>] [--scratch-issue <exfat-sd|ntfs-sd|unformatted-sd|low-space-sd|ro-sd>]\n\
+                         [--status-notice <TEXT>] [--error-code <CODE>] [--error-detail <TEXT>]\n\
+                         [--focus <N>] [--step <N>] [--pct <N>] [--eta-secs <N>] [--countdown <S>] [--paused] [--media-removed]\n\
            mzd-boot usb-prompt --stdin-keys --no-hw-io --bundle-dir <DIR> [--os-name <NAME>] [--os-version <VER>]\n\
                                [--installed-name <NAME>] [--installed-version <VER>] [--stock-toob <PATH>] [--drm-device <PATH>]\n\
                                [--allow-install | --no-install] [--headless] [--dump-png <PATH>]\n\
@@ -155,9 +152,8 @@ pub(crate) fn run(args: &[String]) -> Result<CmdResult, String> {
         }
         "plan" | "verify-revert" => plan::run_plan_or_revert(&args[1], &args[2..]),
         "verify-bundle" => bundle_kexec::run_verify_bundle(&args[2..]),
-        "boot-state" => mzb1_cmd::run_boot_state(&args[2..]),
         "mzb1" => mzb1_cmd::run_mzb1(&args[2..]),
-        "menu" => menu_cmd::run_menu(&args[2..]),
+        "menu" => menu_dump::run_menu_dump_png_cli(&args[2..]),
         "usb-prompt" => usb_prompt::run_usb_prompt(&args[2..]),
         "preflight" => plan::run_preflight(&args[2..]),
         "live-usb-boot" => bundle_kexec::run_live_usb_boot(&args[2..]),

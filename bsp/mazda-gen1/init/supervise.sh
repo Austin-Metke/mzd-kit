@@ -106,7 +106,6 @@ MAX_RESTARTS="${MZD_SUPERVISE_MAX_RESTARTS:-0}"
 BACKOFF_MAX="${MZD_SUPERVISE_BACKOFF_MAX:-15}"
 HEALTHY_UPTIME_S="${MZD_SUPERVISE_HEALTHY_S:-30}"
 RESCUE_BOOT_BIN="${MZD_BOOT_BIN:-/bin/mzd-carrier}"
-RESCUE_MENU_BIN="${MZD_MENU_BIN:-/bin/mzd-boot}"
 
 mkdir -p "$RUN_DIR" "$(dirname "$LOG_FILE")" 2>/dev/null || true
 SUP_PID_FILE="$RUN_DIR/supervise-${SVC_NAME}.pid"
@@ -261,16 +260,7 @@ while [ "$STOPPING" -eq 0 ]; do
     elif [ -n "$RESCUE_STOCK_IMG" ]; then
         if [ -n "$crash_t1" ] && [ $((end_s - crash_t1)) -le "$RESCUE_WINDOW_S" ]; then
             if [ -f "$RESCUE_STOCK_IMG" ] && [ ! -L "$RESCUE_STOCK_IMG" ]; then
-                rescue_menu_ok=0
-                if [ -x "$RESCUE_MENU_BIN" ] && [ ! -L "$RESCUE_MENU_BIN" ]; then
-                    rescue_msg="CRASH_LOOP_RECOVERY_MENU: service=${SVC_NAME} crashes=3 window_s=${RESCUE_WINDOW_S} img=${RESCUE_STOCK_IMG} -> mzd-boot menu --recovery"
-                    printf '[supervise:%s] %s\n' "$SVC_NAME" "$rescue_msg" >> "$LOG_FILE"
-                    echo "$rescue_msg"
-                    if "$RESCUE_MENU_BIN" menu --recovery --stock-toob "$RESCUE_STOCK_IMG" >> "$LOG_FILE" 2>&1; then
-                        rescue_menu_ok=1
-                    fi
-                fi
-                if [ "$rescue_menu_ok" -eq 0 ] && [ -x "$RESCUE_BOOT_BIN" ] && [ ! -L "$RESCUE_BOOT_BIN" ]; then
+                if [ -x "$RESCUE_BOOT_BIN" ] && [ ! -L "$RESCUE_BOOT_BIN" ]; then
                     rescue_msg="CRASH_LOOP_AUTO_RESCUE: service=${SVC_NAME} crashes=3 window_s=${RESCUE_WINDOW_S} img=${RESCUE_STOCK_IMG} -> kexec-stock"
                     printf '[supervise:%s] %s\n' "$SVC_NAME" "$rescue_msg" >> "$LOG_FILE"
                     echo "$rescue_msg"

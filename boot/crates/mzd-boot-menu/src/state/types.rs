@@ -142,40 +142,40 @@ impl CompleteKind {
     }
 }
 
-/// Calm, driver-safe error screen categories (zero raw errno or technical jargon).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Calm, driver-safe error screen categories with structured diagnostic code + bounded detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorScreenKind {
-    InstallFailedPreWrite,
-    UpdateFailedPreWrite,
-    RestoreFailedPreWrite,
-    RecoverySafeToResume,
-    LowBatteryPreWrite,
+    InstallFailedPreWrite { code: &'static str, detail: String },
+    UpdateFailedPreWrite { code: &'static str, detail: String },
+    RestoreFailedPreWrite { code: &'static str, detail: String },
+    RecoverySafeToResume { code: &'static str, detail: String },
+    LowBatteryPreWrite { code: &'static str, detail: String },
     UnsupportedStorage { code: &'static str },
 }
 
 impl ErrorScreenKind {
-    pub const fn title(self) -> &'static str {
+    pub fn title(&self) -> &'static str {
         match self {
-            Self::InstallFailedPreWrite => "Install Failed",
-            Self::UpdateFailedPreWrite => "Update Failed",
-            Self::RestoreFailedPreWrite => "Restore Failed",
-            Self::RecoverySafeToResume => "Operation Interrupted",
-            Self::LowBatteryPreWrite => "Battery Too Low",
+            Self::InstallFailedPreWrite { .. } => "Install Failed",
+            Self::UpdateFailedPreWrite { .. } => "Update Failed",
+            Self::RestoreFailedPreWrite { .. } => "Restore Failed",
+            Self::RecoverySafeToResume { .. } => "Operation Interrupted",
+            Self::LowBatteryPreWrite { .. } => "Battery Too Low",
             Self::UnsupportedStorage { .. } => "Unsupported System",
         }
     }
 
-    pub const fn body(self) -> &'static str {
+    pub fn body(&self) -> &'static str {
         match self {
-            Self::InstallFailedPreWrite
-            | Self::UpdateFailedPreWrite
-            | Self::RestoreFailedPreWrite => {
-                "Your car was not modified. Check the USB drive and try again."
+            Self::InstallFailedPreWrite { .. }
+            | Self::UpdateFailedPreWrite { .. }
+            | Self::RestoreFailedPreWrite { .. } => {
+                "Your car was not modified. Check the drive and try again."
             }
-            Self::RecoverySafeToResume => {
+            Self::RecoverySafeToResume { .. } => {
                 "Your backup is safe on the USB/SD drive. Leave the drive plugged in and restart to resume automatically."
             }
-            Self::LowBatteryPreWrite => {
+            Self::LowBatteryPreWrite { .. } => {
                 "Car battery is below 11.0 V. Start the engine and try again. No changes were made."
             }
             Self::UnsupportedStorage { .. } => {
@@ -184,16 +184,35 @@ impl ErrorScreenKind {
         }
     }
 
-    /// Optional concise diagnostic code shown in muted text below the calm error body.
-    pub const fn diagnostic_code(self) -> Option<&'static str> {
-        match self {
-            Self::UnsupportedStorage { code } => Some(code),
-            _ => None,
-        }
+    /// Concise diagnostic error code shown in muted text below the calm error body.
+    pub fn diagnostic_code(&self) -> Option<&'static str> {
+        let code = match self {
+            Self::InstallFailedPreWrite { code, .. }
+            | Self::UpdateFailedPreWrite { code, .. }
+            | Self::RestoreFailedPreWrite { code, .. }
+            | Self::RecoverySafeToResume { code, .. }
+            | Self::LowBatteryPreWrite { code, .. }
+            | Self::UnsupportedStorage { code } => *code,
+        };
+        (!code.is_empty()).then_some(code)
+    }
+
+    /// Optional concise single-line diagnostic detail rendered below `Code: <CODE>`.
+    pub fn diagnostic_detail(&self) -> Option<&str> {
+        let raw = match self {
+            Self::InstallFailedPreWrite { detail, .. }
+            | Self::UpdateFailedPreWrite { detail, .. }
+            | Self::RestoreFailedPreWrite { detail, .. }
+            | Self::RecoverySafeToResume { detail, .. }
+            | Self::LowBatteryPreWrite { detail, .. } => detail.as_str(),
+            Self::UnsupportedStorage { .. } => "",
+        };
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
     }
 
     /// Primary button label for this error screen.
-    pub const fn button_label(self, can_return_to_menu: bool) -> &'static str {
+    pub fn button_label(&self, can_return_to_menu: bool) -> &'static str {
         match self {
             Self::UnsupportedStorage { .. } => "Exit",
             _ if can_return_to_menu => "Back to Menu",
@@ -242,6 +261,10 @@ pub struct UsbBundleInfo {
     /// `install-tips.txt` beside `cmu-boot.toml`). Displayed strictly on full multi-minute
     /// first-time installs, never on fast upgrades or Restore Factory.
     pub install_tips: Vec<String>,
+    /// Upfront rootfs extractability error (`None` when the bundle carries an extractable
+    /// `.cpio.zst` or SVR4 `newc` `.cpio` initramfs; `Some(reason)` when incompatible for
+    /// internal eMMC install/update so Stage 2 can surface `E-UPD-ROOTFS` immediately).
+    pub rootfs_install_error: Option<String>,
 }
 
 impl UsbBundleInfo {
@@ -428,7 +451,7 @@ pub const UNINSTALL_STEPS: [ProgressStep; 3] = [
 ];
 
 /// Current visible `mzd-boot` screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     /// Screen 1: Hold Back at startup (`Boot <Name>`, `Boot Mazda Connect`, `Uninstall <Name>`).
     Main { focus: usize },

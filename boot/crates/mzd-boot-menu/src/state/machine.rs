@@ -233,7 +233,7 @@ impl MenuState {
         let prev_item = self.focused_main_item();
         let prev_items = self.main_menu_items();
         self.install_policy = next_policy;
-        match self.screen {
+        match &self.screen {
             Screen::MainWithUsb { .. } => {
                 let next_focus = prev_item
                     .and_then(|item| self.focus_index_for_main_item(item))
@@ -249,6 +249,7 @@ impl MenuState {
                 }
             }
             Screen::ParkedPopup { focus } => {
+                let focus = *focus;
                 let max_idx = self.row_count().saturating_sub(1);
                 if focus > max_idx {
                     self.screen = Screen::ParkedPopup { focus: 0 };
@@ -289,11 +290,13 @@ impl MenuState {
 
     /// Currently highlighted logical item on `Screen::Main` / `Screen::MainWithUsb`.
     pub fn focused_main_item(&self) -> Option<MainMenuItem> {
-        let focus = match self.screen {
-            Screen::Main { focus } | Screen::MainWithUsb { focus } => focus,
-            _ => return None,
-        };
-        self.main_menu_items().get(focus).copied()
+        match &self.screen {
+            Screen::Main { focus } | Screen::MainWithUsb { focus } => {
+                let focus = *focus;
+                self.main_menu_items().get(focus).copied()
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn focus_index_for_main_item(&self, item: MainMenuItem) -> Option<usize> {
@@ -491,7 +494,7 @@ impl MenuState {
 
     /// Number of selectable rows on the current screen.
     pub fn row_count(&self) -> usize {
-        match self.screen {
+        match &self.screen {
             Screen::Main { .. } | Screen::MainWithUsb { .. } => self.main_menu_items().len(),
             Screen::Recovery { .. } => {
                 if self.allow_uninstall {

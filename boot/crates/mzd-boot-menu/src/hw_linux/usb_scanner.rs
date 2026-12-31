@@ -2,13 +2,15 @@
 //! Live non-blocking removable `/dev/sd*` USB OS bundle scanner (`vfat`/`ext4` read-only mount +
 //! cancellable SHA-256 verification).
 
-use super::bundle_staging::{load_optional_install_tips, stage_usb_stock_toob_fallback_blocking};
+use super::bundle_staging::{
+    build_usb_bundle_info_from_report, stage_usb_stock_toob_fallback_blocking,
+};
 use super::jobs::{spawn_blocking_io_job, KeepaliveWorkerToken, NonBlockingJob};
 use super::linux_ffi::{mount, MS_NODEV, MS_NOEXEC, MS_NOSUID, MS_RDONLY};
 use super::rcu_umount::umount2_detach_best_effort;
 use super::sysfs::{ensure_dev_node_from_sysfs, SysfsDevKind};
-use crate::state::{TwoStageBundleInfo, UsbBundleInfo};
-use mzd_boot_kexec::kexec::{verify_os_bundle_cancellable, KexecError, VerifiedBundleReport};
+use crate::state::UsbBundleInfo;
+use mzd_boot_kexec::kexec::{verify_os_bundle_cancellable, KexecError};
 use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -245,48 +247,6 @@ impl LiveUsbScanner {
         MountUsbOutcome::NotBundle
     }
 
-    fn build_usb_bundle_info(dir: PathBuf, rep: VerifiedBundleReport) -> UsbBundleInfo {
-        let two_stage = match (
-            rep.stage1_bin_path,
-            rep.stage1_bin_sha256,
-            rep.stage1_version,
-            rep.stage2_overlay_path,
-            rep.stage2_overlay_sha256,
-        ) {
-            (Some(s1_rel), Some(s1_sha), Some(s1_ver), Some(s2_rel), Some(s2_sha)) => {
-                Some(TwoStageBundleInfo {
-                    stage1_bin_path: dir.join(s1_rel),
-                    stage1_bin_sha256: s1_sha,
-                    stage1_version: s1_ver,
-                    stage2_overlay_path: dir.join(s2_rel),
-                    stage2_overlay_sha256: s2_sha,
-                    slot_initramfs_path: rep.slot_initramfs_path.map(|p| dir.join(p)),
-                    slot_initramfs_sha256: rep.slot_initramfs_sha256,
-                })
-            }
-            _ => None,
-        };
-        let install_tips = load_optional_install_tips(&dir);
-        UsbBundleInfo {
-            kernel_path: dir.join(&rep.kernel_path),
-            dtb_path: dir.join(&rep.dtb_path),
-            initramfs_path: rep.initramfs_path.map(|p| dir.join(p)),
-            bundle_dir: dir,
-            id: rep.id,
-            name: rep.name,
-            version: rep.version,
-            kernel_sha256: rep.kernel_sha256.to_string(),
-            dtb_sha256: rep.dtb_sha256.to_string(),
-            initramfs_sha256: rep.initramfs_sha256.map(|d| d.to_string()),
-            two_stage,
-            rootfs_tar_sha256: rep.rootfs_tar_sha256.map(|d| d.to_string()),
-            cmdline: rep.cmdline,
-            bundled_mzd_boot_sha256: rep.mzd_boot_payload_sha256,
-            bundled_mzd_boot_version: rep.mzd_boot_version,
-            install_tips,
-        }
-    }
-
     fn probe_usb_partition_blocking(
         worker: KeepaliveWorkerToken,
         dev: &str,
@@ -336,7 +296,7 @@ impl LiveUsbScanner {
                     return UsbProbeOutcome::Cancelled;
                 }
                 UsbProbeOutcome::Verified {
-                    info: Box::new(Self::build_usb_bundle_info(dir, rep)),
+                    info: Box::new(build_usb_bundle_info_from_report(dir, rep)),
                     recovered_stock_toob,
                 }
             }
@@ -469,8 +429,7 @@ impl LiveUsbScanner {
     }
 
     /// Synchronous keepalive-fed USB scan (used strictly pre-paint on `ConfirmInstall`
-    /// direct-entry settle and `check_early_boot_trigger_linux`, never inside the live UI
-    /// event loop).
+    /// direct-entry settle, never inside the live UI event loop).
     pub(super) fn poll_with_keepalive<K: FnMut()>(
         &mut self,
         stock_toob_fallback_dst: Option<&Path>,

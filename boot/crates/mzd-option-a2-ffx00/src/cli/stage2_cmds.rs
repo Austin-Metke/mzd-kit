@@ -1,72 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `flash-helper-exec` and `stage2-menu` CLI subcommands.
+//! `stage2-menu` CLI subcommand.
 
 use super::next_val;
-use option_a2_ffx00::WriteSafetyAuth;
-use option_a2_ffx00::pid1_helper::{
-    DEFAULT_ACTION_ENV_PATH, execute_flash_helper_action, load_action_env,
-};
 use option_a2_ffx00::stage2_menu::{
     Mzb1BootControlStore, Stage2InitialScreen, Stage2SessionConfig, build_initial_menu_state,
 };
 use std::path::PathBuf;
-
-pub(crate) fn cmd_flash_helper_exec(args: &[String]) -> i32 {
-    let mut target: Option<PathBuf> = None;
-    let mut action_env = PathBuf::from(DEFAULT_ACTION_ENV_PATH);
-    let mut auth = WriteSafetyAuth::default();
-
-    let mut i = 0;
-    while i < args.len() {
-        let step: Result<(), String> = (|| {
-            match args[i].as_str() {
-                "--target" => target = Some(PathBuf::from(next_val(args, &mut i, "--target")?)),
-                "--action-env" => {
-                    action_env = PathBuf::from(next_val(args, &mut i, "--action-env")?)
-                }
-                "--allow-regular-file" => auth.allow_regular_file = true,
-                "--i-have-human-signoff-and-backup" => auth.human_signoff_and_backup = true,
-                "--confirm-device-size" => {
-                    let raw = next_val(args, &mut i, "--confirm-device-size")?;
-                    let v = raw
-                        .parse::<u64>()
-                        .map_err(|_| format!("invalid --confirm-device-size `{raw}`"))?;
-                    auth.confirmed_device_size = Some(v);
-                }
-                other => return Err(format!("unknown argument `{other}`")),
-            }
-            Ok(())
-        })();
-        if let Err(e) = step {
-            eprintln!("GL_FLASH_HELPER_FAIL: {e}");
-            return 1;
-        }
-        i += 1;
-    }
-
-    let Some(target) = target else {
-        eprintln!("GL_FLASH_HELPER_FAIL: `--target <PATH>` is required");
-        return 1;
-    };
-
-    let cfg = match load_action_env(&action_env) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("GL_FLASH_HELPER_FAIL: {e}");
-            return 2;
-        }
-    };
-    match execute_flash_helper_action(&cfg, &target, auth) {
-        Ok(rep) => {
-            println!("GL_FLASH_HELPER_OK: action={} {}", rep.action, rep.detail);
-            0
-        }
-        Err(e) => {
-            eprintln!("GL_FLASH_HELPER_FAIL: {e}");
-            2
-        }
-    }
-}
 
 pub(crate) fn cmd_stage2_menu(args: &[String]) -> i32 {
     let mut initial_screen = Stage2InitialScreen::Menu;

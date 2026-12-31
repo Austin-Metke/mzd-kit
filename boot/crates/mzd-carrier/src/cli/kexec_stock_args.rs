@@ -2,7 +2,6 @@
 //! Argument parsing & validation for `mzd-carrier kexec-stock`.
 
 use super::{next_val, parse_u32_hex_or_dec};
-use mzd_carrier::flash_helper::DEFAULT_OPTION_A2_BIN_PATH;
 use mzd_carrier::kexec_stock::{DEFAULT_STOCK_ATAG_REVISION, DEFAULT_STOCK_MACH_TYPE};
 use mzd_carrier::platform::ReversePolarity;
 use mzd_carrier::sha256::Digest;
@@ -32,13 +31,9 @@ pub(super) struct KexecStockArgs {
     pub(super) quiesce_mount: Option<PathBuf>,
     pub(super) reverse_gpio: Option<PathBuf>,
     pub(super) reverse_polarity: ReversePolarity,
-    pub(super) flash_helper_action: Option<String>,
-    pub(super) restore_erased_fill: bool,
-    pub(super) scrub_boot1: Option<bool>,
     pub(super) os_name: Option<String>,
     pub(super) scratch_dev: Option<String>,
     pub(super) expected_stock_sha256: Option<Digest>,
-    pub(super) option_a2_bin_path: PathBuf,
     pub(super) stage2_overlay_path: Option<PathBuf>,
     pub(super) expected_stage2_overlay_sha256: Option<Digest>,
     pub(super) stage2_initial_screen: Option<String>,
@@ -64,13 +59,9 @@ struct RawKexecStockArgs {
     quiesce_mount: Option<PathBuf>,
     reverse_gpio: Option<PathBuf>,
     reverse_polarity: ReversePolarity,
-    flash_helper_action: Option<String>,
-    restore_erased_fill: bool,
-    scrub_boot1: Option<bool>,
     os_name: Option<String>,
     scratch_dev: Option<String>,
     expected_stock_sha256: Option<Digest>,
-    option_a2_bin_path: PathBuf,
     stage2_overlay_path: Option<PathBuf>,
     expected_stage2_overlay_sha256: Option<Digest>,
     stage2_initial_screen: Option<String>,
@@ -101,13 +92,9 @@ impl Default for RawKexecStockArgs {
             reverse_polarity: ReversePolarity::Auto {
                 default_active_low: false,
             },
-            flash_helper_action: None,
-            restore_erased_fill: false,
-            scrub_boot1: None,
             os_name: None,
             scratch_dev: None,
             expected_stock_sha256: None,
-            option_a2_bin_path: PathBuf::from(DEFAULT_OPTION_A2_BIN_PATH),
             stage2_overlay_path: None,
             expected_stage2_overlay_sha256: None,
             stage2_initial_screen: None,
@@ -183,17 +170,6 @@ impl RawKexecStockArgs {
 
     fn apply_overlay_flag(&mut self, args: &[String], i: &mut usize) -> Result<(), String> {
         match args[*i].as_str() {
-            "--flash-helper-action" => {
-                let raw = next_val(args, i, "--flash-helper-action")?;
-                if !matches!(raw.as_str(), "uninstall" | "path-a-uninstall") {
-                    return Err(format!(
-                        "invalid or retired --flash-helper-action `{raw}` (expected uninstall or path-a-uninstall; installs/updates run via --stage2-overlay)"
-                    ));
-                }
-                self.flash_helper_action = Some(raw);
-            }
-            "--restore-erased-fill" => self.restore_erased_fill = true,
-            "--scrub-boot1" => self.scrub_boot1 = Some(true),
             "--os-name" => self.os_name = Some(next_val(args, i, "--os-name")?),
             "--scratch-dev" => self.scratch_dev = Some(next_val(args, i, "--scratch-dev")?),
             "--expected-stock-sha256" => {
@@ -202,9 +178,6 @@ impl RawKexecStockArgs {
                     Digest::from_hex_strict(&raw)
                         .map_err(|e| format!("invalid --expected-stock-sha256: {e}"))?,
                 );
-            }
-            "--option-a2-bin" => {
-                self.option_a2_bin_path = PathBuf::from(next_val(args, i, "--option-a2-bin")?);
             }
             "--stage2-overlay" => {
                 self.stage2_overlay_path =
@@ -295,13 +268,9 @@ impl RawKexecStockArgs {
             quiesce_mount: self.quiesce_mount,
             reverse_gpio: self.reverse_gpio,
             reverse_polarity: self.reverse_polarity,
-            flash_helper_action: self.flash_helper_action,
-            restore_erased_fill: self.restore_erased_fill,
-            scrub_boot1: self.scrub_boot1,
             os_name: self.os_name,
             scratch_dev: self.scratch_dev,
             expected_stock_sha256: self.expected_stock_sha256,
-            option_a2_bin_path: self.option_a2_bin_path,
             stage2_overlay_path: self.stage2_overlay_path,
             expected_stage2_overlay_sha256: self.expected_stage2_overlay_sha256,
             stage2_initial_screen: self.stage2_initial_screen,
@@ -311,82 +280,47 @@ impl RawKexecStockArgs {
     }
 
     fn validate_overlay_flags(&self) -> Result<(), String> {
-        if self.stage2_overlay_path.is_some() && self.flash_helper_action.is_some() {
-            return Err(
-                "`--stage2-overlay` and `--flash-helper-action` are mutually exclusive".to_string(),
-            );
-        }
-        if self.stage2_overlay_path.is_none()
-            && (self.expected_stage2_overlay_sha256.is_some()
+        if self.stage2_overlay_path.is_none() {
+            if self.expected_stage2_overlay_sha256.is_some()
                 || self.stage2_initial_screen.is_some()
                 || self.stage2_action.is_some()
-                || self.stage2_bench_stdin)
-        {
-            return Err(
-                "`--expected-stage2-overlay-sha256`, `--initial-screen`, `--stage2-action`, and `--bench-stdin` require `--stage2-overlay <FILE>`"
-                    .to_string(),
-            );
-        }
-        if self.stage2_overlay_path.is_some() {
-            if self.ffx00_image.is_none() {
-                return Err(
-                    "`--stage2-overlay` requires `--ffx00-image <FILE>` (provides factory Sector 0 + Stock initrd)"
-                        .to_string(),
-                );
-            }
-            if self.stock_cmdline_arg.is_some() && self.cmdline_file.is_some() {
-                return Err(
-                    "`--stock-cmdline` and `--cmdline-file` are mutually exclusive".to_string(),
-                );
-            }
-            if self.cmdline_arg.is_some() || self.restore_erased_fill || self.scrub_boot1.is_some()
-            {
-                return Err(
-                    "`--stage2-overlay` cannot be combined with flash-helper flags".to_string(),
-                );
-            }
-            if self.stage2_action.as_deref() == Some("path-a-uninstall")
-                && self.stage2_initial_screen.is_some()
-            {
-                return Err(
-                    "`--initial-screen` cannot be combined with `--stage2-action path-a-uninstall`"
-                        .to_string(),
-                );
-            }
-        } else if self.flash_helper_action.is_none() {
-            if self.restore_erased_fill
-                || self.scrub_boot1.is_some()
+                || self.stage2_bench_stdin
                 || self.os_name.is_some()
                 || self.scratch_dev.is_some()
                 || self.expected_stock_sha256.is_some()
                 || self.stock_cmdline_arg.is_some()
             {
-                return Err(
-                    "flash-helper options require `--flash-helper-action <uninstall|path-a-uninstall>`"
-                        .to_string(),
-                );
+                return Err("Stage 2 overlay options require `--stage2-overlay <FILE>`".to_string());
             }
             if self.cmdline_arg.is_some() && self.cmdline_file.is_some() {
                 return Err("`--cmdline` and `--cmdline-file` are mutually exclusive".to_string());
             }
-        } else {
-            if self.ffx00_image.is_none() {
-                return Err(
-                    "`--flash-helper-action` requires `--ffx00-image <FILE>` (provides factory Sector 0 + Stock initrd)"
-                        .to_string(),
-                );
-            }
-            if self.stock_cmdline_arg.is_some() && self.cmdline_file.is_some() {
-                return Err(
-                    "`--stock-cmdline` and `--cmdline-file` are mutually exclusive".to_string(),
-                );
-            }
-            if self.cmdline_arg.is_some() {
-                return Err(
-                    "`--flash-helper-action` does not accept `--cmdline` (use `--stock-cmdline` or `--cmdline-file`)"
-                        .to_string(),
-                );
-            }
+            return Ok(());
+        }
+        if self.ffx00_image.is_none() {
+            return Err(
+                "`--stage2-overlay` requires `--ffx00-image <FILE>` (provides factory Sector 0 + Stock initrd)"
+                    .to_string(),
+            );
+        }
+        if self.stock_cmdline_arg.is_some() && self.cmdline_file.is_some() {
+            return Err(
+                "`--stock-cmdline` and `--cmdline-file` are mutually exclusive".to_string(),
+            );
+        }
+        if self.cmdline_arg.is_some() {
+            return Err(
+                "`--stage2-overlay` does not accept `--cmdline` (use `--stock-cmdline` or `--cmdline-file`)"
+                    .to_string(),
+            );
+        }
+        if self.stage2_action.as_deref() == Some("path-a-uninstall")
+            && self.stage2_initial_screen.is_some()
+        {
+            return Err(
+                "`--initial-screen` cannot be combined with `--stage2-action path-a-uninstall`"
+                    .to_string(),
+            );
         }
         Ok(())
     }

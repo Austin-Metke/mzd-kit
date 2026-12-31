@@ -23,9 +23,10 @@ mod types;
 pub use bench_stdin::{parse_stdin_key_byte, BenchStdinDecoder, BENCH_STDIN_ESC_TIMEOUT};
 pub use identity::{
     compute_upgrade_sha_transition, format_eta_secs, format_os_label, is_same_os_identity,
-    sanitize_os_label, sanitize_os_name, sanitize_os_version, short_sha8, split_os_name_version,
-    DEFAULT_COMPLETE_AUTO_RESTART_S, DEFAULT_INSTALLED_NAME, DEFAULT_RECOVERY_COUNTDOWN_S,
-    DEFAULT_UNNAMED_OS, DEFAULT_USB_NAME, MAX_DISPLAY_LABEL_LEN,
+    sanitize_error_detail, sanitize_os_label, sanitize_os_name, sanitize_os_version, short_sha8,
+    split_os_name_version, DEFAULT_COMPLETE_AUTO_RESTART_S, DEFAULT_INSTALLED_NAME,
+    DEFAULT_RECOVERY_COUNTDOWN_S, DEFAULT_UNNAMED_OS, DEFAULT_USB_NAME, MAX_DISPLAY_LABEL_LEN,
+    MAX_ERROR_DETAIL_LEN,
 };
 pub use machine::MenuState;
 pub use types::{

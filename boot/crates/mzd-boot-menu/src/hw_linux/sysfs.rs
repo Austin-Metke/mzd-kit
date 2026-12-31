@@ -350,3 +350,51 @@ pub fn is_removable_disk_absent_or_empty_at(sys_block_root: &Path, disk: &str) -
 pub fn is_removable_disk_absent_or_empty(disk: &str) -> bool {
     is_removable_disk_absent_or_empty_at(Path::new("/sys/block"), disk)
 }
+
+/// Actively probe a `size == 0` removable SCSI card reader (such as Mazda Connect's internal
+/// `clarion Ultra HS-COMBO` `0424:4040`) once via non-blocking `O_RDONLY` open on `/dev/<disk>`.
+///
+/// On Stock Linux `3.0.35` (`CONFIG_DEVTMPFS=n`, `events_dfl_poll_msecs == 0`, no `udevd`), a
+/// hot-inserted SD card can remain invisible at `size == 0` until `sd_open()` runs
+/// `check_disk_change()` -> `sd_revalidate_disk()` -> `rescan_partitions()`. Returns the
+/// refreshed `/sys/block/<disk>/size` sector count.
+pub fn probe_empty_removable_scsi_disk(disk: &str) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        use super::linux_ffi::{O_CLOEXEC, O_NOFOLLOW, O_NONBLOCK};
+        use std::os::unix::fs::OpenOptionsExt;
+
+        if !disk.starts_with("sd")
+            || disk.len() < 3
+            || disk.len() > 4
+            || !disk[2..].bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return 0;
+        }
+        let disk_sysfs = PathBuf::from(format!("/sys/block/{disk}"));
+        if std::fs::read_to_string(disk_sysfs.join("removable"))
+            .map(|s| s.trim() != "1")
+            .unwrap_or(true)
+        {
+            return 0;
+        }
+        let dev_path = PathBuf::from(format!("/dev/{disk}"));
+        if ensure_dev_node_from_sysfs(&dev_path, &disk_sysfs.join("dev"), SysfsDevKind::Block)
+            .unwrap_or(false)
+        {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true)
+                .custom_flags(O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+            let _ = opts.open(&dev_path);
+        }
+        std::fs::read_to_string(disk_sysfs.join("size"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = disk;
+        0
+    }
+}

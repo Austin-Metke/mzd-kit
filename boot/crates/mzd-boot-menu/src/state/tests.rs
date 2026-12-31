@@ -24,6 +24,7 @@ fn sample_usb(name: &str) -> UsbBundleInfo {
         bundled_mzd_boot_sha256: None,
         bundled_mzd_boot_version: None,
         install_tips: Vec::new(),
+        rootfs_install_error: None,
     }
 }
 
@@ -801,18 +802,38 @@ fn progress_starts_at_zero_and_scratch_issue_and_error_transitions() {
     assert!(st.status_notice.is_none());
 
     // Error screen with can_return_to_menu=true returns to Main on OK or Back
-    let mut err_menu = MenuState::new_error("v0.4.0", ErrorScreenKind::UpdateFailedPreWrite, true);
+    let mut err_menu = MenuState::new_error(
+        "v0.4.0",
+        ErrorScreenKind::UpdateFailedPreWrite {
+            code: "E-UPD-ROOTFS",
+            detail: "missing initramfs.cpio.zst".to_string(),
+        },
+        true,
+    );
     assert_eq!(err_menu.handle_input(MenuInput::OkPress), MenuAction::None);
     assert_eq!(err_menu.screen, Screen::Main { focus: 0 });
 
     // Error screen with can_return_to_menu=false triggers Restart on OK and ignores Back
-    let mut err_reboot =
-        MenuState::new_error("v0.4.0", ErrorScreenKind::RecoverySafeToResume, false);
+    let mut err_reboot = MenuState::new_error(
+        "v0.4.0",
+        ErrorScreenKind::RecoverySafeToResume {
+            code: "E-INS-EXEC",
+            detail: "copy interrupted".to_string(),
+        },
+        false,
+    );
     assert_eq!(err_reboot.handle_input(MenuInput::Back), MenuAction::None);
     assert_eq!(
         err_reboot.handle_input(MenuInput::OkPress),
         MenuAction::Restart
     );
+
+    // sanitize_error_detail strips control chars and bounds length cleanly
+    assert_eq!(
+        sanitize_error_detail("line1\n\t\x1b[31merr\x00  line2"),
+        "line1 [31merr line2"
+    );
+    assert!(sanitize_error_detail(&"x".repeat(400)).len() <= MAX_ERROR_DETAIL_LEN);
 
     // UnsupportedStorage refusal screen exits cleanly on OK or Back with zero writes
     let mut unsup = MenuState::new_error(

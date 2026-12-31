@@ -1,98 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Clean-room `~4 s` Stock-3.0.35 Flash-Helper Initrd Builder (`#53`, Phase 2B).
+//! Clean-room Stock-`3.0.35` Stage 2 Overlay Initrd Builder (`#37 + #38`).
 //!
-//! Enables zero-USB / zero-SD 1-Tap **Uninstall Greenlight** and 1-Tap **Stage-0 Safe USB
-//! Update** directly from Kodo Settings without booting Stock JCI / Opera / systemd and with
-//! **zero proprietary Mazda binaries in git**:
-//!
-//! 1. Reads the user's own `/lib/stock/ffx00-stock.bin` (`3,985,408 B`, sectors `0..=7,783`):
-//!    - `factory_sector0` (`[0..512]`): verified Stock 3.0.35 `TOOB`.
-//!    - Stock 3.0.35 `zImage` (`type=0`) and Stock 3.0.35 `initrd` (`type=1`, gzip-compressed
-//!      SVR4 `newc` CPIO carrying the user's own `ffxos.ko`, `flashfx.ko`, and `ffxblk.ko`).
-//!      *(Empirically verified on `74.00.324A`: Stock's initrd has NO `/bin/sh` or BusyBox;
-//!      therefore `/gl-flash-helper` MUST be a self-contained static ARMv7 musl ELF binary!)*
-//! 2. Builds a deterministic, 4-byte-aligned SVR4 `newc` (`070701`) CPIO overlay with zero path
-//!    collisions against Stock's 55 initrd entries:
-//!    - `/gl-flash-helper` (`0755` static ARMv7 musl `option-a2-ffx00` ELF running as PID 1)
-//!    - `/gl-fh` (`0755` directory)
-//!    - `/gl-fh/factory-sector0.bin` (`0444`, `512 B`)
-//!    - `/gl-fh/action.env` (`0444`, strictly validated `KEY=VALUE` parsed in Rust without a shell)
-//!    - (For `Update` only:) pre-SHA-256-verified `/gl-fh/kernel.dtb` and optional
-//!      `/gl-fh/initramfs.bin` (staged into RAM so unplugging USB mid-update cannot fail!)
-//! 3. Prepends `overlay_cpio || zero_pad(0..3) || stock_initrd`:
-//!    - Linux `3.0.35` `init/initramfs.c` (`unpack_to_rootfs`) unpacks the uncompressed `newc`
-//!      overlay first until `TRAILER!!!`, resets cleanly, and hands the unmodified gzip-compressed
-//!      `stock_initrd` to `gunzip` with **zero trailing bytes** after the gzip stream!
-//!    - Patches Stock's `ATAG_CMDLINE` with `rdinit=/gl-flash-helper` so Stock 3.0.35 executes
-//!      `/gl-flash-helper` directly as PID 1, loads `ffxos.ko -> flashfx.ko -> ffxblk.ko`, runs
-//!      `revert` or Stage-0 `install` in-process, verifies SHA-256 readback, syncs, and reboots
-//!      in `~3–4 s`!
+//! Packs the direct Bone-Stock `74.00.324A` -> Pure-Stock-`3.0.35` Stage 2 initrd combining:
+//! 1. Tiny uncompressed SVR4 `newc` action overlay (`/gl-fh/factory-sector0.bin` +
+//!    `/gl-fh/action.env`)
+//! 2. Verified Stock `3.0.35` `stock_initrd` (carrying the vehicle's own FlashFX modules)
+//! 3. Verified `stage2-overlay.cpio[.gz]` (carrying static ARMv7 musl `/mzd-boot`,
+//!    `/bin/mzd-carrier`, and `/lib/mzd-boot/oc_kexec_jump.ko`)
 
 use crate::kexec_stock::{KexecStockError, MAX_STOCK_INITRD_BYTES};
 use crate::sha256::{Digest, Sha256};
 
-/// Default path to the static ARMv7 musl `option-a2-ffx00` binary inside Phase 2B initramfs.
-pub const DEFAULT_OPTION_A2_BIN_PATH: &str = "/bin/option-a2-ffx00";
-/// Default embedded Stock 3.0.35 `0..=7,783` backup path unpacked by Split-TOOB.
-pub const DEFAULT_EMBEDDED_STOCK_PATH: &str = "/lib/stock/ffx00-stock.bin";
-/// PID-1 executable path invoked via `rdinit=/gl-flash-helper`.
-pub const FLASH_HELPER_INIT_PATH: &str = "/gl-flash-helper";
 /// Stage 2 interactive PID-1 executable path inside `stage2-overlay.cpio[.gz]`.
 pub const STAGE2_INIT_PATH: &str = "/mzd-boot";
 /// Dedicated overlay directory (disjoint from all 55 entries in Stock 3.0.35's initrd).
 pub const FLASH_HELPER_DATA_DIR: &str = "/gl-fh";
-/// Maximum bounded size for `/bin/option-a2-ffx00` (`4 MiB`).
-pub const MAX_OPTION_A2_BIN_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum bounded size for `stage2-overlay.cpio[.gz]` (`12 MiB`).
 pub const MAX_STAGE2_OVERLAY_BYTES: u64 = 12 * 1024 * 1024;
 
 const CPIO_NEWC_HDR_LEN: usize = 110;
 const CPIO_MODE_DIR: u32 = 0o040_755;
 const CPIO_MODE_REG_RO: u32 = 0o100_444;
-const CPIO_MODE_REG_EXEC: u32 = 0o100_755;
-
-/// Requested flash-helper operation inside the `~4 s` Stock 3.0.35 PID-1 helper environment.
-///
-/// Retired legacy Split-TOOB `update` and 3-partition `path-a-install` actions are removed;
-/// installs and updates run exclusively inside Pure-Stock-`3.0.35` Stage 2 (`stage2-menu`).
-#[derive(Debug, Clone)]
-pub enum FlashHelperAction {
-    /// Restore factory Stock 3.0.35 sector 0 (optionally refilling `8,192..44,680` with `0xfe`
-    /// and scrubbing `mmcblk0boot1` back to its recorded factory fill byte).
-    Uninstall {
-        restore_erased_fill: bool,
-        scrub_boot1: bool,
-        os_name: Option<String>,
-    },
-    /// Execute Option 2A full Uninstall (or `MZD_RECOVERY/` resume) back to 0-byte-diff factory
-    /// Stock (Sector 0 first -> tail `0xFE` -> exact 512 B MBR -> full `p1` restore -> `boot1`
-    /// scrub) strictly as Stock 3.0.35 PID 1.
-    PathAUninstall {
-        os_name: Option<String>,
-        scratch_dev: Option<String>,
-    },
-}
-
-/// Inputs to [`build_flash_helper_initrd`].
-#[derive(Debug)]
-pub struct FlashHelperBuildInputs<'a> {
-    pub stock_initrd: &'a [u8],
-    pub factory_sector0: &'a [u8; 512],
-    pub option_a2_bin: &'a [u8],
-    pub action: FlashHelperAction,
-    pub expected_stock_sha256: Option<Digest>,
-}
-
-/// Verified flash-helper initrd + metadata ready for `plan_stock_kexec`.
-#[derive(Debug, Clone)]
-pub struct FlashHelperBuildResult {
-    pub initrd: Vec<u8>,
-    pub overlay_bytes: usize,
-    pub total_bytes: usize,
-    pub initrd_sha256: Digest,
-    pub factory_sector0_sha256: Digest,
-    pub option_a2_sha256: Digest,
-}
 
 const fn align4(n: usize) -> usize {
     (n + 3) & !3
@@ -153,27 +81,6 @@ pub fn validate_factory_sector0_for_helper(sector0: &[u8; 512]) -> Result<(), Ke
     Ok(())
 }
 
-/// Patch Stock 3.0.35's `ATAG_CMDLINE` to launch `/gl-flash-helper` directly as PID 1,
-/// stripping any existing `rdinit=`, `init=`, or `usbcore.authorized_default=` tokens (Stock
-/// 74.00.324A factory `TOOB` sets `usbcore.authorized_default=0`, which blocks USB scratch
-/// drives in PID-1 without `usbmgr`/`udev`) while preserving `console=` / `lpj=` / etc.
-pub fn patch_cmdline_for_flash_helper(stock_cmdline: &str) -> String {
-    let mut tokens: Vec<&str> = stock_cmdline
-        .split_whitespace()
-        .filter(|tok| {
-            !tok.starts_with("rdinit=")
-                && !tok.starts_with("init=")
-                && !tok.starts_with("usbcore.authorized_default=")
-        })
-        .collect();
-    if !tokens.iter().any(|t| t.starts_with("console=")) {
-        tokens.push("console=ttymxc1,115200");
-    }
-    tokens.push("usbcore.authorized_default=1");
-    tokens.push("rdinit=/gl-flash-helper");
-    tokens.join(" ")
-}
-
 fn append_newc_entry(out: &mut Vec<u8>, ino: u32, mode: u32, nlink: u32, name: &str, data: &[u8]) {
     let name_bytes = name.as_bytes();
     let namesize = name_bytes.len() + 1;
@@ -203,126 +110,6 @@ fn append_newc_entry(out: &mut Vec<u8>, ino: u32, mode: u32, nlink: u32, name: &
     out.extend_from_slice(data);
     let data_pad = align4(filesize) - filesize;
     out.resize(out.len() + data_pad, 0);
-}
-
-/// Build the clean-room `~4 s` Stock 3.0.35 flash-helper initrd (`overlay_cpio || pad || stock_initrd`).
-///
-/// Placing the uncompressed `newc` CPIO overlay **before** Stock's gzipped CPIO ensures Linux
-/// `3.0.35` `init/initramfs.c` unpacks `/gl-flash-helper` and `/gl-fh/*`, hits `TRAILER!!!`,
-/// resets cleanly, and hands the exact gzipped `stock_initrd` to `gunzip` with zero trailing bytes.
-pub fn build_flash_helper_initrd(
-    inputs: &FlashHelperBuildInputs<'_>,
-) -> Result<FlashHelperBuildResult, KexecStockError> {
-    if inputs.stock_initrd.len() < 16 {
-        return Err(KexecStockError::InvalidInput(
-            "stock_initrd is empty or too small for flash-helper overlay".to_string(),
-        ));
-    }
-    validate_factory_sector0_for_helper(inputs.factory_sector0)?;
-
-    if inputs.option_a2_bin.len() < 64
-        || inputs.option_a2_bin.len() as u64 > MAX_OPTION_A2_BIN_BYTES
-        || !inputs.option_a2_bin.starts_with(b"\x7fELF")
-    {
-        return Err(KexecStockError::InvalidInput(
-            "option-a2-ffx00 binary must be a valid ELF <= 4 MiB".to_string(),
-        ));
-    }
-    let factory_sector0_sha256 = Sha256::hash_bytes(inputs.factory_sector0);
-    let option_a2_sha256 = Sha256::hash_bytes(inputs.option_a2_bin);
-
-    let mut env_lines = vec![format!(
-        "GL_FH_FACTORY_SECTOR0={FLASH_HELPER_DATA_DIR}/factory-sector0.bin"
-    )];
-    if let Some(stock_sha) = inputs.expected_stock_sha256 {
-        env_lines.push(format!("GL_FH_EXPECTED_STOCK_SHA256={stock_sha}"));
-    }
-
-    match &inputs.action {
-        FlashHelperAction::Uninstall {
-            restore_erased_fill,
-            scrub_boot1,
-            os_name,
-        } => {
-            env_lines.push("GL_FH_ACTION=uninstall".to_string());
-            env_lines.push(format!(
-                "GL_FH_RESTORE_ERASED_FILL={}",
-                usize::from(*restore_erased_fill)
-            ));
-            env_lines.push(format!("GL_FH_SCRUB_BOOT1={}", usize::from(*scrub_boot1)));
-            if let Some(name) = sanitize_stage2_os_name(os_name.as_deref()) {
-                env_lines.push(format!("GL_FH_OS_NAME={name}"));
-            }
-        }
-        FlashHelperAction::PathAUninstall {
-            os_name,
-            scratch_dev,
-        } => {
-            if let Some(dev) = scratch_dev {
-                validate_scratch_dev_hint(dev)?;
-            }
-            env_lines.push("GL_FH_ACTION=path-a-uninstall".to_string());
-            if let Some(name) = sanitize_stage2_os_name(os_name.as_deref()) {
-                env_lines.push(format!("GL_FH_OS_NAME={name}"));
-            }
-            if let Some(dev) = scratch_dev {
-                env_lines.push(format!("GL_FH_SCRATCH_DEV={dev}"));
-            }
-        }
-    }
-    let action_env = format!("{}\n", env_lines.join("\n"));
-
-    let mut overlay = Vec::with_capacity(inputs.option_a2_bin.len() + 4096);
-    let mut ino = 1u32;
-    let mut add = |mode: u32, nlink: u32, name: &str, data: &[u8]| {
-        append_newc_entry(&mut overlay, ino, mode, nlink, name, data);
-        ino = ino.wrapping_add(1);
-    };
-
-    // Static ARMv7 musl `option-a2-ffx00` binary runs directly as PID 1 (`rdinit=/gl-flash-helper`).
-    add(
-        CPIO_MODE_REG_EXEC,
-        1,
-        "gl-flash-helper",
-        inputs.option_a2_bin,
-    );
-    add(CPIO_MODE_DIR, 2, "gl-fh", &[]);
-    add(
-        CPIO_MODE_REG_RO,
-        1,
-        "gl-fh/factory-sector0.bin",
-        inputs.factory_sector0,
-    );
-    add(
-        CPIO_MODE_REG_RO,
-        1,
-        "gl-fh/action.env",
-        action_env.as_bytes(),
-    );
-    append_newc_entry(&mut overlay, 0, 0, 1, "TRAILER!!!", &[]);
-
-    let pad_len = align4(overlay.len()) - overlay.len();
-    let total_bytes = overlay.len() + pad_len + inputs.stock_initrd.len();
-    if total_bytes > MAX_STOCK_INITRD_BYTES {
-        return Err(KexecStockError::InvalidInput(format!(
-            "flash-helper initrd {total_bytes} bytes exceeds max {MAX_STOCK_INITRD_BYTES}"
-        )));
-    }
-
-    let mut initrd = Vec::with_capacity(total_bytes);
-    initrd.extend_from_slice(&overlay);
-    initrd.resize(initrd.len() + pad_len, 0);
-    initrd.extend_from_slice(inputs.stock_initrd);
-
-    let initrd_sha256 = Sha256::hash_bytes(&initrd);
-    Ok(FlashHelperBuildResult {
-        initrd,
-        overlay_bytes: overlay.len(),
-        total_bytes,
-        initrd_sha256,
-        factory_sector0_sha256,
-        option_a2_sha256,
-    })
 }
 
 /// Requested direct Pure-Stock-`3.0.35` Stage 2 overlay action (`#37 + #38`).

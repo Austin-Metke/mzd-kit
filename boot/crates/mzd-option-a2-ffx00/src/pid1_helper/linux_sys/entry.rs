@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Stock `3.0.35` PID-1 clean-room Flash-Helper entry sequence (`run_as_pid1`).
+//! Stock `3.0.35` PID-1 clean-room Stage 2 & Path A entry sequence (`run_as_pid1`).
 
 use super::display_wait::{
     blank_lvds_display_best_effort, enable_usb_hub_power_best_effort,
@@ -8,21 +8,19 @@ use super::display_wait::{
 };
 use super::modules_bringup::{StockModulePlan, load_stock_modules_and_start_vip};
 use super::scratch_ops::execute_pid1_path_a;
-use super::stage2_launch::{
-    Stage2MenuLaunch, run_pid1_stage2_menu, try_usb_reexec_before_stage2_menu,
-};
+use super::stage2_launch::{Stage2MenuLaunch, run_pid1_stage2_menu};
 use super::{
     attach_console, insmod_file, is_mountpoint_active, mount_fs, sync_and_reboot, wait_block_dev,
     wait_char_dev,
 };
 use crate::WriteSafetyAuth;
 use crate::fb_progress::{Fb0ProgressPresenter, FbProgressKind};
-use crate::mzf1::DEFAULT_BOOT1_DEVICE;
 use crate::pid1_helper::{
-    DEFAULT_ACTION_ENV_PATH, FlashHelperConfig, FlashHelperExecReport, USB_REEXEC_SENTINEL_PATH,
-    execute_flash_helper_action, is_usb_reexec_active, load_action_env, needs_mmc_modules,
-    requires_vip_keepalive, resolve_flashfx_module_paths,
+    DEFAULT_ACTION_ENV_PATH, FlashHelperConfig, REEXEC_RESUME_PATH, ReexecResumePlan,
+    USB_REEXEC_SENTINEL_PATH, consume_reexec_resume, is_usb_reexec_active, load_action_env,
+    needs_mmc_modules, requires_vip_keepalive, resolve_flashfx_module_paths,
 };
+use mzd_boot_menu::diag_log::PRE_REEXEC_LOG_PATH;
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::time::Duration;
@@ -42,14 +40,29 @@ fn mount_pid1_pseudo_fs(is_usb_reexec: bool) {
         let _ = mount_fs("none", "/dev", "devtmpfs", 0, "size=8M");
     }
     attach_console();
+    if is_usb_reexec {
+        match mzd_boot_menu::diag_log::restore_ring_from_path_and_unlink(Path::new(
+            PRE_REEXEC_LOG_PATH,
+        )) {
+            Ok(bytes) if bytes > 0 => {
+                mzd_boot_menu::diag_log::log_stdout(&format!(
+                    "STAGE2_REEXEC_RING_RESTORED: bytes={bytes}"
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("STAGE2_REEXEC_RING_RESTORE_WARN: {e}");
+            }
+        }
+    }
     mzd_boot_menu::diag_log::init_session(if is_usb_reexec {
-        "stage2-pid1-usb-reexec"
+        "stage2-pid1-reexec"
     } else {
         "stage2-pid1"
     });
     mzd_boot_menu::diag_log::log_stdout("GL_FLASH_HELPER_START: pid=1");
     if is_usb_reexec {
-        mzd_boot_menu::diag_log::log_stdout("STAGE2_USB_REEXEC_ACTIVE: pid=1");
+        mzd_boot_menu::diag_log::log_stdout("STAGE2_SELF_REEXEC_ACTIVE: pid=1");
     }
 }
 
@@ -80,25 +93,23 @@ fn load_pid1_config_or_reboot() -> FlashHelperConfig {
 fn init_pid1_early_hardware_and_fb(
     cfg: &FlashHelperConfig,
     is_usb_reexec: bool,
+    lvds_already_awake: bool,
     fb_kind: FbProgressKind,
     fb_os_name: &str,
 ) -> Fb0ProgressPresenter {
     let is_stage2_menu = matches!(cfg, FlashHelperConfig::Stage2Menu { .. });
     let is_path_a = matches!(cfg, FlashHelperConfig::PathAUninstall { .. });
-    let need_storage_mods = is_path_a || is_stage2_menu;
 
     if !is_usb_reexec {
         // Match Stock `/init` (`0x8c1c`): trigger deferred platform device init before loading FlashFX.
         let _ = std::fs::write("/proc/deferred_init", b"1");
         set_cpu_performance_governor_best_effort();
-        if need_storage_mods {
-            enable_usb_hub_power_best_effort();
-        }
+        enable_usb_hub_power_best_effort();
         // Blank MAX9259 LVDS backlight (PWM=0) BEFORE opening/unblanking `/dev/fb0` so warm kexec
         // from Stock 74.00.324A (`HdcpModeStatus=1` + 50% backlight) transitions cleanly
         // `Stock -> solid black -> crisp Stage 2 UI` with 0 ms of HDCP confetti snow!
         blank_lvds_display_best_effort();
-    } else {
+    } else if !lvds_already_awake {
         mark_lvds_already_blanked_low();
     }
 
@@ -137,7 +148,7 @@ fn bring_up_pid1_flashfx_or_reboot(
     is_usb_reexec: bool,
     release: &str,
     fb_kind: FbProgressKind,
-    is_stage2_menu: bool,
+    wake_lvds_on_err: bool,
     fb_prog: &mut Fb0ProgressPresenter,
 ) {
     let ffx_path = Path::new("/dev/ffx00");
@@ -155,7 +166,7 @@ fn bring_up_pid1_flashfx_or_reboot(
                 let err_msg = format!("insmod {}: {e}", mpath.display());
                 mzd_boot_menu::diag_log::log_stderr(&format!("GL_FLASH_HELPER_FAIL: {err_msg}"));
                 let copy = crate::fb_progress::classify_pid1_error(fb_kind, &err_msg, false);
-                wait_error_and_reboot(fb_prog, None, &copy, is_stage2_menu);
+                wait_error_and_reboot(fb_prog, None, &copy, wake_lvds_on_err);
             }
             mzd_boot_menu::diag_log::log_stdout(&format!(
                 "GL_FLASH_HELPER_INSMOD_OK: {}",
@@ -173,81 +184,46 @@ fn bring_up_pid1_flashfx_or_reboot(
         let err_msg = "/dev/ffx00 did not appear within 5 s";
         mzd_boot_menu::diag_log::log_stderr(&format!("GL_FLASH_HELPER_FAIL: {err_msg}"));
         let copy = crate::fb_progress::classify_pid1_error(fb_kind, err_msg, false);
-        wait_error_and_reboot(fb_prog, None, &copy, is_stage2_menu);
+        wait_error_and_reboot(fb_prog, None, &copy, wake_lvds_on_err);
     }
 }
 
-fn run_pid1_flash_action(
-    cfg: &FlashHelperConfig,
-    fb_kind: FbProgressKind,
-    fb_os_name: &str,
-    fb_prog: &mut Fb0ProgressPresenter,
-) -> (
-    Result<FlashHelperExecReport, crate::OptionA2Error>,
-    Option<String>,
-    bool,
-) {
-    let ffx_path = Path::new("/dev/ffx00");
-    let auth = WriteSafetyAuth {
-        allow_regular_file: false,
-        human_signoff_and_backup: true,
-        confirmed_device_size: crate::probe_ffx00_size_bytes(ffx_path).ok(),
-    };
-    if matches!(cfg, FlashHelperConfig::PathAUninstall { .. }) {
-        return execute_pid1_path_a(cfg, ffx_path, auth, fb_prog, fb_kind);
-    }
-    if needs_mmc_modules(cfg) {
-        let _ = wait_block_dev(
-            Path::new(DEFAULT_BOOT1_DEVICE),
-            "/sys/block/mmcblk0boot1/dev",
-            20,
-            Duration::from_millis(100),
-        );
-    }
-    fb_prog.present_detailed(&crate::fb_progress::FbProgressSpec {
-        kind: fb_kind,
-        os_name: fb_os_name,
-        transition: None,
-        pct: 48,
-        step_label: match fb_kind {
-            FbProgressKind::Installing => "Installing",
-            FbProgressKind::Upgrading => "Upgrading",
-            FbProgressKind::Uninstalling => "Restoring",
-        },
-        eta_label: None,
-        multi_minute_p1_copy: matches!(
-            cfg,
-            FlashHelperConfig::Uninstall {
-                restore_erased_fill: true,
-                ..
-            }
-        ),
-        done: false,
-        tip: None,
-    });
-    (
-        execute_flash_helper_action(cfg, ffx_path, auth),
-        None,
-        false,
-    )
-}
-
-/// Execute the full Stock 3.0.35 PID-1 clean-room Flash-Helper sequence on Linux.
+/// Execute the full Stock 3.0.35 PID-1 clean-room Stage 2 / Path A sequence on Linux.
 pub fn run_as_pid1() -> ! {
     let raw_args: Vec<String> = std::env::args().collect();
     let is_usb_reexec = is_usb_reexec_active(&raw_args, Path::new(USB_REEXEC_SENTINEL_PATH));
     mount_pid1_pseudo_fs(is_usb_reexec);
 
+    let resume_plan: Option<ReexecResumePlan> = if is_usb_reexec {
+        match consume_reexec_resume(Path::new(REEXEC_RESUME_PATH)) {
+            Ok(plan) => plan,
+            Err(e) => {
+                mzd_boot_menu::diag_log::log_stderr(&format!(
+                    "STAGE2_REEXEC_RESUME_PARSE_WARN: {e}"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let lvds_already_awake = resume_plan.as_ref().is_some_and(|p| p.lvds_awake);
+
     let cfg = load_pid1_config_or_reboot();
     let is_stage2_menu = matches!(&cfg, FlashHelperConfig::Stage2Menu { .. });
     let (fb_kind, fb_os_name) = match &cfg {
-        FlashHelperConfig::Uninstall { os_name, .. }
-        | FlashHelperConfig::PathAUninstall { os_name, .. } => {
+        FlashHelperConfig::PathAUninstall { os_name, .. } => {
             (FbProgressKind::Uninstalling, os_name.as_str())
         }
         FlashHelperConfig::Stage2Menu { .. } => (FbProgressKind::Installing, "mzd-boot"),
     };
-    let mut fb_prog = init_pid1_early_hardware_and_fb(&cfg, is_usb_reexec, fb_kind, fb_os_name);
+    let mut fb_prog = init_pid1_early_hardware_and_fb(
+        &cfg,
+        is_usb_reexec,
+        lvds_already_awake,
+        fb_kind,
+        fb_os_name,
+    );
 
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .ok()
@@ -255,20 +231,18 @@ pub fn run_as_pid1() -> ! {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "3.0.35".to_string());
 
+    let wake_lvds_on_err = is_stage2_menu && !lvds_already_awake;
     bring_up_pid1_flashfx_or_reboot(
         is_usb_reexec,
         &release,
         fb_kind,
-        is_stage2_menu,
+        wake_lvds_on_err,
         &mut fb_prog,
     );
 
     let bringup_plan = StockModulePlan {
         need_mmc: needs_mmc_modules(&cfg),
-        need_storage: matches!(
-            &cfg,
-            FlashHelperConfig::PathAUninstall { .. } | FlashHelperConfig::Stage2Menu { .. }
-        ),
+        need_storage: true,
         need_vip: requires_vip_keepalive(&cfg),
     };
     let vip_guard = match load_stock_modules_and_start_vip(&release, bringup_plan) {
@@ -276,7 +250,7 @@ pub fn run_as_pid1() -> ! {
         Err((maybe_guard, e)) => {
             mzd_boot_menu::diag_log::log_stderr(&format!("GL_FLASH_HELPER_FAIL: {e}"));
             let copy = crate::fb_progress::classify_pid1_error(fb_kind, &e, false);
-            wait_error_and_reboot(&mut fb_prog, maybe_guard, &copy, is_stage2_menu);
+            wait_error_and_reboot(&mut fb_prog, maybe_guard, &copy, wake_lvds_on_err);
         }
     };
 
@@ -291,11 +265,6 @@ pub fn run_as_pid1() -> ! {
         cancel_exits_to_stock,
     } = cfg
     {
-        let (fb_prog, vip_guard) = if !is_usb_reexec {
-            try_usb_reexec_before_stage2_menu(fb_prog, vip_guard, &raw_args)
-        } else {
-            (fb_prog, vip_guard)
-        };
         run_pid1_stage2_menu(
             fb_prog,
             vip_guard,
@@ -308,16 +277,28 @@ pub fn run_as_pid1() -> ! {
                 kexec_module_path,
                 bench_stdin,
                 cancel_exits_to_stock,
+                raw_args,
+                lvds_awake: lvds_already_awake,
+                resume_plan,
             },
         );
     }
 
+    let ffx_path = Path::new("/dev/ffx00");
+    let auth = WriteSafetyAuth {
+        allow_regular_file: false,
+        human_signoff_and_backup: true,
+        confirmed_device_size: crate::probe_ffx00_size_bytes(ffx_path).ok(),
+    };
     let (run_res, scratch_dev_used, recovery_in_progress) =
-        run_pid1_flash_action(&cfg, fb_kind, fb_os_name, &mut fb_prog);
+        execute_pid1_path_a(&cfg, ffx_path, auth, &mut fb_prog, fb_kind);
 
     match run_res {
         Ok(rep) => {
-            println!("GL_FLASH_HELPER_OK: action={} {}", rep.action, rep.detail);
+            mzd_boot_menu::diag_log::log_stdout(&format!(
+                "GL_FLASH_HELPER_OK: action={} {}",
+                rep.action, rep.detail
+            ));
             wait_complete_and_reboot(
                 &mut fb_prog,
                 vip_guard,
@@ -327,7 +308,7 @@ pub fn run_as_pid1() -> ! {
         }
         Err(e) => {
             let err_str = e.to_string();
-            eprintln!("GL_FLASH_HELPER_FAIL: {err_str}");
+            mzd_boot_menu::diag_log::log_stderr(&format!("GL_FLASH_HELPER_FAIL: {err_str}"));
             let copy =
                 crate::fb_progress::classify_pid1_error(fb_kind, &err_str, recovery_in_progress);
             wait_error_and_reboot(&mut fb_prog, vip_guard, &copy, false);

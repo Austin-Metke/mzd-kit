@@ -82,6 +82,7 @@ fn sample_usb_bundle(name: &str, ver: &str) -> UsbBundleInfo {
         bundled_mzd_boot_sha256: None,
         bundled_mzd_boot_version: None,
         install_tips: Vec::new(),
+        rootfs_install_error: None,
     }
 }
 
@@ -138,6 +139,9 @@ impl BootControlStore for InMemoryBootControlStore {
 type ScriptedMenuStep =
     Box<dyn FnMut(&mut MenuState, &mut dyn BootControlStore) -> Stage2MenuRunResult>;
 
+type StagedPrepareResult = Result<UsbBundleInfo, (&'static str, String)>;
+type ResumedUsbPrepareResult = Result<(UsbBundleInfo, PathBuf), (&'static str, String)>;
+
 struct ScriptedStage2Hw {
     storage_state: CmuStorageState,
     steps: VecDeque<ScriptedMenuStep>,
@@ -150,6 +154,15 @@ struct ScriptedStage2Hw {
     boot_stock_result: Result<(), String>,
     rebooted: bool,
     actions_log: Vec<String>,
+    errors_recorded: Vec<(&'static str, String)>,
+    pending_resume: Option<crate::pid1_helper::ReexecResumePlan>,
+    staged_bundle_result: Option<StagedPrepareResult>,
+    resumed_usb_result: Option<ResumedUsbPrepareResult>,
+    reexec_requests_seen: Vec<(
+        crate::pid1_helper::ReexecResumeSource,
+        crate::pid1_helper::ReexecResumeAction,
+    )>,
+    reexec_error: Option<SelfReexecError>,
 }
 
 impl ScriptedStage2Hw {
@@ -172,6 +185,12 @@ impl ScriptedStage2Hw {
             boot_stock_result: Ok(()),
             rebooted: false,
             actions_log: Vec::new(),
+            errors_recorded: Vec::new(),
+            pending_resume: None,
+            staged_bundle_result: None,
+            resumed_usb_result: None,
+            reexec_requests_seen: Vec::new(),
+            reexec_error: None,
         }
     }
 
@@ -250,7 +269,7 @@ impl Stage2HardwareOps for ScriptedStage2Hw {
         if !skip_initial_screen_override {
             state.apply_initial_screen(initial_screen);
         }
-        self.screens_seen.push(state.screen);
+        self.screens_seen.push(state.screen.clone());
         let mut step = self.steps.pop_front().ok_or("no scripted step remaining")?;
         Ok(step(state, store))
     }
@@ -271,9 +290,14 @@ impl Stage2HardwareOps for ScriptedStage2Hw {
         &mut self,
         bundle: &UsbBundleInfo,
         _usb_dev: Option<&Path>,
+        source: OsUpdateSource,
         _store: &mut dyn BootControlStore,
     ) -> Stage2ActionOutcome {
-        self.actions_log.push(format!("os_update:{}", bundle.name));
+        let src_tag = match source {
+            OsUpdateSource::Usb => "os_update",
+            OsUpdateSource::Staged => "staged_update",
+        };
+        self.actions_log.push(format!("{src_tag}:{}", bundle.name));
         self.ab_update_outcome.take().unwrap()
     }
 
@@ -321,6 +345,46 @@ impl Stage2HardwareOps for ScriptedStage2Hw {
         self.rebooted = true;
         self.actions_log.push("reboot".to_string());
         Ok(())
+    }
+
+    fn on_stage2_error(&mut self, code: &'static str, detail: &str, _store: &dyn BootControlStore) {
+        self.errors_recorded.push((code, detail.to_string()));
+    }
+
+    fn take_reexec_resume(&mut self) -> Option<crate::pid1_helper::ReexecResumePlan> {
+        self.pending_resume.take()
+    }
+
+    fn maybe_reexec_from_bundle(
+        &mut self,
+        req: &SelfReexecRequest<'_>,
+    ) -> Result<(), SelfReexecError> {
+        self.reexec_requests_seen.push((req.source, req.action));
+        if let Some(err) = self.reexec_error.take() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn prepare_staged_update_bundle(&mut self) -> Result<UsbBundleInfo, (&'static str, String)> {
+        self.staged_bundle_result.take().unwrap_or_else(|| {
+            Err((
+                error_report::ERR_UPD_STAGED_MISSING,
+                "staged-update bundle not configured".to_string(),
+            ))
+        })
+    }
+
+    fn prepare_resumed_usb_bundle(
+        &mut self,
+        _plan: &crate::pid1_helper::ReexecResumePlan,
+    ) -> Result<(UsbBundleInfo, PathBuf), (&'static str, String)> {
+        self.resumed_usb_result.take().unwrap_or_else(|| {
+            Err((
+                error_report::ERR_UPD_RESUME,
+                "resumed USB bundle not configured".to_string(),
+            ))
+        })
     }
 }
 
@@ -580,21 +644,6 @@ fn stage2_mzb1_empty_store_and_carrier_arg_contracts() {
     );
     assert!(stock_inline_args.contains(&"--cmdline".to_string()));
     assert!(stock_inline_args.contains(&sanitized));
-
-    // P1-4: root-level `rootfs.tar` alongside `boot/cmu-boot.toml` resolves cleanly!
-    let usb_tmp = TempDir::new("ab-root-tar");
-    let usb_boot = usb_tmp.path().join("boot");
-    fs::create_dir_all(&usb_boot).unwrap();
-    let root_tar = usb_tmp.path().join("rootfs.tar");
-    fs::write(&root_tar, b"tar-bytes").unwrap();
-    let mut usb_bundle = sample_usb_bundle("Greenlight", "2.2.0");
-    usb_bundle.bundle_dir = usb_boot.clone();
-    match resolve_bundle_rootfs_source(&usb_boot, &usb_bundle, None)
-        .expect("resolve root-level rootfs.tar from boot/ bundle_dir")
-    {
-        crate::path_a::RootfsSource::TarFile { path, .. } => assert_eq!(path, root_tar),
-        other => panic!("expected root-level TarFile, got {other:?}"),
-    }
 }
 
 #[test]
@@ -893,13 +942,18 @@ fn stage2_low_battery_guard_refuses_below_11v_and_allows_at_or_above_11v() {
         .expect("low battery session");
     assert_eq!(exit, Stage2ExitReason::RestartRequested);
     assert_eq!(hw.actions_log, vec!["reboot"]); // execute_first_time_install NEVER ran!
-    assert_eq!(
+    assert!(matches!(
         hw.screens_seen.last(),
-        Some(&Screen::Error {
-            kind: ErrorScreenKind::LowBatteryPreWrite,
+        Some(Screen::Error {
+            kind: ErrorScreenKind::LowBatteryPreWrite {
+                code: error_report::ERR_BATT_LOW,
+                ..
+            },
             can_return_to_menu: false,
         })
-    );
+    ));
+    assert_eq!(hw.errors_recorded.len(), 1);
+    assert_eq!(hw.errors_recorded[0].0, error_report::ERR_BATT_LOW);
 
     // 2. Installed car Restore Factory with 10,999 mV refuses -> Back to Menu -> Boot Stock!
     let mut store_rst =
@@ -931,13 +985,18 @@ fn stage2_low_battery_guard_refuses_below_11v_and_allows_at_or_above_11v() {
         .expect("low battery restore refusal");
     assert_eq!(exit_rst, Stage2ExitReason::BootedStock);
     assert_eq!(hw_rst.actions_log, vec!["boot_stock"]);
-    assert_eq!(
+    assert!(matches!(
         hw_rst.screens_seen[1],
         Screen::Error {
-            kind: ErrorScreenKind::LowBatteryPreWrite,
+            kind: ErrorScreenKind::LowBatteryPreWrite {
+                code: error_report::ERR_BATT_LOW,
+                ..
+            },
             can_return_to_menu: true,
         }
-    );
+    ));
+    assert_eq!(hw_rst.errors_recorded.len(), 1);
+    assert_eq!(hw_rst.errors_recorded[0].0, error_report::ERR_BATT_LOW);
 }
 
 #[test]
@@ -1197,8 +1256,8 @@ fn stage2_os_swap_uses_install_complete_not_update_complete() {
 }
 
 #[test]
-fn resolve_bundle_rootfs_source_priority_unified_fallback_and_single_stick_rebase() {
-    let tmp = TempDir::new("resolve-rootfs-fallback");
+fn resolve_bundle_rootfs_source_unified_initramfs_rebase_and_symlink_rejection() {
+    let tmp = TempDir::new("resolve-rootfs-unified");
     let ro_root = tmp.path().join("ro-usb/boot");
     let rw_root = tmp.path().join("rw-scratch/boot");
     fs::create_dir_all(&ro_root).unwrap();
@@ -1209,75 +1268,42 @@ fn resolve_bundle_rootfs_source_priority_unified_fallback_and_single_stick_rebas
     fs::write(&rw_ir, b"\x28\xb5\x2f\xfdFAKE_ZST").unwrap();
 
     let ir_sha = "1".repeat(64);
-    let tar_sha = "2".repeat(64);
     let mut bundle = sample_usb_bundle("Greenlight", "2.0.0");
     bundle.bundle_dir = ro_root.clone();
     bundle.initramfs_path = Some(ro_root.join(ir_name));
     bundle.initramfs_sha256 = Some(ir_sha.clone());
     bundle.rootfs_tar_sha256 = None;
 
-    // 1. Neither rootfs.tar nor rootfs/ exists -> falls back to unified InitramfsCpioZst AND
-    //    re-bases `bundle.initramfs_path` onto `rw_root` (single-stick RO -> RW remount!).
-    match resolve_bundle_rootfs_source(
-        &rw_root,
-        &bundle,
-        Some(tmp.path().join("rw-scratch").as_path()),
-    )
-    .expect("unified initramfs fallback with single-stick rebase")
+    // 1. Unified InitramfsCpioZst re-bases `bundle.initramfs_path` onto `rw_root` cleanly!
+    match resolve_bundle_rootfs_source(&rw_root, &bundle)
+        .expect("unified initramfs with single-stick rebase")
     {
         crate::path_a::RootfsSource::InitramfsCpioZst {
             path,
             expected_sha256,
         } => {
             assert_eq!(path, rw_ir);
-            assert_eq!(expected_sha256.map(|d| d.to_string()), Some(ir_sha.clone()));
+            assert_eq!(expected_sha256.map(|d| d.to_string()), Some(ir_sha));
         }
-        other => panic!("expected InitramfsCpioZst, got {other:?}"),
     }
 
-    // 2. Adding `rootfs/` takes precedence over unified initramfs fallback.
-    let rf_dir = rw_root.join("rootfs");
-    fs::create_dir_all(&rf_dir).unwrap();
-    match resolve_bundle_rootfs_source(&rw_root, &bundle, None).expect("rootfs/ dir priority") {
-        crate::path_a::RootfsSource::Directory(p) => assert_eq!(p, rf_dir),
-        other => panic!("expected Directory, got {other:?}"),
-    }
+    // 2. Legacy rootfs.tar or rootfs/ without valid initramfs is retired (must not silently fall back).
+    fs::write(rw_root.join("rootfs.tar"), b"legacy-tar").unwrap();
+    fs::create_dir_all(rw_root.join("rootfs")).unwrap();
+    bundle.initramfs_path = None;
+    assert!(
+        resolve_bundle_rootfs_source(&rw_root, &bundle).is_err(),
+        "retired rootfs.tar / rootfs/ without initramfs must fail closed"
+    );
 
-    // 3. Adding legacy `rootfs.tar` takes precedence over both `rootfs/` and initramfs, and uses
-    //    strictly `bundle.rootfs_tar_sha256` (never conflated with `initramfs_sha256`).
-    let rf_tar = rw_root.join("rootfs.tar");
-    fs::write(&rf_tar, b"legacy-tar").unwrap();
-    match resolve_bundle_rootfs_source(&rw_root, &bundle, None).expect("unhashed rootfs.tar") {
-        crate::path_a::RootfsSource::TarFile {
-            path,
-            expected_sha256,
-        } => {
-            assert_eq!(path, rf_tar);
-            assert_eq!(expected_sha256, None);
-        }
-        other => panic!("expected TarFile, got {other:?}"),
-    }
-    bundle.rootfs_tar_sha256 = Some(tar_sha.clone());
-    match resolve_bundle_rootfs_source(&rw_root, &bundle, None).expect("hashed rootfs.tar") {
-        crate::path_a::RootfsSource::TarFile {
-            path,
-            expected_sha256,
-        } => {
-            assert_eq!(path, rf_tar);
-            assert_eq!(expected_sha256.map(|d| d.to_string()), Some(tar_sha));
-        }
-        other => panic!("expected TarFile with rootfs_tar_sha256, got {other:?}"),
-    }
-
-    // 4. Symlinked unified initramfs MUST be rejected fail-closed.
-    fs::remove_file(&rf_tar).unwrap();
-    fs::remove_dir_all(&rf_dir).unwrap();
+    // 3. Symlinked unified initramfs MUST be rejected fail-closed.
+    bundle.initramfs_path = Some(ro_root.join(ir_name));
     fs::remove_file(&rw_ir).unwrap();
     let real_target = tmp.path().join("outside.cpio.zst");
     fs::write(&real_target, b"\x28\xb5\x2f\xfdOUTSIDE").unwrap();
     std::os::unix::fs::symlink(&real_target, &rw_ir).unwrap();
     assert!(
-        resolve_bundle_rootfs_source(&rw_root, &bundle, None).is_err(),
+        resolve_bundle_rootfs_source(&rw_root, &bundle).is_err(),
         "symlinked unified initramfs must fail closed"
     );
 }
@@ -1301,10 +1327,10 @@ fn resolve_bundle_rootfs_source_rejects_live_only_gzip_and_lz4_initramfs() {
         bundle.bundle_dir = root.clone();
         bundle.initramfs_path = Some(ir);
         bundle.rootfs_tar_sha256 = None;
-        let err = resolve_bundle_rootfs_source(&root, &bundle, None)
+        let err = resolve_bundle_rootfs_source(&root, &bundle)
             .expect_err("non-extractable live-only initramfs must fail closed");
         assert!(
-            err.contains("extractable zstd or SVR4 newc CPIO"),
+            err.contains("requires zstd (.cpio.zst) or newc CPIO"),
             "unexpected error for {name}: {err}"
         );
     }
@@ -1315,10 +1341,256 @@ fn resolve_bundle_rootfs_source_rejects_live_only_gzip_and_lz4_initramfs() {
     bundle_newc.bundle_dir = root.clone();
     bundle_newc.initramfs_path = Some(newc_ir.clone());
     bundle_newc.rootfs_tar_sha256 = None;
-    match resolve_bundle_rootfs_source(&root, &bundle_newc, None)
+    match resolve_bundle_rootfs_source(&root, &bundle_newc)
         .expect("SVR4 newc initramfs must be accepted")
     {
         crate::path_a::RootfsSource::InitramfsCpioZst { path, .. } => assert_eq!(path, newc_ir),
-        other => panic!("expected InitramfsCpioZst, got {other:?}"),
     }
+}
+
+#[test]
+fn stage2_apply_staged_update_happy_path_and_missing_error_and_resume() {
+    use crate::pid1_helper::{ReexecResumeAction, ReexecResumePlan, ReexecResumeSource};
+
+    // 1. next-action = apply-staged-update happy path: verifies staged bundle, checks self-reexec,
+    //    runs execute_os_update(OsUpdateSource::Staged), enters ActionComplete(Update) -> Restart!
+    let mut store =
+        InMemoryBootControlStore::with_state(sample_installed_snapshot("Greenlight", "2.0.0", 0));
+    store.next_action = Some(Stage2BootIntent::ApplyStagedUpdate);
+    let mut hw = ScriptedStage2Hw::new();
+    hw.staged_bundle_result = Some(Ok(sample_usb_bundle("Greenlight", "2.1.0")));
+    hw.push_inputs(vec![MenuInput::OkPress], None, None);
+
+    let exit = run_stage2_session(&Stage2SessionConfig::default(), &mut store, &mut hw).unwrap();
+    assert_eq!(exit, Stage2ExitReason::RestartRequested);
+    assert_eq!(hw.actions_log, vec!["staged_update:Greenlight", "reboot"]);
+    assert_eq!(
+        hw.reexec_requests_seen,
+        vec![(ReexecResumeSource::Staged, ReexecResumeAction::Update)]
+    );
+    assert!(matches!(
+        hw.screens_seen.first(),
+        Some(Screen::ActionComplete {
+            kind: CompleteKind::Update,
+            ..
+        })
+    ));
+
+    // 2. Missing/corrupt staged update invokes on_stage2_error and shows E-UPD-STAGED-MISSING!
+    let mut store_miss =
+        InMemoryBootControlStore::with_state(sample_installed_snapshot("Greenlight", "2.0.0", 0));
+    store_miss.next_action = Some(Stage2BootIntent::ApplyStagedUpdate);
+    let mut hw_miss = ScriptedStage2Hw::new();
+    hw_miss.staged_bundle_result = Some(Err((
+        error_report::ERR_UPD_STAGED_MISSING,
+        "staged update directory missing".to_string(),
+    )));
+    hw_miss.push_inputs(
+        vec![
+            MenuInput::OkPress,  // Error -> Main
+            MenuInput::RotateCw, // focus=1 Boot Mazda Connect
+            MenuInput::OkPress,
+        ],
+        None,
+        None,
+    );
+    let exit_miss = run_stage2_session(
+        &Stage2SessionConfig::default(),
+        &mut store_miss,
+        &mut hw_miss,
+    )
+    .unwrap();
+    assert_eq!(exit_miss, Stage2ExitReason::BootedStock);
+    assert_eq!(hw_miss.errors_recorded.len(), 1);
+    assert_eq!(
+        hw_miss.errors_recorded[0].0,
+        error_report::ERR_UPD_STAGED_MISSING
+    );
+    assert!(matches!(
+        &hw_miss.screens_seen[0],
+        Screen::Error {
+            kind: ErrorScreenKind::UpdateFailedPreWrite {
+                code: error_report::ERR_UPD_STAGED_MISSING,
+                detail,
+            },
+            can_return_to_menu: true,
+        } if detail.contains("missing")
+    ));
+
+    // 3. Upfront rootfs_install_error refuses before execute_os_update with E-UPD-ROOTFS!
+    let mut store_rf =
+        InMemoryBootControlStore::with_state(sample_installed_snapshot("Greenlight", "2.0.0", 0));
+    store_rf.next_action = Some(Stage2BootIntent::ApplyStagedUpdate);
+    let mut hw_rf = ScriptedStage2Hw::new();
+    let mut bad_bundle = sample_usb_bundle("Greenlight", "2.1.0");
+    bad_bundle.rootfs_install_error = Some("bundle initramfs is gzip".to_string());
+    hw_rf.staged_bundle_result = Some(Ok(bad_bundle));
+    hw_rf.push_inputs(
+        vec![MenuInput::OkPress, MenuInput::RotateCw, MenuInput::OkPress],
+        None,
+        None,
+    );
+    let _ = run_stage2_session(&Stage2SessionConfig::default(), &mut store_rf, &mut hw_rf).unwrap();
+    assert_eq!(hw_rf.actions_log, vec!["boot_stock"]);
+    assert_eq!(hw_rf.errors_recorded[0].0, error_report::ERR_UPD_ROOTFS);
+
+    // 4. Event-driven USB self-reexec resume executes confirmed update immediately without re-prompting!
+    let mut store_res =
+        InMemoryBootControlStore::with_state(sample_installed_snapshot("Greenlight", "2.0.0", 0));
+    let mut hw_res = ScriptedStage2Hw::new();
+    hw_res.pending_resume = Some(ReexecResumePlan {
+        source: ReexecResumeSource::Usb,
+        dev: Some("/dev/sda1".to_string()),
+        bundle_rel: "boot".to_string(),
+        action: ReexecResumeAction::Update,
+        scratch_dev: None,
+        lvds_awake: true,
+    });
+    hw_res.resumed_usb_result = Some(Ok((
+        sample_usb_bundle("Greenlight", "2.2.0"),
+        PathBuf::from("/dev/sda1"),
+    )));
+    hw_res.push_inputs(vec![MenuInput::OkPress], None, None);
+    let exit_res =
+        run_stage2_session(&Stage2SessionConfig::default(), &mut store_res, &mut hw_res).unwrap();
+    assert_eq!(exit_res, Stage2ExitReason::RestartRequested);
+    assert_eq!(hw_res.actions_log, vec!["os_update:Greenlight", "reboot"]);
+
+    // 5. Mzb1BootControlStore prioritizes next-action = apply-staged-update over MZB1 BootMenu!
+    let tmp = TempDir::new("mzb1-staged-intent");
+    let data_root = tmp.path().join("p4");
+    fs::create_dir_all(data_root.join("mzd-boot")).unwrap();
+    let boot1 = tmp.path().join("boot1.img");
+    fs::write(&boot1, vec![0u8; 1024 * 1024]).unwrap();
+    let mut mzb_store = Mzb1BootControlStore::new(&data_root, Some(boot1), None, true, false);
+    mzb_store
+        .write_mzb1_block(&Mzb1ControlBlock {
+            seq: 1,
+            next_action: Mzb1NextAction::BootMenu,
+            ..Mzb1ControlBlock::default()
+        })
+        .unwrap();
+    fs::write(
+        data_root.join(NEXT_ACTION_REL_PATH),
+        "apply-staged-update\n",
+    )
+    .unwrap();
+    assert_eq!(
+        mzb_store.consume_next_action(),
+        Some(Stage2BootIntent::ApplyStagedUpdate)
+    );
+    assert!(!data_root.join(NEXT_ACTION_REL_PATH).exists());
+}
+
+#[test]
+fn stage2_boot_subdir_install_resume_journal_and_reexec_install_action_route_to_first_install() {
+    use crate::pid1_helper::{ReexecResumeAction, ReexecResumePlan, ReexecResumeSource};
+    use mzd_boot_layout::recovery::{
+        RECOVERY_DIR_NAME, RECOVERY_JOURNAL_FILE, RecoveryJournal, RecoveryOperation,
+        RecoveryStage, save_recovery_journal_atomic,
+    };
+
+    // 1. Standard mzd-pack layout: `<usb_root>/boot/cmu-boot.toml` + `<usb_root>/MZD_RECOVERY/journal.toml`
+    //    resuming after InstallP3Populated (where p4 os/meta.toml exists so is_first_time_install == false!).
+    let tmp = TempDir::new("stage2-boot-subdir-resume");
+    let usb_root = tmp.path().join("usb");
+    let boot_dir = usb_root.join("boot");
+    let rec_dir = usb_root.join(RECOVERY_DIR_NAME);
+    fs::create_dir_all(&boot_dir).unwrap();
+    fs::create_dir_all(&rec_dir).unwrap();
+    let mut journal = RecoveryJournal::new(RecoveryOperation::Install, "Greenlight");
+    journal.stage = RecoveryStage::InstallP3Populated;
+    journal.p1_tar_sha256 = Some("a".repeat(64));
+    journal.p1_tree_sha256 = Some("b".repeat(64));
+    journal.mbr_factory_sha256 = Some("c".repeat(64));
+    journal.ffx00_sector0_sha256 = Some("d".repeat(64));
+    save_recovery_journal_atomic(&rec_dir.join(RECOVERY_JOURNAL_FILE), &journal).unwrap();
+
+    let mut store =
+        InMemoryBootControlStore::with_state(sample_installed_snapshot("Greenlight", "2.0.0", 0));
+    let mut bundle = sample_usb_bundle("Greenlight", "2.0.0");
+    bundle.bundle_dir = boot_dir.clone();
+
+    let mut hw = ScriptedStage2Hw::new();
+    hw.steps.push_back(Box::new({
+        let bundle = bundle.clone();
+        move |state, _store| {
+            // Confirm `state.is_first_time_install` is false (p4 already has os/meta.toml!).
+            assert!(!state.is_first_time_install);
+            state.usb = Some(bundle.clone());
+            Stage2MenuRunResult {
+                action: MenuAction::InstallUsb(Box::new(bundle.clone())),
+                usb_dev: Some(PathBuf::from("/dev/sda1")),
+                scratch_dev: Some(PathBuf::from("/dev/sda1")),
+                recovered_stock_toob: None,
+                last_battery_mv: Some(12_400),
+            }
+        }
+    }));
+    hw.push_inputs(vec![MenuInput::OkPress], None, None);
+
+    let exit = run_stage2_session(&Stage2SessionConfig::default(), &mut store, &mut hw).unwrap();
+    assert_eq!(exit, Stage2ExitReason::RestartRequested);
+    assert_eq!(hw.actions_log, vec!["first_install:Greenlight", "reboot"]);
+    assert_eq!(
+        hw.reexec_requests_seen,
+        vec![(ReexecResumeSource::Usb, ReexecResumeAction::Install)]
+    );
+
+    // 2. Post-reexec resume MUST honor plan.action == Install even when is_first_time_install == false
+    //    and no local journal file is visible on host disk.
+    let mut store_res =
+        InMemoryBootControlStore::with_state(sample_installed_snapshot("Greenlight", "2.0.0", 0));
+    let mut hw_res = ScriptedStage2Hw::new();
+    hw_res.pending_resume = Some(ReexecResumePlan {
+        source: ReexecResumeSource::Usb,
+        dev: Some("/dev/sda1".to_string()),
+        bundle_rel: "boot".to_string(),
+        action: ReexecResumeAction::Install,
+        scratch_dev: Some("/dev/sda1".to_string()),
+        lvds_awake: false,
+    });
+    hw_res.resumed_usb_result = Some(Ok((
+        sample_usb_bundle("Greenlight", "2.0.0"),
+        PathBuf::from("/dev/sda1"),
+    )));
+    hw_res.push_inputs(vec![MenuInput::OkPress], None, None);
+    let exit_res =
+        run_stage2_session(&Stage2SessionConfig::default(), &mut store_res, &mut hw_res).unwrap();
+    assert_eq!(exit_res, Stage2ExitReason::RestartRequested);
+    assert_eq!(
+        hw_res.actions_log,
+        vec!["first_install:Greenlight", "reboot"]
+    );
+
+    // 3. Fatal SelfReexecError (e.g. execve + USB RO remount failure) MUST enter Screen::Error
+    //    and NEVER fall through to execute_os_update against an unmounted directory!
+    let mut store_fat =
+        InMemoryBootControlStore::with_state(sample_installed_snapshot("Greenlight", "2.0.0", 0));
+    let mut hw_fat = ScriptedStage2Hw::new();
+    hw_fat.reexec_error = Some(SelfReexecError::Fatal {
+        code: error_report::ERR_UPD_RESUME,
+        detail: "USB RO remount failed after execve error".to_string(),
+    });
+    hw_fat.steps.push_back(Box::new(|state, _| {
+        let b = sample_usb_bundle("Greenlight", "2.1.0");
+        state.usb = Some(b.clone());
+        Stage2MenuRunResult {
+            action: MenuAction::InstallUsb(Box::new(b)),
+            usb_dev: Some(PathBuf::from("/dev/sda1")),
+            scratch_dev: None,
+            recovered_stock_toob: None,
+            last_battery_mv: Some(12_400),
+        }
+    }));
+    hw_fat.push_inputs(
+        vec![MenuInput::OkPress, MenuInput::RotateCw, MenuInput::OkPress],
+        None,
+        None,
+    );
+    let exit_fat =
+        run_stage2_session(&Stage2SessionConfig::default(), &mut store_fat, &mut hw_fat).unwrap();
+    assert_eq!(exit_fat, Stage2ExitReason::BootedStock);
+    assert_eq!(hw_fat.actions_log, vec!["boot_stock"]);
+    assert_eq!(hw_fat.errors_recorded[0].0, error_report::ERR_UPD_RESUME);
 }

@@ -85,7 +85,7 @@ fn configure_lvds_uart_tx_only(tty: &File) {
 /// touch RX!). Mirrors `mzd-boot`'s silicon-proven warm-kexec settle + retry so direct
 /// `mzd_boot.stock_pid1=1` / Stage 2 from running Stock `74.00.324A` (`HdcpModeStatus = 1`)
 /// hardware-resets MAX9259 out of Stock's HDCP cipher latch and never exhibits HDCP snow.
-pub(in crate::pid1_helper) fn wake_lvds_display_best_effort() {
+pub(crate) fn wake_lvds_display_best_effort() {
     let was_held_low = LVDS_PWRDWN_HELD_LOW.swap(false, Ordering::Relaxed);
     if !was_held_low {
         if let Err(e) = set_lvds_pwrdwn_gpio(false) {
@@ -234,7 +234,7 @@ fn scratch_disk_sysfs_path(dev_path: &str) -> Option<PathBuf> {
     }
 }
 
-pub(super) fn stop_vip_and_log(vip_guard: Option<VipKeepaliveGuard>) {
+pub(crate) fn stop_vip_and_log(vip_guard: Option<VipKeepaliveGuard>) {
     if let Some(guard) = vip_guard {
         let stats = guard.stop_and_join();
         mzd_boot_menu::diag_log::log_stdout(&format!(
@@ -411,6 +411,9 @@ pub(in crate::pid1_helper) fn wait_error_and_reboot(
     copy: &crate::fb_progress::FbErrorCopy,
     wake_lvds_after_blit: bool,
 ) -> ! {
+    // Flush buffered diagnostics immediately upon entering an early PID-1 error screen so logs
+    // survive even if the user turns off the car without pressing OK to reboot.
+    mzd_boot_menu::diag_log::flush_final_before_reboot_best_effort(None);
     // Always blit the error frame BEFORE waking MAX9259 LVDS (with 120 ms IPU1/LDB clock
     // settle) so Stage 2 early errors never flash unblitted framebuffer garbage or HDCP snow!
     fb_prog.present_error(copy);

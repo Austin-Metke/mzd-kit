@@ -17,12 +17,11 @@ pub(crate) use persist_mount::*;
 pub(crate) use reboot::*;
 pub(crate) use wifi_ap::*;
 
-use crate::boot_prompt::detect_installed_os_name;
-use mzd_protocol::{UsbUpdateMode, ENV_DRM_DEVICE};
+use mzd_protocol::UsbUpdateMode;
 use mzdd_core::engine::UsbUpdateRequest;
 use mzdd_core::power::verify_stock_backup;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub(crate) const BOOT_MENU_RAN_MARKER: &str = "/run/mzd-boot/menu-ran";
@@ -113,25 +112,21 @@ pub(crate) fn cmdline_has_live_usb(cmdline: &str) -> bool {
         .any(|tok| tok == "mzd_boot.live_usb=1")
 }
 
-pub(crate) fn build_boot_menu_args(
-    stock_backup: &Path,
-    installed_name: Option<&str>,
-    drm_device: Option<&Path>,
-) -> Vec<String> {
-    let mut args = vec![
-        "menu".to_owned(),
-        "--stock-toob".to_owned(),
-        stock_backup.to_string_lossy().into_owned(),
-    ];
-    if let Some(name) = installed_name.map(str::trim).filter(|s| !s.is_empty()) {
-        args.push("--installed-name".to_owned());
-        args.push(name.to_owned());
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BootMenuPlan {
+    PathANextAction,
+    LiveUsbHardwareRestart,
+    Unavailable,
+}
+
+pub(crate) fn choose_boot_menu_plan(path_a_available: bool, live_usb: bool) -> BootMenuPlan {
+    if path_a_available {
+        BootMenuPlan::PathANextAction
+    } else if live_usb {
+        BootMenuPlan::LiveUsbHardwareRestart
+    } else {
+        BootMenuPlan::Unavailable
     }
-    if let Some(dev) = drm_device {
-        args.push("--drm-device".to_owned());
-        args.push(dev.to_string_lossy().into_owned());
-    }
-    args
 }
 
 pub(crate) fn build_usb_try_args(bundle_dir: &str, stock_backup: Option<&Path>) -> Vec<String> {
@@ -151,42 +146,48 @@ pub(crate) fn build_usb_try_args(bundle_dir: &str, stock_backup: Option<&Path>) 
 }
 
 pub(crate) fn invoke_boot_menu<F: FnMut()>(
-    stock_backup: &Path,
+    live_usb: bool,
     flight: &mut mzdd_core::flight::FlightRecorder,
     now_ms: u64,
-    before_reboot: F,
+    mut before_reboot: F,
 ) {
-    if path_a_p4_has_os_meta() {
-        if let Err(e) = request_path_a_next_action("menu", flight, now_ms, before_reboot) {
-            eprintln!("mzdd: Path A boot menu handoff failed (refusing inline fallback): {e}");
-            flight.record(
-                now_ms,
-                "lifecycle",
-                &format!("reboot_handoff menu failed ({e})"),
+    let p4_available = path_a_p4_has_os_meta();
+    match choose_boot_menu_plan(p4_available, live_usb) {
+        BootMenuPlan::PathANextAction => {
+            if let Err(e) = request_path_a_next_action("menu", flight, now_ms, &mut before_reboot) {
+                eprintln!("mzdd: Path A boot menu handoff failed: {e}");
+                flight.record(
+                    now_ms,
+                    "lifecycle",
+                    &format!("reboot_handoff menu failed ({e})"),
+                );
+            }
+        }
+        BootMenuPlan::LiveUsbHardwareRestart => {
+            eprintln!(
+                "mzdd: boot menu via Live-USB Try hardware restart (Bone-Stock /dev/ffx00; interactive Linux 7 menu retired)"
             );
+            flight.record(now_ms, "lifecycle", "boot_menu: live_usb hardware restart");
+            if let Err(e) = prepare_and_hardware_reboot(
+                "live-usb-boot-menu-exit",
+                flight,
+                now_ms,
+                &mut before_reboot,
+            ) {
+                eprintln!("mzdd: Live-USB boot-menu hardware restart failed: {e}");
+                flight.record(
+                    now_ms,
+                    "lifecycle",
+                    &format!("boot_menu: live_usb restart failed ({e})"),
+                );
+            }
         }
-        return;
-    }
-    if let Some(parent) = Path::new(BOOT_MENU_RAN_MARKER).parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            eprintln!("mzdd: failed to create parent dir for {BOOT_MENU_RAN_MARKER}: {e}");
+        BootMenuPlan::Unavailable => {
+            eprintln!(
+                "mzdd: boot menu unavailable (no Two-Stage /dev/mmcblk0p4 and live_usb=false; interactive Linux 7 menu retired)"
+            );
+            flight.record(now_ms, "lifecycle", "boot_menu: unavailable");
         }
-    }
-    if let Err(e) = std::fs::write(BOOT_MENU_RAN_MARKER, b"1\n") {
-        eprintln!("mzdd: failed to write {BOOT_MENU_RAN_MARKER}: {e}");
-    }
-    let installed = detect_installed_os_name();
-    let drm_device = std::env::var_os(ENV_DRM_DEVICE)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    let args = build_boot_menu_args(stock_backup, installed.as_deref(), drm_device.as_deref());
-    if let Err(e) = spawn_and_wait_logged(MZD_BOOT_BIN, &args) {
-        eprintln!("mzdd: WARNING: inline mzd-boot menu invocation failed: {e}");
-        flight.record(
-            now_ms,
-            "lifecycle",
-            &format!("inline mzd-boot menu failed ({e})"),
-        );
     }
 }
 

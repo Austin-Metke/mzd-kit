@@ -42,26 +42,6 @@ fn spawn_and_wait_logged_reports_success_missing_and_stderr_failure() {
 #[test]
 fn lifecycle_cli_builders_match_frozen_mzd_boot_and_carrier_contract() {
     let backup = Path::new("/lib/stock/ffx00-stock.bin");
-    assert_eq!(
-        build_boot_menu_args(
-            backup,
-            Some("Greenlight 0.4.0"),
-            Some(Path::new("/dev/dri/card1"))
-        ),
-        vec![
-            "menu",
-            "--stock-toob",
-            "/lib/stock/ffx00-stock.bin",
-            "--installed-name",
-            "Greenlight 0.4.0",
-            "--drm-device",
-            "/dev/dri/card1",
-        ]
-    );
-    assert_eq!(
-        build_boot_menu_args(backup, None, None),
-        vec!["menu", "--stock-toob", "/lib/stock/ffx00-stock.bin"]
-    );
     assert!(cmdline_requests_skip_menu(
         "console=ttymxc0,115200 mzd_boot.skip_menu=1 quiet"
     ));
@@ -104,6 +84,10 @@ fn path_a_next_action_validation_and_atomic_write_guards() {
     assert_eq!(
         validate_path_a_next_action("confirm-restore").unwrap(),
         "confirm-restore"
+    );
+    assert_eq!(
+        validate_path_a_next_action("apply-staged-update").unwrap(),
+        "apply-staged-update"
     );
     assert_eq!(
         validate_path_a_next_action("boot-stock").unwrap(),
@@ -188,6 +172,22 @@ fn cmdline_live_usb_and_reboot_stock_plan_cover_all_boot_modes() {
     assert_eq!(
         choose_reboot_stock_plan(false, false),
         RebootStockPlan::Unavailable
+    );
+    assert_eq!(
+        choose_boot_menu_plan(true, true),
+        BootMenuPlan::PathANextAction
+    );
+    assert_eq!(
+        choose_boot_menu_plan(true, false),
+        BootMenuPlan::PathANextAction
+    );
+    assert_eq!(
+        choose_boot_menu_plan(false, true),
+        BootMenuPlan::LiveUsbHardwareRestart
+    );
+    assert_eq!(
+        choose_boot_menu_plan(false, false),
+        BootMenuPlan::Unavailable
     );
 
     // `path_a_p4_root_has_os_meta` returns true ONLY for regular non-symlink
@@ -379,6 +379,13 @@ fn two_stage_p4_device_selection_and_mzb1_handoff_plan_are_exact() {
             write_data_file_action: Some("confirm-restore"),
         }
     );
+    assert_eq!(
+        plan_mzb1_next_action("apply-staged-update").unwrap(),
+        Mzb1HandoffPlan {
+            mzb1_action: "boot-menu",
+            write_data_file_action: Some("apply-staged-update"),
+        }
+    );
     assert!(plan_mzb1_next_action("bogus").is_err());
     assert!(proc_mounts_has_ext4_rw(
         "/dev/mmcblk0p4 /mnt/p3-persist ext4 rw,nosuid,nodev,noexec,noatime,commit=1 0 0\n",
@@ -395,6 +402,8 @@ fn two_stage_p4_device_selection_and_mzb1_handoff_plan_are_exact() {
     );
     assert_eq!(hook_calls, 0);
     invoke_reboot_stock(false, &mut flight, 1_000, || hook_calls += 1);
+    assert_eq!(hook_calls, 0);
+    invoke_boot_menu(false, &mut flight, 1_500, || hook_calls += 1);
     assert_eq!(hook_calls, 0);
 }
 

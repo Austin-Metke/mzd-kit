@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `mzd-boot mzb1` (`mmcblk0boot1` dual-sector boot control block) and retired `boot-state` CLI.
+//! `mzd-boot mzb1` (`mmcblk0boot1` dual-sector boot control block) CLI.
 
 #![forbid(unsafe_code)]
 
@@ -10,37 +10,7 @@ use mzd_boot_layout::mzb1_io::{
 };
 use mzd_boot_layout::os_meta::DefaultOs;
 use mzd_boot_menu::hw_linux::sync_filesystems;
-use mzd_boot_menu::state::DefaultOsChoice;
 use std::path::{Path, PathBuf};
-
-/// Atomically persist `default_os` (`★` Favorites toggle) into the dual-sector `MZB1 v2` control
-/// block on `/dev/mmcblk0boot1` (`sectors 1 & 5`). Fails loudly on any error.
-pub(crate) fn persist_default_os_to_mzb1(
-    boot1_path: &Path,
-    allow_regular: bool,
-    choice: DefaultOsChoice,
-) -> Result<(), String> {
-    let target = match choice {
-        DefaultOsChoice::Custom => DefaultOs::Custom,
-        DefaultOsChoice::Stock => DefaultOs::Stock,
-    };
-    update_mzb1_atomic_on_boot1(boot1_path, allow_regular, |cur| {
-        let mut next = cur.clone();
-        next.default_os = target;
-        next.last_stage1_rc = 0;
-        Ok(next)
-    })?;
-    sync_filesystems();
-    Ok(())
-}
-
-pub(crate) fn run_boot_state(_args: &[String]) -> Result<CmdResult, String> {
-    Err(
-        "boot-state subcommand is retired in MZB1 v2 single-slot layout; use 'mzd-boot mzb1' \
-         (mmcblk0boot1 boot control) and /mzd-boot/os/meta.toml"
-            .to_string(),
-    )
-}
 
 fn parse_mzb1_action_flag(raw: &str) -> Result<Mzb1NextAction, String> {
     match raw.trim() {

@@ -17,9 +17,11 @@
 
 mod boot_store;
 mod carrier_args;
+pub mod error_report;
 #[cfg(target_os = "linux")]
 pub mod linux_stage2;
 mod session;
+mod session_actions;
 mod storage_probe;
 
 #[cfg(test)]
@@ -37,16 +39,20 @@ pub use session::{
 };
 pub use storage_probe::{probe_boot1_state, probe_cmu_storage_from_paths};
 
+use crate::pid1_helper::{ReexecResumeAction, ReexecResumeSource};
 use mzd_boot_layout::mzb1::{MZB1_RC_OS_LOAD_ERR, MZB1_RC_STRIKE_EXHAUSTED};
 use mzd_boot_layout::os_meta::DefaultOs;
 use mzd_boot_menu::state::{
-    DEFAULT_RECOVERY_COUNTDOWN_S, DefaultOsChoice, InitialScreen, MenuAction,
+    DEFAULT_RECOVERY_COUNTDOWN_S, DefaultOsChoice, InitialScreen, MenuAction, UsbBundleInfo,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Relative path of the one-shot Stage 2 boot intent file inside the OS data partition (`p4` or
-/// legacy `p3`). Consumed and unlinked immediately before dispatch so power cuts never boot-loop.
+/// Relative path of the one-shot Stage 2 boot intent file inside `p4`.
+/// Consumed and unlinked immediately before dispatch so power cuts never boot-loop.
 pub const NEXT_ACTION_REL_PATH: &str = "mzd-boot/next-action";
+/// Relative path under `p4` where the running OS stages an OTA/offline bundle for
+/// `next-action = apply-staged-update`.
+pub const STAGED_UPDATE_REL_PATH: &str = "mzd-boot/staged-update";
 pub(crate) const MAX_NEXT_ACTION_BYTES: u64 = 64;
 
 /// Initial screen selector for Pure-Stock-`3.0.35` Stage 2 `mzd-boot`.
@@ -95,6 +101,7 @@ pub enum Stage2BootIntent {
     Menu,
     ConfirmInstall,
     ConfirmRestore,
+    ApplyStagedUpdate,
 }
 
 impl Stage2BootIntent {
@@ -104,9 +111,29 @@ impl Stage2BootIntent {
             "menu" => Some(Self::Menu),
             "confirm-install" => Some(Self::ConfirmInstall),
             "confirm-restore" => Some(Self::ConfirmRestore),
+            "apply-staged-update" => Some(Self::ApplyStagedUpdate),
             _ => None,
         }
     }
+}
+
+/// Source of a single-slot Stage 2 OS update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsUpdateSource {
+    /// Read-only removable USB stick bundle.
+    Usb,
+    /// Staged update directory at `p4:/mzd-boot/staged-update/` (deleted strictly after `MZB1 v2` commits).
+    Staged,
+}
+
+/// Event-driven self-reexec request passed to [`Stage2HardwareOps::maybe_reexec_from_bundle`].
+#[derive(Debug, Clone, Copy)]
+pub struct SelfReexecRequest<'a> {
+    pub source: ReexecResumeSource,
+    pub bundle: &'a UsbBundleInfo,
+    pub usb_dev: Option<&'a Path>,
+    pub scratch_dev: Option<&'a Path>,
+    pub action: ReexecResumeAction,
 }
 
 /// Convert between `mzd-boot-layout`'s [`DefaultOs`] and `mzd-boot-menu`'s [`DefaultOsChoice`].
@@ -204,9 +231,32 @@ pub enum Stage2ActionOutcome {
         watched_dev: Option<PathBuf>,
     },
     Failed {
+        code: &'static str,
         err: String,
         recovery_in_progress: bool,
     },
+}
+
+/// Outcome when `maybe_reexec_from_bundle` does not replace PID 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfReexecError {
+    /// Re-exec was skipped or rolled back cleanly with all mounts intact; caller may proceed.
+    Skipped(String),
+    /// Re-exec failed after unmounting media and the mount could not be restored; caller MUST
+    /// surface a structured error screen rather than executing against an unmounted directory.
+    Fatal { code: &'static str, detail: String },
+}
+
+/// Normalize a verified bundle directory to its mount root by stripping a trailing `boot`
+/// subdirectory (standard `mzd-pack` USB layout places `cmu-boot.toml` under `<root>/boot/`
+/// while `MZD_RECOVERY/journal.toml` lives at `<root>/MZD_RECOVERY/`).
+pub(crate) fn bundle_ro_mount_root(bundle_dir: &Path) -> PathBuf {
+    if bundle_dir.file_name().and_then(|n| n.to_str()) == Some("boot")
+        && let Some(parent) = bundle_dir.parent()
+    {
+        return parent.to_path_buf();
+    }
+    bundle_dir.to_path_buf()
 }
 
 /// Terminal exit reason of [`run_stage2_session`].

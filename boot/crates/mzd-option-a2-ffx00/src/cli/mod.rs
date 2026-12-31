@@ -9,7 +9,7 @@ mod uninstall;
 pub(crate) use ffx_cmds::{
     cmd_backup_stock, cmd_inspect, cmd_install_stage1, cmd_preflight, cmd_revert,
 };
-pub(crate) use stage2_cmds::{cmd_flash_helper_exec, cmd_stage2_menu};
+pub(crate) use stage2_cmds::cmd_stage2_menu;
 pub(crate) use uninstall::cmd_path_a_uninstall;
 
 pub(super) fn next_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {

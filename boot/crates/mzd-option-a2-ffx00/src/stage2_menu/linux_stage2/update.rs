@@ -11,12 +11,16 @@ use crate::path_a::{
 };
 use crate::pid1_helper::linux_sys::{
     MS_NOATIME, MS_RDONLY, MS_REMOUNT, VipKeepaliveGuard, is_mountpoint_active, mount_fs,
-    sync_all_filesystems, umount_path, wait_block_dev,
+    sync_all_filesystems, umount_path, wait_block_dev, wake_lvds_display_best_effort,
 };
 use crate::sha256::Digest;
+use crate::stage2_menu::error_report::{
+    ERR_UPD_MZB1, ERR_UPD_P3RW, ERR_UPD_ROOTFS, ERR_UPD_VERIFY, ERR_UPD_VIP,
+    classify_update_error_code,
+};
 use crate::stage2_menu::{
-    BootControlStore, Stage2ActionOutcome, resolve_bundle_rootfs_source,
-    resolve_os_update_progress, update_phase_label,
+    BootControlStore, OsUpdateSource, STAGED_UPDATE_REL_PATH, Stage2ActionOutcome,
+    resolve_bundle_rootfs_source, resolve_os_update_progress, update_phase_label,
 };
 use mzd_boot_menu::state::UsbBundleInfo;
 use std::fs;
@@ -143,9 +147,7 @@ fn prepare_p3_rw_if_needed(
     p3_str: &str,
     ov_sha: Option<Digest>,
 ) -> Result<P3RwCleanup, String> {
-    let need_p3_rw = ov_sha.is_some_and(|d| {
-        paths.p3_dir != paths.data_dir && !p3_stage2_overlay_matches_sha256(&paths.p3_dir, d)
-    });
+    let need_p3_rw = ov_sha.is_some_and(|d| !p3_stage2_overlay_matches_sha256(&paths.p3_dir, d));
     if !need_p3_rw {
         return Ok(P3RwCleanup::None);
     }
@@ -253,31 +255,37 @@ fn remount_data_partition_ro_best_effort(data_dir: &Path) {
     }
 }
 
-pub(super) fn execute_os_update(
+fn cleanup_staged_update_dir_best_effort(data_dir: &Path) {
+    let staged_dir = data_dir.join(STAGED_UPDATE_REL_PATH);
+    match fs::symlink_metadata(&staged_dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            let _ = fs::remove_file(&staged_dir);
+        }
+        Ok(m) if m.file_type().is_dir() => {
+            if let Err(e) = fs::remove_dir_all(&staged_dir) {
+                eprintln!(
+                    "STAGE2_STAGED_UPDATE_CLEAN_WARN: remove {}: {e}",
+                    staged_dir.display()
+                );
+            } else {
+                mzd_boot_menu::diag_log::log_stdout(&format!(
+                    "STAGE2_STAGED_UPDATE_CLEANED: {}",
+                    staged_dir.display()
+                ));
+            }
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(&staged_dir);
+        }
+        Err(_) => {}
+    }
+}
+
+fn start_update_progress_emitter(
     hw: &mut LinuxStage2Hardware,
     bundle: &UsbBundleInfo,
-    usb_dev: Option<&Path>,
     store: &mut dyn BootControlStore,
-) -> Stage2ActionOutcome {
-    let rootfs_source = match resolve_bundle_rootfs_source(&bundle.bundle_dir, bundle, None) {
-        Ok(s) => s,
-        Err(e) => {
-            return Stage2ActionOutcome::Failed {
-                err: e,
-                recovery_in_progress: false,
-            };
-        }
-    };
-    let vip_guard = match VipKeepaliveGuard::start() {
-        Ok(g) => g,
-        Err(e) => {
-            return Stage2ActionOutcome::Failed {
-                err: format!("failed to start VIP SPI keepalive before OS update: {e}"),
-                recovery_in_progress: false,
-            };
-        }
-    };
-
+) -> UpdateProgressEmitter {
     let installed_meta = store.load().ok().flatten().and_then(|snap| snap.os_meta);
     let (fb_kind, progress_transition) =
         resolve_os_update_progress(installed_meta.as_ref(), bundle);
@@ -290,49 +298,94 @@ pub(super) fn execute_os_update(
         progress_transition,
     );
     // Paint 0% immediately so OS Update glides smoothly from 0% -> 100% (never jumping
-    // straight from 35% to 100%!).
+    // straight from 35% to 100%!). Wake LVDS if entering directly from headless boot
+    // (such as next-action = apply-staged-update).
     emitter.emit(PathAProgressPhase::Preparing, 0);
+    if !hw.lvds_awake {
+        if emitter.fb_prog.is_active() {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        wake_lvds_display_best_effort();
+        hw.lvds_awake = true;
+    }
+    emitter
+}
 
-    let fail_early = |hw: &mut LinuxStage2Hardware,
-                      emitter: UpdateProgressEmitter,
-                      vip: VipKeepaliveGuard,
-                      err: String| {
-        hw.reclaim_fb0_presenter(emitter.into_presenter());
-        hw.active_usb_guard = None;
-        let _ = vip.stop_and_join();
-        Stage2ActionOutcome::Failed {
-            err,
-            recovery_in_progress: false,
+fn fail_update_early(
+    hw: &mut LinuxStage2Hardware,
+    emitter: UpdateProgressEmitter,
+    vip: VipKeepaliveGuard,
+    code: &'static str,
+    err: impl Into<String>,
+) -> Stage2ActionOutcome {
+    hw.reclaim_fb0_presenter(emitter.into_presenter());
+    hw.active_usb = None;
+    let _ = vip.stop_and_join();
+    Stage2ActionOutcome::Failed {
+        code,
+        err: err.into(),
+        recovery_in_progress: false,
+    }
+}
+
+pub(super) fn execute_os_update(
+    hw: &mut LinuxStage2Hardware,
+    bundle: &UsbBundleInfo,
+    usb_dev: Option<&Path>,
+    source: OsUpdateSource,
+    store: &mut dyn BootControlStore,
+) -> Stage2ActionOutcome {
+    let rootfs_source = match resolve_bundle_rootfs_source(&bundle.bundle_dir, bundle) {
+        Ok(s) => s,
+        Err(e) => {
+            return Stage2ActionOutcome::Failed {
+                code: ERR_UPD_ROOTFS,
+                err: e,
+                recovery_in_progress: false,
+            };
+        }
+    };
+    let vip_guard = match VipKeepaliveGuard::start() {
+        Ok(g) => g,
+        Err(e) => {
+            return Stage2ActionOutcome::Failed {
+                code: ERR_UPD_VIP,
+                err: format!("failed to start VIP SPI keepalive before OS update: {e}"),
+                recovery_in_progress: false,
+            };
         }
     };
 
+    let mut emitter = start_update_progress_emitter(hw, bundle, store);
+
     if !store.has_valid_or_legacy_v1_mzb1() {
-        return fail_early(
+        return fail_update_early(
             hw,
             emitter,
             vip_guard,
-            "Single-slot OS update requires valid MZB1 v2 (or upgradeable v1) state on /dev/mmcblk0boot1"
-                .to_string(),
+            ERR_UPD_MZB1,
+            "Single-slot OS update requires valid MZB1 v2 (or upgradeable v1) state on /dev/mmcblk0boot1",
         );
     }
     let Some(boot1_path) = hw.paths.boot1_path.clone() else {
-        return fail_early(
+        return fail_update_early(
             hw,
             emitter,
             vip_guard,
-            "Single-slot OS update requires /dev/mmcblk0boot1".to_string(),
+            ERR_UPD_MZB1,
+            "Single-slot OS update requires /dev/mmcblk0boot1",
         );
     };
     let payloads = match parse_update_two_stage_payloads(bundle) {
         Ok(p) => p,
-        Err(e) => return fail_early(hw, emitter, vip_guard, e),
+        Err(e) => return fail_update_early(hw, emitter, vip_guard, ERR_UPD_VERIFY, e),
     };
 
     let p3_str = hw.paths.p3_dir.to_string_lossy().to_string();
     let p3_cleanup =
         match prepare_p3_rw_if_needed(&hw.paths, &p3_str, payloads.stage2_overlay_sha256) {
             Ok(c) => c,
-            Err(e) => return fail_early(hw, emitter, vip_guard, e),
+            Err(e) => return fail_update_early(hw, emitter, vip_guard, ERR_UPD_P3RW, e),
         };
 
     let update_opts = build_single_slot_update_options(
@@ -341,10 +394,10 @@ pub(super) fn execute_os_update(
         rootfs_source,
         boot1_path,
         payloads,
-        p3_cleanup != P3RwCleanup::None || hw.paths.p3_dir == hw.paths.data_dir,
+        p3_cleanup != P3RwCleanup::None,
     );
     let res = execute_single_slot_update_with_progress(&update_opts, |phase, pct| {
-        // Hold 100% Done until post-update p3/p4 RO remount completes below!
+        // Hold 100% Done until post-update staged cleanup + p3/p4 RO remount completes below!
         let capped_pct = if matches!(phase, PathAProgressPhase::Done) {
             98
         } else {
@@ -359,13 +412,17 @@ pub(super) fn execute_os_update(
     });
 
     cleanup_p3_rw(p3_cleanup, &p3_str);
+    if res.is_ok() && source == OsUpdateSource::Staged {
+        // Delete p4:/mzd-boot/staged-update/ strictly AFTER MZB1 v2 commits and BEFORE p4 RO remount!
+        cleanup_staged_update_dir_best_effort(&hw.paths.data_dir);
+    }
     sync_all_filesystems();
     if res.is_ok() {
         remount_data_partition_ro_best_effort(&hw.paths.data_dir);
         emitter.emit(PathAProgressPhase::Done, 100);
     }
     hw.reclaim_fb0_presenter(emitter.into_presenter());
-    hw.active_usb_guard = None;
+    hw.active_usb = None;
     let _ = vip_guard.stop_and_join();
 
     match res {
@@ -373,6 +430,7 @@ pub(super) fn execute_os_update(
             watched_dev: usb_dev.map(Path::to_path_buf),
         },
         Err(e) => Stage2ActionOutcome::Failed {
+            code: classify_update_error_code(&e),
             err: e.to_string(),
             recovery_in_progress: false,
         },

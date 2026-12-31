@@ -8,7 +8,7 @@ use super::{
     USB_LOG_MAX_BYTES,
 };
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -278,18 +278,128 @@ pub fn flush_to_any_armed_usb_blocking(
     }
 }
 
+pub(super) fn save_reexec_snapshot_atomic(path: &Path, payload: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        match fs::symlink_metadata(parent) {
+            Ok(pm) => {
+                if pm.file_type().is_symlink() || !pm.file_type().is_dir() {
+                    return Err(format!(
+                        "refusing symlink or non-directory parent {}",
+                        parent.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(parent)
+                    .map_err(|ce| format!("mkdir {}: {ce}", parent.display()))?;
+            }
+            Err(e) => return Err(format!("lstat {}: {e}", parent.display())),
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!(
+                "refusing non-regular or symlink pre-reexec diag path {}",
+                path.display()
+            ));
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(OS_O_NOFOLLOW | OS_O_CLOEXEC)
+        .open(&tmp)
+        .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(payload).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write/sync {}: {e}", tmp.display()));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "rename {} -> {}: {e}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn read_and_unlink_reexec_snapshot(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("lstat {}: {e}", path.display())),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "refusing non-regular or symlink pre-reexec diag file {}",
+            path.display()
+        ));
+    }
+    if meta.len() > max_bytes as u64 {
+        let _ = fs::remove_file(path);
+        return Err(format!(
+            "pre-reexec diag file {} exceeds {max_bytes} bytes ({})",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let open_res = OpenOptions::new()
+        .read(true)
+        .custom_flags(OS_O_NOFOLLOW | OS_O_CLOEXEC)
+        .open(path);
+    let _ = fs::remove_file(path);
+    let file = open_res.map_err(|e| format!("open {}: {e}", path.display()))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| format!("fstat {}: {e}", path.display()))?;
+    if !fd_meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    let mut raw = Vec::new();
+    file.take((max_bytes as u64) + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if raw.len() > max_bytes {
+        return Err(format!(
+            "pre-reexec diag file {} exceeded {max_bytes} bytes during read",
+            path.display()
+        ));
+    }
+    Ok(Some(raw))
+}
+
 /// Final pre-reboot / pre-exit blocking flush: drains all remaining Stage 2 log bytes to any
 /// armed removable FAT32 USB stick (`MZD_DRIVE_DIAG`) with `fsync` + `sync` + RCU-safe umount.
-/// Best-effort (never blocks reboot on USB errors).
+/// Best-effort (never blocks reboot on USB errors), logging concrete errors to stderr.
 pub fn flush_final_before_reboot_best_effort(existing_ro_mount: Option<(&str, &Path)>) {
     if let Some((dev, mount_dir)) = existing_ro_mount {
         match flush_to_existing_ro_mount(mount_dir) {
             Ok(FlushOutcome::Written { .. }) | Ok(FlushOutcome::NothingToWrite) => return,
-            Ok(FlushOutcome::NotArmed) | Err(_) => {
-                let _ = flush_to_any_armed_usb_blocking(Some(dev), None);
+            Ok(FlushOutcome::NotArmed) => {
+                if let Err(e) = flush_to_any_armed_usb_blocking(Some(dev), None) {
+                    eprintln!("MZD_BOOT_DIAG_FLUSH_ERR: {e}");
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("MZD_BOOT_DIAG_FLUSH_ERR: existing_ro={dev} err={e}");
+                if let Err(e2) = flush_to_any_armed_usb_blocking(Some(dev), None) {
+                    eprintln!("MZD_BOOT_DIAG_FLUSH_ERR: {e2}");
+                }
                 return;
             }
         }
     }
-    let _ = flush_to_any_armed_usb_blocking(None, None);
+    if let Err(e) = flush_to_any_armed_usb_blocking(None, None) {
+        eprintln!("MZD_BOOT_DIAG_FLUSH_ERR: {e}");
+    }
 }

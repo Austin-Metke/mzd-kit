@@ -76,7 +76,7 @@ pub(super) fn list_pid1_removable_candidates(hint_dev: Option<&str>) -> Vec<Stri
     cands
 }
 
-pub(super) fn ensure_sd_block_node(dev: &str) -> bool {
+pub(crate) fn ensure_sd_block_node(dev: &str) -> bool {
     let p = Path::new(dev);
     let Some(name) = dev.strip_prefix("/dev/") else {
         return false;

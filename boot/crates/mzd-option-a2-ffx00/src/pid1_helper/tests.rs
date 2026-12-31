@@ -2,6 +2,7 @@
 //! Unit tests for PID-1 USB Stage 2 self-upgrade (`execve`) validation and staging.
 
 use super::*;
+use crate::OptionA2Error;
 use crate::cpio::{CPIO_MODE_REG_EXEC, CpioEntry, build_newc_archive};
 use crate::sha256::Sha256;
 use std::fs;
@@ -294,6 +295,48 @@ fn usb_reexec_staging_fails_closed_on_corrupt_elf_wrong_arch_and_bad_sums() {
     assert!(matches!(
         stage_verified_usb_mzd_boot_for_reexec(&b_bad_sums, &self_exe, &staged, &sentinel, &argv),
         Err(OptionA2Error::IntegrityMismatch(_))
+    ));
+
+    // 5. Direct overlay-only reexec helper (`stage_verified_overlay_mzd_boot_for_reexec`) stages
+    //    without re-reading kernel/dtb/initramfs (avoiding double 30-64 MiB bundle hash) while
+    //    still enforcing SHA256SUMS cross-check, TOCTOU hash, and bundle_dir containment!
+    let b_direct = base.join("bundle-direct-overlay");
+    fs::create_dir_all(&b_direct).unwrap();
+    let direct_ov = b_direct.join(ov_name);
+    fs::write(&direct_ov, &ov_bytes).unwrap();
+    let direct_ov_sha = crate::sha256::Sha256::hash_bytes(&ov_bytes).to_hex();
+    fs::write(
+        b_direct.join("SHA256SUMS"),
+        format!("{direct_ov_sha}  {ov_name}\n"),
+    )
+    .unwrap();
+    // Notice: no cmu-boot.toml/zImage/initramfs in b_direct proves zero redundant full-bundle hash!
+    assert!(matches!(
+        stage_verified_overlay_mzd_boot_for_reexec(
+            &b_direct,
+            &direct_ov,
+            &direct_ov_sha,
+            &self_exe,
+            &staged,
+            &sentinel,
+            &argv,
+        ),
+        Ok(UsbReexecDecision::ReadyToExec { .. })
+    ));
+    // Escaping overlay path outside bundle_dir MUST fail closed!
+    let outside_ov = base.join("outside-overlay.cpio.gz");
+    fs::write(&outside_ov, &ov_bytes).unwrap();
+    assert!(matches!(
+        stage_verified_overlay_mzd_boot_for_reexec(
+            &b_direct,
+            &outside_ov,
+            &direct_ov_sha,
+            &self_exe,
+            &staged,
+            &sentinel,
+            &argv,
+        ),
+        Err(OptionA2Error::ForbiddenTarget(_))
     ));
 
     let _ = fs::remove_dir_all(&base);

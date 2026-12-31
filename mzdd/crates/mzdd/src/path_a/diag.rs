@@ -43,20 +43,6 @@ const SHUTDOWN_TAIL_DMESG_CAP: usize = 39 * 1024;
 #[cfg(target_os = "linux")]
 const LIVE_USB_ZERO_WRITE_MARKER: &str = "/run/mzd-init/live-usb-zero-write";
 
-pub(crate) fn wait_pid_gone(pid: libc::pid_t, timeout_ms: u64) {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    loop {
-        let rc = unsafe { libc::kill(pid, 0) };
-        if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            return;
-        }
-        if Instant::now() >= deadline {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
 /// Strictly symlink-safe PID-file reader: accepts ONLY regular non-symlink files (bounded to 32 B)
 /// containing a positive PID (`> 1` and `!= own_pid`) so `mzdd` can never signal PID 1, a process
 /// group (`<= 0`), itself, or follow an attacker/stale symlink.

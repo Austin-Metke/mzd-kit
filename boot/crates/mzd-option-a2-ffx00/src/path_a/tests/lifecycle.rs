@@ -293,8 +293,8 @@ fn assert_factory_zero_diff(
 fn verify_lifecycle_swaps_and_stage1_upgrade(
     ops: &MockPathAOps,
     p4_dir: &Path,
-    os_a_dir: &Path,
-    os_b_dir: &Path,
+    os_a_cpio: &RootfsSource,
+    os_b_cpio: &RootfsSource,
     ts_v1: &TwoStagePayloadSpec,
     ts_v2: &TwoStagePayloadSpec,
     stock_sha: Digest,
@@ -319,7 +319,7 @@ fn verify_lifecycle_swaps_and_stage1_upgrade(
             os_id: Some("myos".to_string()),
             os_name: "MyOS".to_string(),
             os_version: Some("1.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_b_dir.to_path_buf()),
+            rootfs_source: os_b_cpio.clone(),
             cmdline: None,
         },
         slot_kernel_path: ts_v1.slot_kernel_path.clone(),
@@ -356,7 +356,7 @@ fn verify_lifecycle_swaps_and_stage1_upgrade(
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("0.5.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_a_dir.to_path_buf()),
+            rootfs_source: os_a_cpio.clone(),
             cmdline: None,
         },
         slot_kernel_path: ts_v2.slot_kernel_path.clone(),
@@ -377,6 +377,26 @@ fn verify_lifecycle_swaps_and_stage1_upgrade(
         fl.step1_reverted_to_stock_first,
         "3-step Stock-first rule MUST revert Sector 0 to Stock BEFORE writing new Stage 1 tail!"
     );
+}
+
+fn make_lifecycle_cpio_sources(root: &Path) -> (RootfsSource, RootfsSource) {
+    let (os_a_cpio, _) = super::make_test_rootfs_cpio(
+        &root.join("os_a.cpio"),
+        &[crate::cpio::CpioEntry {
+            name: "bin/init",
+            mode: crate::cpio::CPIO_MODE_REG_EXEC,
+            data: b"#!/bin/sh\necho Greenlight 0.4.0\n",
+        }],
+    );
+    let (os_b_cpio, _) = super::make_test_rootfs_cpio(
+        &root.join("os_b.cpio"),
+        &[crate::cpio::CpioEntry {
+            name: "bin/init",
+            mode: crate::cpio::CPIO_MODE_REG_EXEC,
+            data: b"#!/bin/sh\necho MyOS 1.0\n",
+        }],
+    );
+    (os_a_cpio, os_b_cpio)
 }
 
 #[test]
@@ -408,16 +428,7 @@ fn full_path_a_lifecycle_shrink_ab_swap_three_step_overwrite_power_cut_resume_an
     fs::create_dir_all(&p4_dir).unwrap();
     fs::create_dir_all(&scratch_dir).unwrap();
 
-    let os_a_dir = root.join("os_a_src");
-    fs::create_dir_all(os_a_dir.join("bin")).unwrap();
-    fs::write(
-        os_a_dir.join("bin/init"),
-        b"#!/bin/sh\necho Greenlight 0.4.0\n",
-    )
-    .unwrap();
-    let os_b_dir = root.join("os_b_src");
-    fs::create_dir_all(os_b_dir.join("bin")).unwrap();
-    fs::write(os_b_dir.join("bin/init"), b"#!/bin/sh\necho MyOS 1.0\n").unwrap();
+    let (os_a_cpio, os_b_cpio) = make_lifecycle_cpio_sources(&root);
 
     let ts_v1 = make_synthetic_two_stage_payload(&root, "e2e-v1", 0, 0x11, stock_sha);
     let ts_v2 = make_synthetic_two_stage_payload(&root, "e2e-v2", 1, 0x55, stock_sha);
@@ -450,7 +461,7 @@ fn full_path_a_lifecycle_shrink_ab_swap_three_step_overwrite_power_cut_resume_an
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("0.4.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_a_dir.clone()),
+            rootfs_source: os_a_cpio.clone(),
             cmdline: None,
         },
         two_stage: ts_v1.clone(),
@@ -485,7 +496,7 @@ fn full_path_a_lifecycle_shrink_ab_swap_three_step_overwrite_power_cut_resume_an
 
     // 2. Thrash-free single-slot update & 3-step Stage 1 upgrade
     verify_lifecycle_swaps_and_stage1_upgrade(
-        &ops, &p4_dir, &os_a_dir, &os_b_dir, &ts_v1, &ts_v2, stock_sha,
+        &ops, &p4_dir, &os_a_cpio, &os_b_cpio, &ts_v1, &ts_v2, stock_sha,
     );
 
     // 3. Option 2A uninstall with simulated power cut right after Sector 0 restored, then resume!
@@ -544,9 +555,14 @@ fn resume_from_install_backup_p1_verified_with_already_patched_mbr_and_fail_clos
     fs::create_dir_all(&p4_dir).unwrap();
     fs::create_dir_all(&scratch_dir).unwrap();
 
-    let os_dir = root.join("os_src");
-    fs::create_dir_all(os_dir.join("bin")).unwrap();
-    fs::write(os_dir.join("bin/init"), b"#!/bin/sh\necho OS\n").unwrap();
+    let (os_cpio, _) = super::make_test_rootfs_cpio(
+        &root.join("os_sync.cpio"),
+        &[crate::cpio::CpioEntry {
+            name: "bin/init",
+            mode: crate::cpio::CPIO_MODE_REG_EXEC,
+            data: b"#!/bin/sh\necho OS\n",
+        }],
+    );
     let ts_sync = make_synthetic_two_stage_payload(&root, "sync", 0, 0x33, stock_sha);
 
     let mut install_opts = PathAInstallOptions {
@@ -558,7 +574,7 @@ fn resume_from_install_backup_p1_verified_with_already_patched_mbr_and_fail_clos
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("0.5.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_dir),
+            rootfs_source: os_cpio,
             cmdline: None,
         },
         two_stage: ts_sync,
@@ -761,9 +777,14 @@ fn upfront_preflight_refuses_dirty_boot1_and_bad_p1_with_zero_orphan_journal() {
     fs::write(&boot1, &dirty_boot1).unwrap();
 
     let ts_upfront = make_synthetic_two_stage_payload(&root, "upfront", 0, 0x42, stock_sha);
-    let os_dir = root.join("os_rootfs");
-    fs::create_dir_all(&os_dir).unwrap();
-    fs::write(os_dir.join("init"), b"#!/bin/sh\n").unwrap();
+    let (os_cpio, _) = super::make_test_rootfs_cpio(
+        &root.join("os_upfront.cpio"),
+        &[crate::cpio::CpioEntry {
+            name: "init",
+            mode: crate::cpio::CPIO_MODE_REG_EXEC,
+            data: b"#!/bin/sh\n",
+        }],
+    );
 
     let mut ops = MockPathAOps {
         disk: factory_layout.disk,
@@ -792,7 +813,7 @@ fn upfront_preflight_refuses_dirty_boot1_and_bad_p1_with_zero_orphan_journal() {
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("1.0.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_dir),
+            rootfs_source: os_cpio,
             cmdline: None,
         },
         two_stage: ts_upfront,
@@ -921,21 +942,6 @@ fn upfront_preflight_refuses_corrupt_or_tampered_rootfs_source_with_zero_writes(
     )
     .expect_err("tampered InitramfsCpioZst SHA-256 must fail in upfront preflight");
     assert!(matches!(err_sha, OptionA2Error::IntegrityMismatch(_)));
-    assert!(!scratch_dir.join(RECOVERY_DIR_NAME).exists());
-    assert_eq!(ops.p1_format_calls, 0);
-
-    // 3. Invalid TarFile header fails BEFORE creating MZD_RECOVERY/journal.toml!
-    let bad_tar = root.join("corrupt.tar");
-    fs::write(&bad_tar, vec![0x55u8; 1024]).unwrap();
-    let err_tar = execute_path_a_install_or_resume(
-        &mut ops,
-        &make_opts(RootfsSource::TarFile {
-            path: bad_tar,
-            expected_sha256: None,
-        }),
-    )
-    .expect_err("corrupt TarFile header must fail in upfront preflight");
-    assert!(matches!(err_tar, OptionA2Error::InvalidInput(_)));
     assert!(!scratch_dir.join(RECOVERY_DIR_NAME).exists());
     assert_eq!(ops.p1_format_calls, 0);
     assert_eq!(read_prefix_512(&mbr_file).unwrap(), factory_mbr);

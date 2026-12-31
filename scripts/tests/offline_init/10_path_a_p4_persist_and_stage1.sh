@@ -320,7 +320,7 @@ else
     fail "Stage 1 runtime (21a): parse_cmdline mismatch (ok='${S1_PARSE}' bad='${S1_BAD}')"
 fi
 
-# 21b. maybe_run_early_boot_menu is a 0-ms no-op when Stage 1 already dispatched target=os
+# 21b. Retired Linux 7 interactive early-boot menu is completely absent from init/lib-runtime
 S1_MOCK_MENU="${S1_DIR}/mock-mzd-boot-no-call"
 cat > "$S1_MOCK_MENU" <<'S1_MC_EOF'
 #!/bin/sh
@@ -330,15 +330,11 @@ S1_MC_EOF
 chmod +x "$S1_MOCK_MENU"
 S1_CALL_LOG="${S1_DIR}/menu-calls.log"
 : > "$S1_CALL_LOG"
-S1_CALL_LOG="$S1_CALL_LOG" MZD_P3_DIR_MODE=1 sh -c "
-    . '${INIT_DIR}/lib-runtime.sh'
-    parse_cmdline '${S1_DIR}/cmdline-s1'
-    maybe_run_early_boot_menu '${S1_MOCK_MENU}' '' '' '${S1_DIR}/run' '' '${S1_DIR}/p4' '${S1_DIR}/cmdline-s1'
-"
-if [ ! -s "$S1_CALL_LOG" ]; then
-    pass "Stage 1 runtime (21b): maybe_run_early_boot_menu skips legacy DRM probe on Stage 1 boots"
+if ! grep -Fq 'maybe_run_early_boot_menu' "${INIT_ALL[@]}" \
+    && ! grep -Fq 'maybe_run_early_boot_menu' "${RT_ALL[@]}"; then
+    pass "Stage 1 runtime (21b): retired maybe_run_early_boot_menu removed from init and lib-runtime"
 else
-    fail "Stage 1 runtime (21b): maybe_run_early_boot_menu unexpectedly invoked mzd-boot ($(cat "$S1_CALL_LOG"))"
+    fail "Stage 1 runtime (21b): retired maybe_run_early_boot_menu still present in init or lib-runtime"
 fi
 
 # 21c. try_path_a_mmcblk0p3_boot dispatches Stage 1 target=os directly & stamps p3-booted

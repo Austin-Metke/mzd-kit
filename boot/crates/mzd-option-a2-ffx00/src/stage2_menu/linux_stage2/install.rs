@@ -9,11 +9,15 @@ use crate::path_a::{
 };
 use crate::pid1_helper::linux_sys::{
     MS_NOATIME, MS_RDONLY, MS_REMOUNT, Pid1PathAOps, Pid1PathAOpsConfig, VipKeepaliveGuard,
-    is_mountpoint_active, mount_fs, umount_path, wait_block_dev,
+    is_mountpoint_active, mount_fs, umount_path, wait_block_dev, wake_lvds_display_best_effort,
 };
 use crate::scratch::{MIN_SCRATCH_FREE_BYTES, ScratchMediaKind};
 use crate::sha256::Digest;
-use crate::stage2_menu::{Stage2ActionOutcome, resolve_bundle_rootfs_source};
+use crate::stage2_menu::error_report::{
+    ERR_INS_EXEC, ERR_INS_MOUNT, ERR_INS_PREFLIGHT, ERR_INS_ROOTFS, ERR_INS_SCRATCH, ERR_INS_TWOS,
+    ERR_INS_VIP,
+};
+use crate::stage2_menu::{Stage2ActionOutcome, bundle_ro_mount_root, resolve_bundle_rootfs_source};
 use crate::tar_stream::measure_dir_tree;
 use mzd_boot_layout::recovery::{
     RECOVERY_DIR_NAME, RECOVERY_JOURNAL_FILE, RecoveryJournal, RecoveryStage, load_recovery_journal,
@@ -156,8 +160,7 @@ fn prepare_install_inputs(
         slot_cmdline: bundle.cmdline.clone(),
         expected_stock_sha256: paths.expected_stock_sha256,
     };
-    let rootfs_source =
-        resolve_bundle_rootfs_source(&effective_bundle_root, bundle, Some(scratch_mnt))?;
+    let rootfs_source = resolve_bundle_rootfs_source(&effective_bundle_root, bundle)?;
     Ok(PreparedInstallInputs {
         two_stage_spec,
         rootfs_source,
@@ -202,7 +205,6 @@ fn mount_ext4_rw_for_resume(
 }
 
 fn mount_install_partitions(
-    paths: &LinuxStage2Paths,
     scratch_mnt: &Path,
     p1_str: &str,
     p3_str: &str,
@@ -250,13 +252,11 @@ fn mount_install_partitions(
     });
     if need_ext4_rw {
         mount_ext4_rw_for_resume("/dev/mmcblk0p3", "/sys/block/mmcblk0/mmcblk0p3/dev", p3_str)?;
-        if paths.data_dir != paths.p3_dir
-            && let Err(err) = mount_ext4_rw_for_resume(
-                "/dev/mmcblk0p4",
-                "/sys/block/mmcblk0/mmcblk0p4/dev",
-                data_str,
-            )
-        {
+        if let Err(err) = mount_ext4_rw_for_resume(
+            "/dev/mmcblk0p4",
+            "/sys/block/mmcblk0/mmcblk0p4/dev",
+            data_str,
+        ) {
             umount_path(p3_str);
             return Err(err);
         }
@@ -280,6 +280,27 @@ fn run_path_a_install_and_cleanup(
     let scratch_str = scratch_mnt.to_string_lossy().to_string();
 
     let mut fb_prog = hw.ensure_fb0_presenter();
+    if !hw.lvds_awake {
+        fb_prog.present_detailed(&crate::fb_progress::FbProgressSpec {
+            kind: FbProgressKind::Installing,
+            os_name: &mzd_boot_menu::state::format_os_label(
+                Some(&bundle.name),
+                bundle.version.as_deref(),
+            ),
+            transition: None,
+            pct: 0,
+            step_label: "Preparing",
+            eta_label: None,
+            multi_minute_p1_copy: true,
+            done: false,
+            tip: bundle.install_tips.first().map(String::as_str),
+        });
+        if fb_prog.is_active() {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        wake_lvds_display_best_effort();
+        hw.lvds_awake = true;
+    }
     let mut ops = Pid1PathAOps::new(
         Pid1PathAOpsConfig {
             scratch_dev: scratch_dev_path.to_path_buf(),
@@ -319,13 +340,11 @@ fn run_path_a_install_and_cleanup(
     let _ = crate::pid1_helper::sync_scratch_media_device(Some(scratch_dev_path));
     drop(ops);
     hw.reclaim_fb0_presenter(fb_prog);
-    if hw.paths.data_dir != hw.paths.p3_dir {
-        umount_path(&data_str);
-    }
+    umount_path(&data_str);
     umount_path(&p3_str);
     umount_path(&p1_str);
     umount_path(&scratch_str);
-    hw.active_usb_guard = None;
+    hw.active_usb = None;
     // On success (`ActionComplete`), remount `p4`/`p3` strictly READ-ONLY so
     // `refresh_menu_state_from_store` can read `os/meta.toml` while leaving ext4
     // 100% clean (`EXT4_VALID_FS=1`, zero dirty journal!) if the user power-cycles before
@@ -339,6 +358,18 @@ fn run_path_a_install_and_cleanup(
     (res, rec_in_prog)
 }
 
+fn fail_install(
+    code: &'static str,
+    err: impl Into<String>,
+    recovery_in_progress: bool,
+) -> Stage2ActionOutcome {
+    Stage2ActionOutcome::Failed {
+        code,
+        err: err.into(),
+        recovery_in_progress,
+    }
+}
+
 pub(super) fn execute_first_time_install(
     hw: &mut LinuxStage2Hardware,
     bundle: &UsbBundleInfo,
@@ -347,41 +378,34 @@ pub(super) fn execute_first_time_install(
     _recovered_stock_toob: Option<&Path>,
 ) -> Stage2ActionOutcome {
     let Some(scratch_dev_path) = scratch_dev.or(usb_dev).map(Path::to_path_buf) else {
-        return Stage2ActionOutcome::Failed {
-            err: "no writable USB scratch block device available for install".to_string(),
-            recovery_in_progress: false,
-        };
+        return fail_install(
+            ERR_INS_SCRATCH,
+            "no writable USB scratch block device available for install",
+            false,
+        );
     };
     let Some(ref ts_bundle) = bundle.two_stage else {
-        return Stage2ActionOutcome::Failed {
-            err: "USB OS bundle missing required Two-Stage bootloader payloads (stage1_bin + stage2_overlay)"
-                .to_string(),
-            recovery_in_progress: false,
-        };
+        return fail_install(
+            ERR_INS_TWOS,
+            "USB OS bundle missing required Two-Stage bootloader payloads (stage1_bin + stage2_overlay)",
+            false,
+        );
     };
 
     let single_stick = usb_dev.is_some_and(|u| u == scratch_dev_path.as_path());
-    // Find the RO mount root so single-stick installs can remap kernel/initramfs onto RW mount.
-    let old_ro_root = if bundle.bundle_dir.file_name().and_then(|n| n.to_str()) == Some("boot") {
-        bundle
-            .bundle_dir
-            .parent()
-            .unwrap_or(&bundle.bundle_dir)
-            .to_path_buf()
-    } else {
-        bundle.bundle_dir.clone()
-    };
+    let old_ro_root = bundle_ro_mount_root(&bundle.bundle_dir);
 
     // Start VIP SPI keepalive BEFORE upfront RO p1 / boot1 checks and before releasing
-    // `active_usb_guard` (belt-and-suspenders alongside `umount2_rcu_safe` so Renesas VIP
+    // `active_usb` (belt-and-suspenders alongside `umount2_rcu_safe` so Renesas VIP
     // `0x0030` heartbeats stay continuous across single-stick RO -> RW remount handoff!).
     let vip_guard = match VipKeepaliveGuard::start() {
         Ok(g) => g,
         Err(e) => {
-            return Stage2ActionOutcome::Failed {
-                err: format!("failed to start VIP SPI keepalive before install: {e}"),
-                recovery_in_progress: false,
-            };
+            return fail_install(
+                ERR_INS_VIP,
+                format!("failed to start VIP SPI keepalive before install: {e}"),
+                false,
+            );
         }
     };
 
@@ -396,17 +420,14 @@ pub(super) fn execute_first_time_install(
     if should_run_pre_mbr_upfront_check(single_stick, &old_ro_root) {
         if let Err(err) = verify_upfront_p1_and_boot1_guards(&hw.paths, &p1_str) {
             let _ = vip_guard.stop_and_join();
-            return Stage2ActionOutcome::Failed {
-                err,
-                recovery_in_progress: false,
-            };
+            return fail_install(ERR_INS_PREFLIGHT, err, false);
         }
         p1_mounted_ro_upfront = true;
     }
 
     if single_stick {
         // Release RO mount FIRST so RW mount of the same partition never hits -EBUSY!
-        hw.active_usb_guard = None;
+        hw.active_usb = None;
     }
 
     let scratch_mnt = PathBuf::from("/mnt/stage2-scratch");
@@ -418,10 +439,7 @@ pub(super) fn execute_first_time_install(
             umount_path(&p1_str);
         }
         let _ = vip_guard.stop_and_join();
-        return Stage2ActionOutcome::Failed {
-            err,
-            recovery_in_progress: false,
-        };
+        return fail_install(ERR_INS_SCRATCH, err, false);
     }
 
     let prepared = match prepare_install_inputs(
@@ -439,15 +457,11 @@ pub(super) fn execute_first_time_install(
             }
             umount_path(&scratch_str);
             let _ = vip_guard.stop_and_join();
-            return Stage2ActionOutcome::Failed {
-                err,
-                recovery_in_progress: false,
-            };
+            return fail_install(ERR_INS_ROOTFS, err, false);
         }
     };
 
     if let Err((err, rec)) = mount_install_partitions(
-        &hw.paths,
         &scratch_mnt,
         &p1_str,
         &p3_str,
@@ -457,10 +471,7 @@ pub(super) fn execute_first_time_install(
         umount_path(&p1_str);
         umount_path(&scratch_str);
         let _ = vip_guard.stop_and_join();
-        return Stage2ActionOutcome::Failed {
-            err,
-            recovery_in_progress: rec,
-        };
+        return fail_install(ERR_INS_MOUNT, err, rec);
     }
 
     let (res, rec_in_prog) =
@@ -471,9 +482,6 @@ pub(super) fn execute_first_time_install(
         Ok(_) => Stage2ActionOutcome::Succeeded {
             watched_dev: Some(scratch_dev_path),
         },
-        Err(e) => Stage2ActionOutcome::Failed {
-            err: e.to_string(),
-            recovery_in_progress: rec_in_prog,
-        },
+        Err(e) => fail_install(ERR_INS_EXEC, e.to_string(), rec_in_prog),
     }
 }

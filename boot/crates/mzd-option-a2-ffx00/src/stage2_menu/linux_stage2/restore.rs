@@ -10,6 +10,7 @@ use crate::pid1_helper::linux_sys::{
 };
 use crate::scratch::{MIN_SCRATCH_FREE_BYTES, ScratchMediaKind};
 use crate::stage2_menu::Stage2ActionOutcome;
+use crate::stage2_menu::error_report::{ERR_RST_EXEC, ERR_RST_MOUNT, ERR_RST_SCRATCH, ERR_RST_VIP};
 use mzd_boot_layout::recovery::{
     RECOVERY_DIR_NAME, RECOVERY_JOURNAL_FILE, RecoveryStage, load_recovery_journal,
 };
@@ -83,6 +84,7 @@ pub(super) fn execute_restore_factory(
 ) -> Stage2ActionOutcome {
     let Some(scratch_dev_path) = scratch_dev.map(Path::to_path_buf) else {
         return Stage2ActionOutcome::Failed {
+            code: ERR_RST_SCRATCH,
             err: "no writable USB/SD scratch drive (>= 3 GiB free) detected".to_string(),
             recovery_in_progress: false,
         };
@@ -92,6 +94,7 @@ pub(super) fn execute_restore_factory(
         Ok(g) => g,
         Err(e) => {
             return Stage2ActionOutcome::Failed {
+                code: ERR_RST_VIP,
                 err: format!("failed to start VIP SPI keepalive before restore: {e}"),
                 recovery_in_progress: false,
             };
@@ -105,6 +108,7 @@ pub(super) fn execute_restore_factory(
     if let Err(err) = LinuxStage2Hardware::mount_scratch_rw(&dev_str, &scratch_str) {
         let _ = vip_guard.stop_and_join();
         return Stage2ActionOutcome::Failed {
+            code: ERR_RST_SCRATCH,
             err,
             recovery_in_progress: false,
         };
@@ -115,17 +119,16 @@ pub(super) fn execute_restore_factory(
     let p1_str = hw.paths.p1_dir.to_string_lossy().to_string();
     let p3_str = hw.paths.p3_dir.to_string_lossy().to_string();
     let data_str = hw.paths.data_dir.to_string_lossy().to_string();
-    // Unmount data_dir (p4 if 4-part) before MBR revert so BLKPG_DEL_PARTITION(p4) succeeds!
-    if hw.paths.data_dir != hw.paths.p3_dir {
-        sync_all_filesystems();
-        umount_path(&data_str);
-    }
+    // Unmount data_dir (p4) before MBR revert so BLKPG_DEL_PARTITION(p4) succeeds!
+    sync_all_filesystems();
+    umount_path(&data_str);
 
     if let Err((err, rec)) = mount_restore_source_partitions(&scratch_mnt, &p1_str, &p3_str) {
         umount_path(&scratch_str);
         hw.remount_stage2_partitions_best_effort(false);
         let _ = vip_guard.stop_and_join();
         return Stage2ActionOutcome::Failed {
+            code: ERR_RST_MOUNT,
             err,
             recovery_in_progress: rec,
         };
@@ -181,6 +184,7 @@ pub(super) fn execute_restore_factory(
             watched_dev: Some(scratch_dev_path),
         },
         Err(e) => Stage2ActionOutcome::Failed {
+            code: ERR_RST_EXEC,
             err: e.to_string(),
             recovery_in_progress: rec_in_prog,
         },

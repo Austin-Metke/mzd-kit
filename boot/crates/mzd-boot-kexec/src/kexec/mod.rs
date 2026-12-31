@@ -23,7 +23,8 @@ mod tests;
 mod usb_scan;
 
 pub use bundle::{
-    ensure_internal_fastboot_cmdline, verify_os_bundle, verify_os_bundle_cancellable,
+    check_initramfs_file_installable, ensure_internal_fastboot_cmdline,
+    validate_install_initramfs_magic, verify_os_bundle, verify_os_bundle_cancellable,
     VerifiedBundleReport,
 };
 #[cfg(not(target_os = "linux"))]

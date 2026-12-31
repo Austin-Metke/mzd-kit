@@ -10,9 +10,13 @@ mod scratch_ops;
 mod stage2_launch;
 mod vip_guard;
 
-pub(crate) use display_wait::blank_lvds_display_best_effort;
+pub(crate) use display_wait::{
+    blank_lvds_display_best_effort, stop_vip_and_log, wake_lvds_display_best_effort,
+};
 pub use entry::run_as_pid1;
 pub(crate) use path_a_ops::{Pid1PathAOps, Pid1PathAOpsConfig};
+pub(crate) use scratch_ops::ensure_sd_block_node;
+pub(crate) use stage2_launch::{execve_in_place, write_reexec_sentinel_atomic};
 pub(crate) use vip_guard::VipKeepaliveGuard;
 
 use crate::OptionA2Error;
@@ -31,9 +35,9 @@ const O_RDWR: c_int = 2;
 pub(super) const O_NOCTTY: c_int = 0o400;
 const EEXIST: i32 = 17;
 const LINUX_REBOOT_CMD_RESTART: c_int = 0x0123_4567;
-pub(super) const MS_NOSUID: c_ulong = 0x0002;
-pub(super) const MS_NODEV: c_ulong = 0x0004;
-pub(super) const MS_NOEXEC: c_ulong = 0x0008;
+pub(crate) const MS_NOSUID: c_ulong = 0x0002;
+pub(crate) const MS_NODEV: c_ulong = 0x0004;
+pub(crate) const MS_NOEXEC: c_ulong = 0x0008;
 pub(crate) const MS_RDONLY: c_ulong = 0x0001;
 pub(crate) const MS_REMOUNT: c_ulong = 0x0020;
 pub(crate) const MS_NOATIME: c_ulong = 0x0400;

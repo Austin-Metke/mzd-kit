@@ -391,7 +391,7 @@ impl StandaloneMenuSession {
     {
         for ev in events.drain(..) {
             let dispatch_now = Instant::now();
-            let prev_screen = state.screen;
+            let prev_screen = state.screen.clone();
             if matches!(ev, MenuInput::OkPress) {
                 if let Some(rem) = state.usb_press_inhibit_remaining(dispatch_now) {
                     crate::diag_log::log_stderr(&format!(

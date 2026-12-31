@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `mzd-carrier kexec-stock` CLI orchestration (TOOB extraction, Stage 2 / flash-helper overlays,
+//! `mzd-carrier kexec-stock` CLI orchestration (TOOB extraction, Stage 2 overlays,
 //! dry-run reporting, and `SYS_kexec_load` / `oc_kexec_jump.ko` execution).
 
 use super::kexec_stock_args::{KexecExecMode, KexecStockArgs, parse_kexec_stock_args};
 use mzd_carrier::flash_helper::{
-    FlashHelperAction, FlashHelperBuildInputs, MAX_OPTION_A2_BIN_BYTES, MAX_STAGE2_OVERLAY_BYTES,
-    Stage2OverlayAction, Stage2OverlayBuildInputs, build_flash_helper_initrd,
-    build_stage2_overlay_initrd, patch_cmdline_for_flash_helper, patch_cmdline_for_stage2_menu,
+    MAX_STAGE2_OVERLAY_BYTES, Stage2OverlayAction, Stage2OverlayBuildInputs,
+    build_stage2_overlay_initrd, patch_cmdline_for_stage2_menu,
 };
 use mzd_carrier::kexec_stock::{
     KexecStockPlan, MAX_STOCK_CMDLINE_BYTES, MAX_STOCK_INITRD_BYTES, MAX_STOCK_ZIMAGE_SOLO,
@@ -38,10 +37,6 @@ struct Stage2Summary {
 enum OverlaySummary {
     None,
     Stage2(Stage2Summary),
-    FlashHelper {
-        action: String,
-        overlay_bytes: usize,
-    },
 }
 
 pub(crate) fn cmd_kexec_stock(args: &[String]) -> i32 {
@@ -184,7 +179,7 @@ fn load_base_payloads(parsed: &KexecStockArgs) -> Result<LoadedStockPayloads, St
             (zbytes, ibytes, String::new(), None)
         };
 
-    if parsed.flash_helper_action.is_none() && parsed.stage2_overlay_path.is_none() {
+    if parsed.stage2_overlay_path.is_none() {
         if let Some(ref c) = parsed.cmdline_arg {
             cmdline = c.clone();
         }
@@ -270,56 +265,6 @@ fn apply_requested_overlay(
         }));
     }
 
-    if let Some(ref action_name) = parsed.flash_helper_action {
-        let stock_initrd = payloads
-            .initrd
-            .as_ref()
-            .ok_or_else(|| "Stock TOOB image has no type=1 initrd for flash-helper".to_string())?;
-        verify_stock_initrd_digest(
-            stock_initrd,
-            *expected_initrd_sha256,
-            "flash-helper overlay",
-        )?;
-
-        let option_a2_bin =
-            read_regular_bounded(&parsed.option_a2_bin_path, MAX_OPTION_A2_BIN_BYTES).map_err(
-                |e| {
-                    format!(
-                        "read option-a2-ffx00 binary {}: {e}",
-                        parsed.option_a2_bin_path.display()
-                    )
-                },
-            )?;
-        let action = match action_name.as_str() {
-            "uninstall" => FlashHelperAction::Uninstall {
-                restore_erased_fill: parsed.restore_erased_fill,
-                scrub_boot1: parsed.scrub_boot1.unwrap_or(parsed.restore_erased_fill),
-                os_name: parsed.os_name.clone(),
-            },
-            "path-a-uninstall" => FlashHelperAction::PathAUninstall {
-                os_name: parsed.os_name.clone(),
-                scratch_dev: parsed.scratch_dev.clone(),
-            },
-            _ => unreachable!(),
-        };
-        let helper_res = build_flash_helper_initrd(&FlashHelperBuildInputs {
-            stock_initrd,
-            factory_sector0: payloads.factory_sector0.as_ref().unwrap(),
-            option_a2_bin: &option_a2_bin,
-            action,
-            expected_stock_sha256: parsed.expected_stock_sha256,
-        })
-        .map_err(|e| e.to_string())?;
-
-        *expected_initrd_sha256 = Some(helper_res.initrd_sha256);
-        payloads.initrd = Some(helper_res.initrd);
-        payloads.cmdline = patch_cmdline_for_flash_helper(&payloads.cmdline);
-        return Ok(OverlaySummary::FlashHelper {
-            action: action_name.clone(),
-            overlay_bytes: helper_res.overlay_bytes,
-        });
-    }
-
     Ok(OverlaySummary::None)
 }
 
@@ -376,10 +321,6 @@ fn print_dry_run_plan(
 
     let overlay_note = match overlay {
         OverlaySummary::None => String::new(),
-        OverlaySummary::FlashHelper {
-            action,
-            overlay_bytes,
-        } => format!(" flash_helper_action={action} overlay_bytes={overlay_bytes}"),
         OverlaySummary::Stage2(s) => format!(
             " stage2_action={} action_overlay_bytes={} stage2_overlay_bytes={}",
             s.action_label, s.action_overlay_bytes, s.stage2_overlay_bytes
@@ -431,9 +372,6 @@ fn execute_via_module(
         Ok(summary) => {
             let overlay_note = match overlay {
                 OverlaySummary::None => String::new(),
-                OverlaySummary::FlashHelper { action, .. } => {
-                    format!(" flash_helper_action={action}")
-                }
                 OverlaySummary::Stage2(s) => format!(" stage2_action={}", s.action_label),
             };
             println!(
@@ -462,11 +400,9 @@ fn execute_via_native(
     let mut transport = native_kexec_transport();
     match execute_stock_kexec(plan, transport.as_mut(), load_only) {
         Ok(()) => {
-            let fh_note = match overlay {
-                OverlaySummary::FlashHelper { action, .. } => {
-                    format!(" flash_helper_action={action}")
-                }
-                OverlaySummary::None | OverlaySummary::Stage2(_) => String::new(),
+            let stage2_note = match overlay {
+                OverlaySummary::Stage2(s) => format!(" stage2_action={}", s.action_label),
+                OverlaySummary::None => String::new(),
             };
             println!(
                 "KEXEC_STOCK_OK: entry=0x{:08x} mach_type=0x{:04x} segments={} load_only={} zimage_sha256={}{}",
@@ -475,7 +411,7 @@ fn execute_via_native(
                 plan.segments.len(),
                 usize::from(load_only),
                 plan.zimage_sha256,
-                fh_note,
+                stage2_note,
             );
             0
         }

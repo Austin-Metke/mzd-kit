@@ -4,14 +4,16 @@
 
 use super::{
     MockPathAOps, make_synthetic_factory_mbr, make_synthetic_ffx00,
-    make_synthetic_two_stage_payload, make_synthetic_zimage_dtb, seed_staged_os,
+    make_synthetic_two_stage_payload, make_synthetic_zimage_dtb, make_test_rootfs_cpio,
+    seed_staged_os,
 };
+use crate::cpio::{CPIO_MODE_DIR, CPIO_MODE_REG_EXEC, CpioEntry};
 use crate::path_a::payloads::classify_slot_initramfs_filename;
 use crate::path_a::staging::stage_os_boot_files;
 use crate::path_a::*;
 use crate::scratch::ScratchMediaKind;
 use crate::sha256::{Digest, Sha256};
-use crate::tar_stream::{TarTreePolicy, archive_dir_to_tar_with_policy, hash_dir_tree};
+use crate::tar_stream::hash_dir_tree;
 use crate::{
     ARM_ZIMAGE_MAGIC_LE, FDT_MAGIC_BE, OptionA2Error, WriteSafetyAuth,
     inspect_installed_stage1_mzd1, write_atomic_regular_backup,
@@ -36,8 +38,8 @@ use std::path::{Path, PathBuf};
 
 fn verify_os_swap_crash_recovery_matrix(
     p4_dir: &Path,
-    os_v1_dir: &Path,
-    os_v2_dir: &Path,
+    os_v1_cpio: &RootfsSource,
+    os_v2_cpio: &RootfsSource,
     ts_v2: &TwoStagePayloadSpec,
 ) {
     // (a) Stage v1 into `os` and corrupt `os.next` -> CleanedStaleTemp
@@ -48,7 +50,7 @@ fn verify_os_swap_crash_recovery_matrix(
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("1.0.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_v1_dir.to_path_buf()),
+            rootfs_source: os_v1_cpio.clone(),
             cmdline: None,
         },
         ts_v2,
@@ -77,7 +79,7 @@ fn verify_os_swap_crash_recovery_matrix(
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("2.0.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_v2_dir.to_path_buf()),
+            rootfs_source: os_v2_cpio.clone(),
             cmdline: None,
         },
         ts_v2,
@@ -153,7 +155,7 @@ fn make_update_opts_for_v1_test(
     p3_dir: &Path,
     ffx00: &Path,
     boot1: &Path,
-    os_v2_dir: &Path,
+    os_v2_cpio: &RootfsSource,
     ts_v2: &TwoStagePayloadSpec,
     stock_sha: Digest,
 ) -> SingleSlotUpdateOptions {
@@ -171,7 +173,7 @@ fn make_update_opts_for_v1_test(
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("2.0.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_v2_dir.to_path_buf()),
+            rootfs_source: os_v2_cpio.clone(),
             cmdline: None,
         },
         slot_kernel_path: ts_v2.slot_kernel_path.clone(),
@@ -202,15 +204,25 @@ fn single_slot_atomic_update_crash_recovery_and_v1_to_v2_upgrade() {
     write_atomic_regular_backup(&p3_dir.join(FACTORY_SECTOR0_REL_PATH), &factory_s0).unwrap();
     let ts_v2 = make_synthetic_two_stage_payload(&root, "v2", 0, 0x77, stock_sha);
 
-    let os_v1_dir = root.join("os_v1");
-    fs::create_dir_all(os_v1_dir.join("bin")).unwrap();
-    fs::write(os_v1_dir.join("bin/ver"), b"v1\n").unwrap();
-    let os_v2_dir = root.join("os_v2");
-    fs::create_dir_all(os_v2_dir.join("bin")).unwrap();
-    fs::write(os_v2_dir.join("bin/ver"), b"v2\n").unwrap();
+    let (os_v1_cpio, _) = make_test_rootfs_cpio(
+        &root.join("os_v1.cpio"),
+        &[CpioEntry {
+            name: "bin/ver",
+            mode: CPIO_MODE_REG_EXEC,
+            data: b"v1\n",
+        }],
+    );
+    let (os_v2_cpio, _) = make_test_rootfs_cpio(
+        &root.join("os_v2.cpio"),
+        &[CpioEntry {
+            name: "bin/ver",
+            mode: CPIO_MODE_REG_EXEC,
+            data: b"v2\n",
+        }],
+    );
 
     // 1. Crash recovery matrix on p4:/mzd-boot/{os,os.next,os.prev}
-    verify_os_swap_crash_recovery_matrix(&p4_dir, &os_v1_dir, &os_v2_dir, &ts_v2);
+    verify_os_swap_crash_recovery_matrix(&p4_dir, &os_v1_cpio, &os_v2_cpio, &ts_v2);
 
     // 2. Seamless in-place MZB1 v1 -> MZB1 v2 upgrade from legacy A/B car!
     let _ = fs::remove_dir_all(&p4_dir);
@@ -222,7 +234,13 @@ fn single_slot_atomic_update_crash_recovery_and_v1_to_v2_upgrade() {
     seed_legacy_v1_boot1(&boot1);
 
     let base_opts = make_update_opts_for_v1_test(
-        &p4_dir, &p3_dir, &ffx00, &boot1, &os_v2_dir, &ts_v2, stock_sha,
+        &p4_dir,
+        &p3_dir,
+        &ffx00,
+        &boot1,
+        &os_v2_cpio,
+        &ts_v2,
+        stock_sha,
     );
 
     // (a) Upgrading v1 WITHOUT stage1_bin_path MUST fail closed leaving slots/ untouched!
@@ -280,61 +298,86 @@ fn single_slot_atomic_update_crash_recovery_and_v1_to_v2_upgrade() {
     let _ = fs::remove_dir_all(&root);
 }
 
-#[test]
-fn path_a_tar_rootfs_install_and_swap_preserves_symlinks_and_verifies_sha256() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+fn build_symlink_swap_cpio(cpio_path: &Path) -> (RootfsSource, Digest) {
+    make_test_rootfs_cpio(
+        cpio_path,
+        &[
+            CpioEntry {
+                name: "bin",
+                mode: CPIO_MODE_DIR,
+                data: b"",
+            },
+            CpioEntry {
+                name: "lib",
+                mode: CPIO_MODE_DIR,
+                data: b"",
+            },
+            CpioEntry {
+                name: "lib/arm-linux-gnueabihf",
+                mode: CPIO_MODE_DIR,
+                data: b"",
+            },
+            CpioEntry {
+                name: "init",
+                mode: CPIO_MODE_REG_EXEC,
+                data: b"#!/bin/sh\nexec /bin/busybox sh\n",
+            },
+            CpioEntry {
+                name: "bin/busybox",
+                mode: CPIO_MODE_REG_EXEC,
+                data: b"ELF-BB",
+            },
+            CpioEntry {
+                name: "bin/sh",
+                mode: 0o120_777,
+                data: b"busybox",
+            },
+            CpioEntry {
+                name: "lib/ld-linux-armhf.so.3",
+                mode: 0o120_777,
+                data: b"/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3",
+            },
+        ],
+    )
+}
 
-    let base = std::env::temp_dir().join(format!("mzd-patha-tar-{}", std::process::id()));
+#[test]
+fn path_a_unified_cpio_rootfs_swap_preserves_symlinks_and_verifies_sha256() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = std::env::temp_dir().join(format!("mzd-patha-cpio-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
-    let src_dir = base.join("os-src");
     let p3_dir = base.join("p3");
     let p4_dir = base.join("p4");
-    fs::create_dir_all(src_dir.join("bin")).unwrap();
-    fs::create_dir_all(src_dir.join("lib/arm-linux-gnueabihf")).unwrap();
     fs::create_dir_all(&p3_dir).unwrap();
     fs::create_dir_all(&p4_dir).unwrap();
-    fs::write(src_dir.join("init"), b"#!/bin/sh\nexec /bin/busybox sh\n").unwrap();
-    fs::set_permissions(src_dir.join("init"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(src_dir.join("bin/busybox"), b"ELF-BB").unwrap();
-    fs::set_permissions(
-        src_dir.join("bin/busybox"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    symlink("busybox", src_dir.join("bin/sh")).unwrap();
-    symlink(
-        "/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3",
-        src_dir.join("lib/ld-linux-armhf.so.3"),
-    )
-    .unwrap();
 
-    let tar_path = base.join("rootfs.tar");
-    let rep =
-        archive_dir_to_tar_with_policy(&src_dir, &tar_path, TarTreePolicy::OsRootfs, |_, _| {})
-            .expect("archive rootfs.tar");
+    let cpio_path = base.join("guest-initramfs.cpio");
+    let (cpio_src, cpio_sha) = build_symlink_swap_cpio(&cpio_path);
 
     let ffx00 = base.join("ffx00.img");
     let (_s0, stock_sha) = make_synthetic_ffx00(&ffx00);
     let boot1 = base.join("boot1.img");
     fs::write(&boot1, vec![0u8; 512 * 1024]).unwrap();
     write_mzb1_atomic_to_boot1(&boot1, &Mzb1ControlBlock::default(), true).unwrap();
-    let ts = make_synthetic_two_stage_payload(&base, "tar-swap", 0, 0x22, stock_sha);
+    let ts = make_synthetic_two_stage_payload(&base, "cpio-swap", 0, 0x22, stock_sha);
 
-    seed_staged_os(
+    let (init_meta, init_tree_sha) = seed_staged_os(
         &p4_dir,
         OS_DIR_REL_PATH,
         &OsInstallSpec {
             os_id: Some("initial-os".to_string()),
             os_name: "InitialOS".to_string(),
             os_version: Some("0.1.0".to_string()),
-            rootfs_source: RootfsSource::Directory(src_dir),
+            rootfs_source: cpio_src,
             cmdline: None,
         },
         &ts,
         Some("2.0.0"),
     );
+    assert_eq!(init_meta.name, "InitialOS");
 
-    let make_tar_opts = |sha: Digest| SingleSlotUpdateOptions {
+    let make_cpio_opts = |sha: Digest| SingleSlotUpdateOptions {
         p4_dir: p4_dir.clone(),
         p3_dir: p3_dir.clone(),
         ffx00_path: ffx00.clone(),
@@ -347,8 +390,8 @@ fn path_a_tar_rootfs_install_and_swap_preserves_symlinks_and_verifies_sha256() {
             os_id: Some("fat32-os".to_string()),
             os_name: "Fat32OS".to_string(),
             os_version: Some("1.0.0".to_string()),
-            rootfs_source: RootfsSource::TarFile {
-                path: tar_path.clone(),
+            rootfs_source: RootfsSource::InitramfsCpioZst {
+                path: cpio_path.clone(),
                 expected_sha256: Some(sha),
             },
             cmdline: None,
@@ -367,7 +410,7 @@ fn path_a_tar_rootfs_install_and_swap_preserves_symlinks_and_verifies_sha256() {
 
     // 1. Tampered expected_sha256 MUST fail closed without replacing live p4:/mzd-boot/os/!
     assert!(matches!(
-        execute_single_slot_update(&make_tar_opts(Digest([0x55; 32]))),
+        execute_single_slot_update(&make_cpio_opts(Digest([0x55; 32]))),
         Err(OptionA2Error::IntegrityMismatch(_))
     ));
     assert_eq!(
@@ -376,14 +419,14 @@ fn path_a_tar_rootfs_install_and_swap_preserves_symlinks_and_verifies_sha256() {
     );
 
     // 2. Matching expected_sha256 succeeds and preserves POSIX permissions & symlinks!
-    let swap = execute_single_slot_update(&make_tar_opts(rep.tar_sha256))
-        .expect("single-slot update from rootfs.tar");
-    assert_eq!(swap.rootfs_sha256, rep.tree_sha256.to_string());
+    let swap = execute_single_slot_update(&make_cpio_opts(cpio_sha))
+        .expect("single-slot update from unified CPIO initramfs");
+    assert_eq!(swap.rootfs_sha256, init_tree_sha.to_string());
     let meta_after = load_os_meta(&p4_dir.join(OS_META_REL_PATH)).unwrap();
     assert_eq!(meta_after.id.as_deref(), Some("fat32-os"));
     assert_eq!(
         meta_after.rootfs_tar_sha256.as_deref(),
-        Some(rep.tar_sha256.to_string().as_str())
+        Some(cpio_sha.to_string().as_str())
     );
     let os_root = p4_dir.join("mzd-boot/os/rootfs");
     assert_eq!(
@@ -463,10 +506,21 @@ fn verify_two_stage_swaps_and_bootloader_upgrade(
     factory_s0: &[u8; 512],
     stock_sha: Digest,
 ) {
-    let os_v2_dir = root.join("os_v2_rootfs");
-    fs::create_dir_all(os_v2_dir.join("bin")).unwrap();
-    fs::write(os_v2_dir.join("init"), b"#!/bin/sh\n").unwrap();
-    fs::write(os_v2_dir.join("bin/os-daemon"), b"daemon-v2").unwrap();
+    let (os_v2_cpio, _) = make_test_rootfs_cpio(
+        &root.join("os_v2_rootfs.cpio"),
+        &[
+            CpioEntry {
+                name: "init",
+                mode: CPIO_MODE_REG_EXEC,
+                data: b"#!/bin/sh\n",
+            },
+            CpioEntry {
+                name: "bin/os-daemon",
+                mode: CPIO_MODE_REG_EXEC,
+                data: b"daemon-v2",
+            },
+        ],
+    );
 
     let base_swap = |ver: &str| SingleSlotUpdateOptions {
         p4_dir: p4_dir.to_path_buf(),
@@ -478,7 +532,7 @@ fn verify_two_stage_swaps_and_bootloader_upgrade(
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some(ver.to_string()),
-            rootfs_source: RootfsSource::Directory(os_v2_dir.clone()),
+            rootfs_source: os_v2_cpio.clone(),
             cmdline: Some("console=ttymxc1,115200".to_string()),
         },
         slot_kernel_path: ts_v1.slot_kernel_path.clone(),
@@ -598,10 +652,21 @@ fn two_stage_four_partition_install_ab_swap_bootloader_update_resume_and_0byte_u
     ts_v1.slot_cmdline = Some("console=ttymxc1,115200 mzd_boot.live_usb=1 quiet".to_string());
     let s1_v1_sha = ts_v1.expected_stage1_sha256.unwrap();
 
-    let os_v1_dir = root.join("os_v1_rootfs");
-    fs::create_dir_all(os_v1_dir.join("bin")).unwrap();
-    fs::write(os_v1_dir.join("init"), b"#!/bin/sh\n").unwrap();
-    fs::write(os_v1_dir.join("bin/os-daemon"), b"daemon-v1").unwrap();
+    let (os_v1_cpio, _) = make_test_rootfs_cpio(
+        &root.join("os_v1_rootfs.cpio"),
+        &[
+            CpioEntry {
+                name: "init",
+                mode: CPIO_MODE_REG_EXEC,
+                data: b"#!/bin/sh\n",
+            },
+            CpioEntry {
+                name: "bin/os-daemon",
+                mode: CPIO_MODE_REG_EXEC,
+                data: b"daemon-v1",
+            },
+        ],
+    );
 
     let mut ops = MockPathAOps {
         disk: factory_layout.disk,
@@ -631,7 +696,7 @@ fn two_stage_four_partition_install_ab_swap_bootloader_update_resume_and_0byte_u
             os_id: Some("greenlight".to_string()),
             os_name: "Greenlight".to_string(),
             os_version: Some("1.0.0".to_string()),
-            rootfs_source: RootfsSource::Directory(os_v1_dir),
+            rootfs_source: os_v1_cpio,
             cmdline: Some("console=ttymxc1,115200 mzd_boot.live_usb=1".to_string()),
         },
         two_stage: ts_v1.clone(),
@@ -748,16 +813,25 @@ fn single_slot_update_with_progress_emits_smooth_monotonic_zero_to_hundred() {
     let _ = fs::remove_dir_all(&root);
     let p4_dir = root.join("p4");
     let p3_dir = root.join("p3");
-    let src_rootfs = root.join("src-rootfs");
-    fs::create_dir_all(src_rootfs.join("bin")).unwrap();
-    fs::create_dir_all(src_rootfs.join("lib")).unwrap();
-    fs::write(src_rootfs.join("bin/app"), vec![0x42u8; 160 * 1024]).unwrap();
-    fs::write(src_rootfs.join("lib/data.bin"), vec![0x7au8; 160 * 1024]).unwrap();
-
-    let tar_path = root.join("rootfs.tar");
-    let tar_rep =
-        archive_dir_to_tar_with_policy(&src_rootfs, &tar_path, TarTreePolicy::OsRootfs, |_, _| {})
-            .unwrap();
+    fs::create_dir_all(&p4_dir).unwrap();
+    fs::create_dir_all(&p3_dir).unwrap();
+    let app_blob = vec![0x42u8; 160 * 1024];
+    let data_blob = vec![0x7au8; 160 * 1024];
+    let (cpio_src, _) = make_test_rootfs_cpio(
+        &root.join("guest-initramfs.cpio"),
+        &[
+            CpioEntry {
+                name: "bin/app",
+                mode: CPIO_MODE_REG_EXEC,
+                data: &app_blob,
+            },
+            CpioEntry {
+                name: "lib/data.bin",
+                mode: CPIO_MODE_REG_EXEC,
+                data: &data_blob,
+            },
+        ],
+    );
 
     let zimg_path = root.join("zImage");
     let zimg_len = 1536 * 1024usize;
@@ -795,10 +869,7 @@ fn single_slot_update_with_progress_emits_smooth_monotonic_zero_to_hundred() {
                 os_id: Some("greenlight".to_string()),
                 os_name: "Greenlight".to_string(),
                 os_version: Some("2.2.0".to_string()),
-                rootfs_source: RootfsSource::TarFile {
-                    path: tar_path,
-                    expected_sha256: Some(tar_rep.tar_sha256),
-                },
+                rootfs_source: cpio_src,
                 cmdline: None,
             },
             slot_kernel_path: zimg_path,

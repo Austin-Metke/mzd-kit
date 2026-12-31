@@ -2,9 +2,9 @@
 //! Pure Stage 2 `mzd-carrier` CLI argument builders, Stock cmdline sanitization, and USB bundle
 //! rootfs resolution helpers.
 
+use mzd_boot_menu::mzd_boot_kexec::kexec::check_initramfs_file_installable;
 use mzd_boot_menu::state::UsbBundleInfo;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Pure helper selecting the active Two-Stage OS data block device on Stock `3.0.35`
 /// (strictly `mmcblk0p4`; legacy 3-partition `p3`-as-OS-data is retired).
@@ -134,94 +134,33 @@ pub fn build_stage2_boot_stock_args(
     args
 }
 
-/// Resolve an OS USB bundle's rootfs payload (`rootfs.tar`, `rootfs/` directory, or unified
-/// `initramfs` `.cpio.zst`/`.cpio` archive, rejecting symlinks), checking `bundle_root`, its
-/// parent mount root when `bundle_root` ends with `boot/` (standard `<usb>/boot/cmu-boot.toml` +
-/// `<usb>/rootfs.tar` layout), `bundle_root/boot/`, and an optional secondary mount root fallback.
+/// Resolve an OS bundle's unified extractable initramfs payload (`.cpio.zst` or SVR4 `newc`
+/// `.cpio`, rejecting symlinks and live-only gzip/lz4 formats via `check_initramfs_file_installable`).
 pub fn resolve_bundle_rootfs_source(
     bundle_root: &Path,
     bundle: &UsbBundleInfo,
-    extra_fallback_root: Option<&Path>,
 ) -> Result<crate::path_a::RootfsSource, String> {
-    let mut candidates: Vec<PathBuf> = vec![bundle_root.to_path_buf()];
-    if bundle_root.file_name().and_then(|n| n.to_str()) == Some("boot")
-        && let Some(parent) = bundle_root.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        candidates.push(parent.to_path_buf());
-    }
-    candidates.push(bundle_root.join("boot"));
-    if let Some(extra) = extra_fallback_root {
-        if !candidates.iter().any(|c| c == extra) {
-            candidates.push(extra.to_path_buf());
-        }
-        let extra_boot = extra.join("boot");
-        if !candidates.iter().any(|c| c == &extra_boot) {
-            candidates.push(extra_boot);
-        }
-    }
-
-    for dir in &candidates {
-        let tar_cand = dir.join("rootfs.tar");
-        if let Ok(m) = fs::symlink_metadata(&tar_cand)
-            && !m.file_type().is_symlink()
-            && m.file_type().is_file()
-        {
-            let sha = bundle
-                .rootfs_tar_sha256
-                .as_deref()
-                .map(crate::sha256::Digest::from_hex)
-                .transpose()
-                .map_err(|e| format!("invalid rootfs.tar SHA-256: {e}"))?;
-            return Ok(crate::path_a::RootfsSource::TarFile {
-                path: tar_cand,
-                expected_sha256: sha,
-            });
-        }
-        let dir_cand = dir.join("rootfs");
-        if let Ok(m) = fs::symlink_metadata(&dir_cand)
-            && !m.file_type().is_symlink()
-            && m.file_type().is_dir()
-        {
-            return Ok(crate::path_a::RootfsSource::Directory(dir_cand));
-        }
-    }
-
-    if let Some(orig_ir) = bundle.initramfs_path.as_deref() {
-        // Re-base `initramfs_path` onto `bundle_root` when single-stick installs remount the USB
-        // partition from its initial RO path onto RW `scratch_mnt`.
-        let ir_cand = match orig_ir.strip_prefix(&bundle.bundle_dir) {
-            Ok(rel) if !rel.as_os_str().is_empty() => bundle_root.join(rel),
-            _ => orig_ir.to_path_buf(),
-        };
-        if let Ok(m) = fs::symlink_metadata(&ir_cand)
-            && !m.file_type().is_symlink()
-            && m.file_type().is_file()
-        {
-            let is_extractable = crate::tar_stream::has_cpio_zst_or_newc_magic(&ir_cand)
-                .map_err(|e| format!("failed to inspect initramfs {}: {e}", ir_cand.display()))?;
-            if !is_extractable {
-                return Err(format!(
-                    "USB bundle {} has no rootfs.tar or rootfs/ directory, and initramfs {} is not an extractable zstd or SVR4 newc CPIO archive (live-only gzip/lz4/xz sticks cannot be installed to eMMC)",
-                    bundle_root.display(),
-                    ir_cand.display()
-                ));
-            }
-            let sha = bundle
-                .initramfs_sha256
-                .as_deref()
-                .map(crate::sha256::Digest::from_hex)
-                .transpose()
-                .map_err(|e| format!("invalid initramfs SHA-256: {e}"))?;
-            return Ok(crate::path_a::RootfsSource::InitramfsCpioZst {
-                path: ir_cand,
-                expected_sha256: sha,
-            });
-        }
-    }
-
-    Err(format!(
-        "USB bundle {} missing rootfs.tar, rootfs/ directory, or unified initramfs archive",
-        bundle_root.display()
-    ))
+    let orig_ir = bundle.initramfs_path.as_deref().ok_or_else(|| {
+        format!(
+            "OS bundle {} has no initramfs entry in cmu-boot.toml",
+            bundle_root.display()
+        )
+    })?;
+    // Re-base `initramfs_path` onto `bundle_root` when single-stick installs remount the USB
+    // partition from its initial RO path onto RW `scratch_mnt`.
+    let ir_cand = match orig_ir.strip_prefix(&bundle.bundle_dir) {
+        Ok(rel) if !rel.as_os_str().is_empty() => bundle_root.join(rel),
+        _ => orig_ir.to_path_buf(),
+    };
+    check_initramfs_file_installable(&ir_cand)?;
+    let sha = bundle
+        .initramfs_sha256
+        .as_deref()
+        .map(crate::sha256::Digest::from_hex)
+        .transpose()
+        .map_err(|e| format!("invalid initramfs SHA-256: {e}"))?;
+    Ok(crate::path_a::RootfsSource::InitramfsCpioZst {
+        path: ir_cand,
+        expected_sha256: sha,
+    })
 }

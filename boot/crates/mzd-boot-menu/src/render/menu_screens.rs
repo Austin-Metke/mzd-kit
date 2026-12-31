@@ -24,41 +24,48 @@ pub fn render_menu(state: &MenuState, c: &mut Canvas) {
     c.clear(COL_BG);
     let fav_footer = state.focus_supports_favorite_default();
 
-    match state.screen {
-        Screen::Main { focus } => render_main_menu(c, state, focus, false, fav_footer),
+    match &state.screen {
+        Screen::Main { focus } => render_main_menu(c, state, *focus, false, fav_footer),
         Screen::Recovery {
             focus,
             countdown_s,
             paused,
-        } => render_recovery(c, state, focus, countdown_s, paused),
-        Screen::MainWithUsb { focus } => render_main_menu(c, state, focus, true, fav_footer),
+        } => render_recovery(c, state, *focus, *countdown_s, *paused),
+        Screen::MainWithUsb { focus } => render_main_menu(c, state, *focus, true, fav_footer),
         Screen::ConfirmUninstall { focus, .. } => {
             draw_header(c, &state.version);
             draw_footer(c, true, false);
-            render_confirm_uninstall(c, state, focus);
+            render_confirm_uninstall(c, state, *focus);
         }
         Screen::ConfirmInstall { focus, return_to } => {
             draw_header(c, &state.version);
             draw_footer(c, true, false);
-            render_confirm_install(c, state, focus, return_to);
+            render_confirm_install(c, state, *focus, *return_to);
         }
-        Screen::ParkedPopup { focus } => render_parked_popup(c, state, focus),
+        Screen::ParkedPopup { focus } => render_parked_popup(c, state, *focus),
         Screen::Progress {
             kind,
             step_idx,
             pct_override,
             eta_secs_override,
-        } => render_progress_screen(c, state, kind, step_idx, pct_override, eta_secs_override),
+        } => render_progress_screen(
+            c,
+            state,
+            *kind,
+            *step_idx,
+            *pct_override,
+            *eta_secs_override,
+        ),
         Screen::ActionComplete {
             kind,
             media_removed,
             auto_restart_s,
         } => {
             draw_header(c, &state.version);
-            if !kind.requires_media_removal() || media_removed {
+            if !kind.requires_media_removal() || *media_removed {
                 draw_footer_custom(c, "OK  \u{00b7}  Restart");
             }
-            render_action_complete(c, kind, media_removed, auto_restart_s);
+            render_action_complete(c, *kind, *media_removed, *auto_restart_s);
         }
         Screen::Error {
             kind,
@@ -67,11 +74,11 @@ pub fn render_menu(state: &MenuState, c: &mut Canvas) {
             draw_header(c, &state.version);
             let footer = match kind {
                 ErrorScreenKind::UnsupportedStorage { .. } => "OK  \u{00b7}  Exit",
-                _ if can_return_to_menu => "OK  \u{00b7}  Back",
+                _ if *can_return_to_menu => "OK  \u{00b7}  Back",
                 _ => "OK  \u{00b7}  Restart",
             };
             draw_footer_custom(c, footer);
-            render_error_screen(c, kind, can_return_to_menu);
+            render_error_screen(c, kind, *can_return_to_menu);
         }
     }
 }
