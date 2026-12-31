@@ -12,27 +12,37 @@
 
 #![forbid(unsafe_code)]
 
+pub mod archive;
 mod base;
+pub mod bsp;
 pub mod compat;
 pub mod manifest;
 mod overlay;
 mod pack;
-pub mod tar;
 mod verify;
+mod verify_strict;
 
 pub use base::{
     check_lock_bundle_compatibility, write_lock_for_bundle, write_lock_for_bundle_and_layers,
+};
+pub use bsp::{
+    ArtifactReport, BaseBundleOptions, OwnedCpioEntry, SlotInitramfsOptions, Stage1PackOptions,
+    Stage1Report, decode_initramfs_stream, pack_base_bundle, pack_layer_tarball,
+    pack_slot_initramfs, pack_stage1_bin, pack_stage2_overlay, parse_all_newc_entries,
+    verify_stage1_bin, verify_static_arm32_elf,
 };
 pub use overlay::{
     append_compressed_overlay_to_initramfs, append_overlay_to_initramfs, build_guest_overlay_cpio,
     build_guest_overlay_cpio_with_binary, build_layers_overlay_cpio, validate_overlay_target_path,
 };
-pub use pack::pack_guest;
-pub use verify::{verify_live_usb_dir, verify_live_usb_dir_with_options};
+pub use pack::{PackExtras, pack_guest, pack_guest_with_extras};
+pub use verify::{
+    verify_live_usb_dir, verify_live_usb_dir_strict, verify_live_usb_dir_with_options,
+};
 
+use crate::archive::TarError;
 use crate::compat::CompatWarning;
 use crate::manifest::PackManifestError;
-use crate::tar::TarError;
 use mzd_boot_kexec::manifest::LiveUsbManifest;
 use mzd_boot_kexec::sha256::{Digest, Sha256};
 use std::collections::BTreeMap;

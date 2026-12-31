@@ -1,0 +1,643 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `cargo xtask build-sysroot`: Debian 12 Bookworm `armhf` sysroot, BusyBox base initramfs,
+//! deterministic Mozilla CA bundle, and pinned public runtime firmware builder.
+
+use crate::bsp::cpio_pack::write_reproducible_newc_cpio;
+use crate::bsp::{
+    chown_from_env, copy_file_mode, ensure_container_xtask, ensure_safe_out_dir, host_uid_gid,
+    resolve_jailed_file, run_capture, run_status, sha256_file, symlink_force,
+    verify_busybox_elf_and_applets, verify_elf_dt_needed_closure,
+};
+use clap::Args;
+use flate2::read::GzDecoder;
+use mzd_pack::archive::compress_gzip_deterministic;
+use mzd_pack::parse_all_newc_entries;
+use std::collections::{BTreeSet, VecDeque};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const WL128X_MR_FW_SHA256: &str =
+    "13de44b53a9b1e74e789f48835c11a820780c5e2f5df869689288c0eb8beebe9";
+pub const WL128X_NVS_BYTES: usize = 1113;
+
+pub const REQUIRED_BUSYBOX_APPLETS: &[&str] = &[
+    "ash",
+    "switch_root",
+    "sha256sum",
+    "udhcpc",
+    "dumpleases",
+    "renice",
+];
+
+#[derive(Args)]
+pub struct BuildSysrootArgs {
+    /// Destination sysroot directory (default: work/sysroot)
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Debian Bookworm Docker image
+    #[arg(long, default_value = "mzd-kernel-builder:release")]
+    pub image: String,
+    /// Optional Bookworm Rust builder image used to compile container xtask binary
+    #[arg(long)]
+    pub rust_image: Option<String>,
+    /// Optional proprietary blobs directory (TI128x_INIT.bts + optional 1113B wl128x-nvs.bin)
+    #[arg(long)]
+    pub blobs_dir: Option<PathBuf>,
+    /// Execute directly inside the Linux kernel-builder container
+    #[arg(long)]
+    pub in_container: bool,
+}
+
+const SEEDS: &[&str] = &[
+    "libc6:armhf",
+    "libstdc++6:armhf",
+    "libgcc-s1:armhf",
+    "libdrm2:armhf",
+    "libexpat1:armhf",
+    "zlib1g:armhf",
+    "bluez:armhf",
+    "dbus-daemon:armhf",
+    "dbus-system-bus-common",
+    "dbus-session-bus-common",
+    "hostapd:armhf",
+    "wpasupplicant:armhf",
+    "iw:armhf",
+    "iptables:armhf",
+    "ca-certificates",
+    "libcrypt1:armhf",
+    "alsa-utils:armhf",
+    "libasound2-data",
+    "v4l-utils:armhf",
+];
+
+fn skip_base_pkg(base: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "debconf",
+        "dpkg",
+        "perl",
+        "init-system-helpers",
+        "sysvinit",
+        "systemd",
+        "udev",
+        "kmod",
+        "adduser",
+        "passwd",
+        "base-passwd",
+        "media-types",
+        "openssl",
+        "sensible-utils",
+        "whiptail",
+        "dialog",
+        "lsof",
+        "procps",
+        "psmisc",
+        "netbase",
+        "lsb-base",
+    ];
+    const PREFIXES: &[&str] = &[
+        "debconf-",
+        "dpkg-",
+        "perl-",
+        "init-system-helpers-",
+        "sysvinit-",
+        "systemd-",
+        "udev-",
+        "kmod-",
+        "adduser-",
+        "passwd-",
+        "openssl-",
+    ];
+    EXACT.contains(&base) || PREFIXES.iter().any(|p| base.starts_with(p))
+}
+
+fn apt_candidate(pkg: &str) -> Option<String> {
+    let out = run_capture(
+        Command::new("apt-cache").args(["policy", pkg]),
+        "apt-cache policy",
+    )
+    .ok()?;
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Candidate:") {
+            let cand = rest.trim();
+            if !cand.is_empty() && cand != "(none)" {
+                return Some(cand.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_apt_packages() -> Result<BTreeSet<String>, String> {
+    let mut seen = BTreeSet::new();
+    let mut resolved = BTreeSet::new();
+    let mut queue: VecDeque<String> = SEEDS.iter().map(|s| (*s).to_string()).collect();
+
+    while let Some(mut pkg) = queue.pop_front() {
+        if !seen.insert(pkg.clone()) {
+            continue;
+        }
+        let base = pkg.split(':').next().unwrap_or(&pkg);
+        if skip_base_pkg(base) && !SEEDS.contains(&pkg.as_str()) {
+            continue;
+        }
+        if apt_candidate(&pkg).is_none() {
+            if pkg.ends_with(":armhf") && apt_candidate(base).is_some() {
+                pkg = base.to_string();
+            } else {
+                continue;
+            }
+        }
+        resolved.insert(pkg.clone());
+        let deps = run_capture(
+            Command::new("apt-cache").args([
+                "depends",
+                "--no-recommends",
+                "--no-suggests",
+                "--no-conflicts",
+                "--no-breaks",
+                "--no-replaces",
+                "--no-enhances",
+                &pkg,
+            ]),
+            "apt-cache depends",
+        )
+        .unwrap_or_default();
+        for line in deps.lines() {
+            let trimmed = line.trim();
+            let raw_dep = trimmed
+                .strip_prefix("Depends:")
+                .or_else(|| trimmed.strip_prefix("PreDepends:"));
+            if let Some(rest) = raw_dep {
+                let d = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c| c == '<' || c == '>');
+                if d.is_empty() {
+                    continue;
+                }
+                let dep = if d.contains(':') {
+                    d.to_string()
+                } else {
+                    format!("{d}:armhf")
+                };
+                if !seen.contains(&dep) {
+                    queue.push_back(dep);
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn enable_debian_nonfree_apt_sources() -> Result<(), String> {
+    let deb822 = Path::new("/etc/apt/sources.list.d/debian.sources");
+    if deb822.is_file() {
+        let txt = fs::read_to_string(deb822).map_err(|e| format!("read debian.sources: {e}"))?;
+        let updated: String = txt
+            .lines()
+            .map(|l| {
+                if l.trim() == "Components: main" {
+                    "Components: main non-free-firmware non-free".to_string()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(deb822, updated).map_err(|e| format!("write debian.sources: {e}"))?;
+        return Ok(());
+    }
+    let list = Path::new("/etc/apt/sources.list");
+    if list.is_file() {
+        let txt = fs::read_to_string(list).map_err(|e| format!("read sources.list: {e}"))?;
+        let updated: String = txt
+            .lines()
+            .map(|l| {
+                if let Some(prefix) = l.strip_suffix(" main") {
+                    format!("{prefix} main non-free-firmware non-free")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(list, updated).map_err(|e| format!("write sources.list: {e}"))?;
+    }
+    Ok(())
+}
+
+fn extract_debs_in_dir(deb_dir: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| format!("mkdir {}: {e}", dest.display()))?;
+    let mut debs: Vec<PathBuf> = fs::read_dir(deb_dir)
+        .map_err(|e| format!("read_dir {}: {e}", deb_dir.display()))?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("deb"))
+        .collect();
+    debs.sort();
+    for deb in debs {
+        run_status(
+            Command::new("dpkg-deb").arg("-x").arg(&deb).arg(dest),
+            &format!("dpkg-deb -x {}", deb.display()),
+        )?;
+    }
+    Ok(())
+}
+
+fn stage_busybox_and_firmware(out_dir: &Path) -> Result<(), String> {
+    let bb_debs = Path::new("/tmp/bb-debs");
+    let bb_extract = Path::new("/tmp/bb-extract");
+    let bb_stage = Path::new("/tmp/bb-stage");
+    for d in [bb_debs, bb_extract, bb_stage] {
+        let _ = fs::remove_dir_all(d);
+        fs::create_dir_all(d).map_err(|e| format!("mkdir {}: {e}", d.display()))?;
+    }
+    run_status(
+        Command::new("apt-get")
+            .args(["download", "-qq", "busybox-static:armhf"])
+            .current_dir(bb_debs),
+        "apt-get download busybox-static:armhf",
+    )?;
+    extract_debs_in_dir(bb_debs, bb_extract)?;
+    let bb_src = [
+        bb_extract.join("bin/busybox"),
+        bb_extract.join("usr/bin/busybox"),
+    ]
+    .into_iter()
+    .find(|p| fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file()))
+    .ok_or_else(|| "busybox missing from busybox-static:armhf".to_string())?;
+    let bb_bytes = fs::read(&bb_src).map_err(|e| format!("read busybox: {e}"))?;
+    verify_busybox_elf_and_applets(&bb_bytes, REQUIRED_BUSYBOX_APPLETS)?;
+    copy_file_mode(&bb_src, &bb_stage.join("bin/busybox"), 0o755)?;
+    let cpio = write_reproducible_newc_cpio(bb_stage, &[])?;
+    let gz = compress_gzip_deterministic(&cpio).map_err(|e| format!("gzip busybox cpio: {e}"))?;
+    fs::write(out_dir.join("initramfs.cpio.gz"), gz)
+        .map_err(|e| format!("write initramfs.cpio.gz: {e}"))?;
+
+    let fw_debs = Path::new("/tmp/fw-debs");
+    let fw_extract = Path::new("/tmp/fw-extract");
+    for d in [fw_debs, fw_extract] {
+        let _ = fs::remove_dir_all(d);
+        fs::create_dir_all(d).map_err(|e| format!("mkdir {}: {e}", d.display()))?;
+    }
+    run_status(
+        Command::new("apt-get")
+            .args([
+                "download",
+                "-qq",
+                "firmware-ti-connectivity",
+                "firmware-misc-nonfree",
+                "wireless-regdb",
+            ])
+            .current_dir(fw_debs),
+        "apt-get download firmware debs",
+    )?;
+    extract_debs_in_dir(fw_debs, fw_extract)?;
+    let fw_canon = fs::canonicalize(fw_extract).map_err(|e| format!("canon fw_extract: {e}"))?;
+
+    let mr_src = resolve_jailed_file(
+        &fw_canon,
+        Path::new("lib/firmware/ti-connectivity/wl128x-fw-5-mr.bin"),
+    )
+    .ok_or_else(|| "wl128x-fw-5-mr.bin missing from firmware-ti-connectivity".to_string())?;
+    copy_file_mode(
+        &mr_src,
+        &out_dir.join("wl128x-fw5/wl128x-fw-5-mr.bin"),
+        0o644,
+    )?;
+
+    for nvs in ["wl1271-nvs.bin", "wl128x-nvs.bin"] {
+        let rel = Path::new("lib/firmware/ti-connectivity").join(nvs);
+        let src = resolve_jailed_file(&fw_canon, &rel)
+            .ok_or_else(|| format!("{nvs} missing from firmware-ti-connectivity"))?;
+        copy_file_mode(
+            &src,
+            &out_dir
+                .join("cmu-bins/lib/firmware/ti-connectivity")
+                .join(nvs),
+            0o644,
+        )?;
+    }
+    let sdma = resolve_jailed_file(&fw_canon, Path::new("lib/firmware/imx/sdma/sdma-imx6q.bin"))
+        .ok_or_else(|| "sdma-imx6q.bin missing from firmware-misc-nonfree".to_string())?;
+    copy_file_mode(&sdma, &out_dir.join("sdma-imx6q.bin"), 0o644)?;
+
+    let (reg_db, reg_p7s) =
+        if resolve_jailed_file(&fw_canon, Path::new("lib/firmware/regulatory.db-upstream"))
+            .is_some()
+        {
+            (
+                "lib/firmware/regulatory.db-upstream",
+                "lib/firmware/regulatory.db.p7s-upstream",
+            )
+        } else {
+            (
+                "lib/firmware/regulatory.db",
+                "lib/firmware/regulatory.db.p7s",
+            )
+        };
+    let db_src = resolve_jailed_file(&fw_canon, Path::new(reg_db))
+        .ok_or_else(|| format!("{reg_db} missing"))?;
+    let p7s_src = resolve_jailed_file(&fw_canon, Path::new(reg_p7s))
+        .ok_or_else(|| format!("{reg_p7s} missing"))?;
+    copy_file_mode(&db_src, &out_dir.join("regulatory.db"), 0o644)?;
+    copy_file_mode(&p7s_src, &out_dir.join("regulatory.db.p7s"), 0o644)?;
+    Ok(())
+}
+
+fn build_sysroot_inner(out_dir: &Path) -> Result<(), String> {
+    enable_debian_nonfree_apt_sources()?;
+    run_status(
+        Command::new("dpkg").args(["--add-architecture", "armhf"]),
+        "dpkg --add-architecture armhf",
+    )?;
+    run_status(
+        Command::new("apt-get")
+            .args(["update", "-qq"])
+            .env("DEBIAN_FRONTEND", "noninteractive"),
+        "apt-get update",
+    )?;
+
+    let resolved = resolve_apt_packages()?;
+    let debs_dir = Path::new("/tmp/debs");
+    let stage_root = Path::new("/tmp/stage-root");
+    for d in [debs_dir, stage_root] {
+        let _ = fs::remove_dir_all(d);
+        fs::create_dir_all(d).map_err(|e| format!("mkdir {}: {e}", d.display()))?;
+    }
+    let mut dl = Command::new("apt-get");
+    dl.args(["download", "-qq"]).current_dir(debs_dir);
+    for pkg in &resolved {
+        dl.arg(pkg);
+    }
+    run_status(&mut dl, "apt-get download armhf sysroot packages")?;
+    extract_debs_in_dir(debs_dir, stage_root)?;
+
+    if stage_root.join("usr/lib/arm-linux-gnueabihf").is_dir()
+        && fs::symlink_metadata(stage_root.join("lib/arm-linux-gnueabihf")).is_err()
+    {
+        symlink_force(
+            "../usr/lib/arm-linux-gnueabihf",
+            &stage_root.join("lib/arm-linux-gnueabihf"),
+        )?;
+    }
+    for (dst, cands) in [
+        ("usr/bin/iw", &["sbin/iw", "usr/sbin/iw", "bin/iw"][..]),
+        ("usr/sbin/wpa_supplicant", &["sbin/wpa_supplicant"][..]),
+        (
+            "usr/sbin/xtables-legacy-multi",
+            &["sbin/xtables-legacy-multi"][..],
+        ),
+    ] {
+        if fs::symlink_metadata(stage_root.join(dst)).is_err() {
+            for &c in cands {
+                let p = stage_root.join(c);
+                if p.is_file() {
+                    copy_file_mode(&p, &stage_root.join(dst), 0o755)?;
+                    break;
+                }
+            }
+        }
+    }
+
+    stage_busybox_and_firmware(out_dir)?;
+
+    fs::create_dir_all(stage_root.join("etc")).map_err(|e| format!("mkdir etc: {e}"))?;
+    fs::write(
+        stage_root.join("etc/greenlight-sysroot-profile"),
+        "suite=bookworm\narch=armhf\n",
+    )
+    .map_err(|e| format!("write sysroot profile: {e}"))?;
+
+    let arm_tools = out_dir.join("arm-tools");
+    fs::create_dir_all(&arm_tools).map_err(|e| format!("mkdir arm-tools: {e}"))?;
+    let final_rootfs = arm_tools.join("rootfs");
+    let _ = fs::remove_dir_all(&final_rootfs);
+    run_status(
+        Command::new("mv").arg(stage_root).arg(&final_rootfs),
+        "move stage-root to /out/arm-tools/rootfs",
+    )?;
+    chown_from_env(&[
+        &out_dir.join("arm-tools"),
+        &out_dir.join("initramfs.cpio.gz"),
+        &out_dir.join("wl128x-fw5"),
+        &out_dir.join("cmu-bins"),
+        &out_dir.join("sdma-imx6q.bin"),
+        &out_dir.join("regulatory.db"),
+        &out_dir.join("regulatory.db.p7s"),
+    ]);
+    Ok(())
+}
+
+fn assemble_deterministic_ca_bundle(rootfs: &Path) -> Result<usize, String> {
+    let moz_dir = rootfs.join("usr/share/ca-certificates/mozilla");
+    if !moz_dir.is_dir() {
+        return Err(format!("missing mozilla CA dir: {}", moz_dir.display()));
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(&moz_dir)
+        .map_err(|e| format!("read_dir {}: {e}", moz_dir.display()))?
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("crt"))
+        .collect();
+    entries.sort();
+
+    let mut parts = Vec::new();
+    for p in entries {
+        let meta = fs::symlink_metadata(&p).map_err(|e| format!("stat {}: {e}", p.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let raw = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+        let norm = raw.replace("\r\n", "\n");
+        let trimmed = norm.trim();
+        if !trimmed.contains("-----BEGIN CERTIFICATE-----")
+            || !trimmed.contains("-----END CERTIFICATE-----")
+        {
+            return Err(format!("malformed PEM cert in {}", p.display()));
+        }
+        parts.push(trimmed.to_string());
+    }
+    if parts.len() < 50 {
+        return Err(format!(
+            "expected >= 50 Mozilla root CAs, got {}",
+            parts.len()
+        ));
+    }
+    let out_dir = rootfs.join("etc/ssl/certs");
+    fs::create_dir_all(&out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+    let out_path = out_dir.join("ca-certificates.crt");
+    let _ = fs::remove_file(&out_path);
+    fs::write(&out_path, format!("{}\n", parts.join("\n")))
+        .map_err(|e| format!("write {}: {e}", out_path.display()))?;
+    Ok(parts.len())
+}
+
+pub fn verify_busybox_initramfs(initramfs_gz: &Path) -> Result<Vec<u8>, String> {
+    let raw =
+        fs::read(initramfs_gz).map_err(|e| format!("read {}: {e}", initramfs_gz.display()))?;
+    let mut dec = GzDecoder::new(raw.as_slice());
+    let mut cpio = Vec::new();
+    dec.read_to_end(&mut cpio)
+        .map_err(|e| format!("gunzip {}: {e}", initramfs_gz.display()))?;
+    let entries = parse_all_newc_entries(&cpio)
+        .map_err(|e| format!("parse {}: {e}", initramfs_gz.display()))?;
+    let bb = entries
+        .into_iter()
+        .find(|e| {
+            let n = e.name.trim_start_matches("./").trim_start_matches('/');
+            n == "bin/busybox" && (e.mode & 0o170_000) == 0o100_000
+        })
+        .ok_or_else(|| "initramfs.cpio.gz missing regular bin/busybox entry".to_string())?
+        .data;
+    verify_busybox_elf_and_applets(&bb, REQUIRED_BUSYBOX_APPLETS)?;
+    Ok(bb)
+}
+
+fn verify_sysroot_outputs(
+    out_canon: &Path,
+    blobs_dir: Option<&Path>,
+) -> Result<(usize, usize), String> {
+    let rootfs = out_canon.join("arm-tools/rootfs");
+    let ca_count = assemble_deterministic_ca_bundle(&rootfs)?;
+    let mr_sha = sha256_file(&out_canon.join("wl128x-fw5/wl128x-fw-5-mr.bin"))?;
+    if mr_sha != WL128X_MR_FW_SHA256 {
+        return Err(format!(
+            "wl128x-fw-5-mr.bin SHA-256 mismatch: expected {WL128X_MR_FW_SHA256}, got {mr_sha}"
+        ));
+    }
+    let nvs_len =
+        fs::metadata(out_canon.join("cmu-bins/lib/firmware/ti-connectivity/wl128x-nvs.bin"))
+            .map_err(|e| format!("stat wl128x-nvs.bin: {e}"))?
+            .len() as usize;
+    if nvs_len != WL128X_NVS_BYTES {
+        return Err(format!(
+            "wl128x-nvs.bin size mismatch: got {nvs_len} B, expected {WL128X_NVS_BYTES} B"
+        ));
+    }
+    verify_busybox_initramfs(&out_canon.join("initramfs.cpio.gz"))?;
+
+    let rootfs_canon =
+        fs::canonicalize(&rootfs).map_err(|e| format!("canonicalize rootfs: {e}"))?;
+    let req_bins = [
+        "usr/bin/amixer",
+        "usr/bin/aplay",
+        "usr/bin/media-ctl",
+        "usr/bin/v4l2-ctl",
+        "usr/bin/dbus-daemon",
+        "usr/bin/iw",
+        "usr/sbin/hostapd",
+        "usr/sbin/wpa_supplicant",
+        "usr/sbin/xtables-legacy-multi",
+        "usr/libexec/bluetooth/bluetoothd",
+    ];
+    let mut resolved_bins = Vec::new();
+    for rel in req_bins {
+        let p = resolve_jailed_file(&rootfs_canon, Path::new(rel))
+            .ok_or_else(|| format!("required Bookworm armhf binary missing: {rel}"))?;
+        resolved_bins.push(p);
+    }
+    for xt in [
+        "libxt_standard.so",
+        "libxt_conntrack.so",
+        "libxt_state.so",
+        "libxt_udp.so",
+        "libxt_tcp.so",
+    ] {
+        let ok = resolve_jailed_file(
+            &rootfs_canon,
+            &Path::new("usr/lib/arm-linux-gnueabihf/xtables").join(xt),
+        )
+        .or_else(|| {
+            resolve_jailed_file(
+                &rootfs_canon,
+                &Path::new("lib/arm-linux-gnueabihf/xtables").join(xt),
+            )
+        });
+        if ok.is_none() {
+            return Err(format!("required xtables plugin missing: {xt}"));
+        }
+    }
+    let lib_dirs = vec![
+        rootfs_canon.join("lib/arm-linux-gnueabihf"),
+        rootfs_canon.join("usr/lib/arm-linux-gnueabihf"),
+    ];
+    let elf_count =
+        verify_elf_dt_needed_closure(&rootfs_canon, &lib_dirs, &resolved_bins, &BTreeSet::new())?;
+
+    if let Some(bdir) = blobs_dir {
+        let bt = bdir.join("TI128x_INIT.bts");
+        if bt.is_file() {
+            copy_file_mode(
+                &bt,
+                &out_canon.join("cmu-bins/lib/firmware/TI128x_INIT.bts"),
+                0o644,
+            )?;
+        }
+        let nvs = bdir.join("wl128x-nvs.bin");
+        if nvs.is_file() {
+            let sz = fs::metadata(&nvs)
+                .map_err(|e| format!("stat custom nvs: {e}"))?
+                .len() as usize;
+            if sz != WL128X_NVS_BYTES {
+                return Err(format!(
+                    "custom wl128x-nvs.bin is {sz} B (expected {WL128X_NVS_BYTES} B)"
+                ));
+            }
+            copy_file_mode(
+                &nvs,
+                &out_canon.join("cmu-bins/lib/firmware/ti-connectivity/wl128x-nvs.bin"),
+                0o644,
+            )?;
+        }
+    }
+    Ok((ca_count, elf_count))
+}
+
+pub fn run(repo: &Path, args: &BuildSysrootArgs) -> Result<(), String> {
+    if args.in_container {
+        let out_dir = args.out.clone().unwrap_or_else(|| PathBuf::from("/out"));
+        return build_sysroot_inner(&out_dir);
+    }
+
+    let out_dir = args
+        .out
+        .clone()
+        .unwrap_or_else(|| repo.join("work/sysroot"));
+    let out_canon = ensure_safe_out_dir(&out_dir, "--out", true)?;
+    let (uid, gid) = host_uid_gid();
+    let xtask_bin = ensure_container_xtask(repo, args.rust_image.as_deref(), false)?;
+
+    run_status(
+        Command::new("docker")
+            .args(["run", "--rm"])
+            .args(["-v", &format!("{}:/out", out_canon.display())])
+            .args([
+                "-v",
+                &format!("{}:/usr/local/bin/xtask:ro", xtask_bin.display()),
+            ])
+            .args(["-e", &format!("HOST_UID={uid}")])
+            .args(["-e", &format!("HOST_GID={gid}")])
+            .arg(&args.image)
+            .args([
+                "/usr/local/bin/xtask",
+                "build-sysroot",
+                "--in-container",
+                "--out",
+                "/out",
+            ]),
+        "build-sysroot docker",
+    )?;
+
+    let (ca_count, elf_count) = verify_sysroot_outputs(&out_canon, args.blobs_dir.as_deref())?;
+
+    println!(
+        "SYSROOT_BUILD_OK: {} ({ca_count} Mozilla CAs, {elf_count} armhf ELFs DT_NEEDED PASS, wl128x-fw-5-mr SHA-256 PASS)",
+        out_canon.display()
+    );
+    Ok(())
+}
