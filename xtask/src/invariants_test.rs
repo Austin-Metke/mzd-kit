@@ -2,11 +2,13 @@
 //! Real hardware Zero-Brick, host C/C++ unit test, docs-site, and zero-host-script invariants
 //! executed automatically by standard `cargo test --workspace`.
 
+use crate::bsp::sysroot::USB_WIFI_FW;
 use crate::repo_root;
 use mzd_check::check_static_arm32_elf_file;
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use walkdir::WalkDir;
@@ -112,6 +114,57 @@ fn dts_and_kconfig_enforce_zero_brick_hardware_locks() {
         patch_count >= 25,
         "expected >= 25 kernel patches, found {patch_count}"
     );
+}
+
+#[test]
+fn usb_wifi_drivers_and_firmware_pins_stay_consistent() {
+    let kfrag = fs::read_to_string(repo_root().join("bsp/mazda-gen1/kernel.fragment")).unwrap();
+    for drv in [
+        "RTW88_8812AU",
+        "RTW88_8814AU",
+        "RTW88_8821AU",
+        "RTW88_8821CU",
+        "RTW88_8822BU",
+        "RTW88_8822CU",
+        "RTW89_8851BU",
+        "RTW89_8852AU",
+        "RTW89_8852BU",
+        "RTW89_8852CU",
+        "RTW89_8922AU",
+        "MT76x0U",
+        "MT76x2U",
+        "MT7921U",
+        "MT7925U",
+    ] {
+        let want = format!("CONFIG_{drv}=y");
+        assert!(
+            kfrag.lines().any(|l| l == want),
+            "kernel.fragment missing `{want}`"
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for &(sha, src, dst) in USB_WIFI_FW {
+        assert!(
+            sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "bad SHA-256 for {src}"
+        );
+        for p in [src, dst] {
+            assert!(
+                Path::new(p)
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_))),
+                "unsafe firmware path {p}"
+            );
+        }
+        assert!(seen.insert(dst), "duplicate firmware path {dst}");
+        assert!(
+            mzd_pack::is_usb_wifi_firmware(dst),
+            "{dst} would leak into the Stage 1 slot-initramfs"
+        );
+    }
+    for early in ["ti-connectivity/wl128x-nvs.bin", "regulatory.db"] {
+        assert!(!mzd_pack::is_usb_wifi_firmware(early));
+    }
 }
 
 #[test]
