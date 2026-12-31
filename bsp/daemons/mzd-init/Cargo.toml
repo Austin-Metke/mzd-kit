@@ -1,0 +1,16 @@
+[package]
+name = "mzd-init"
+version.workspace = true
+edition = "2024"
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+description = "Minimal ARMv7 PID-1 init, declarative services.d loader, and process supervisor for mzd-kit"
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

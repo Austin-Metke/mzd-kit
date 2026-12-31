@@ -1853,6 +1853,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mzd-diag"
+version = "0.4.9"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "mzd-display"
 version = "0.4.9"
 dependencies = [
@@ -1875,6 +1886,25 @@ dependencies = [
  "libc",
  "mzd-protocol",
  "mzdd-core",
+]
+
+[[package]]
+name = "mzd-init"
+version = "0.4.9"
+dependencies = [
+ "libc",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "mzd-net"
+version = "0.4.9"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -4115,6 +4145,7 @@ dependencies = [
  "mzd-protocol",
  "mzd-vm",
  "sha2",
+ "toml",
  "walkdir",
 ]
 
