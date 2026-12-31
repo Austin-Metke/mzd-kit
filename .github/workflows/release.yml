@@ -268,23 +268,6 @@ jobs:
           zstd -dc "${DOCKER_CACHE_DIR}/docker-images.tar.zst" | docker load
           rm -rf "${DOCKER_CACHE_DIR}"
 
-      - name: Install Pinned Rust Toolchain for Overlay Verification
-        if: steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-
-      - name: Cache Cargo Build Artifacts for Overlay Verification
-        if: steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci
-          save-if: "false"
-
-      - name: Prebuild Host mzd-check Binary for Overlay Verification
-        if: steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true'
-        run: cargo build --locked -p mzd-check --bin mzd-check
-
       - name: Provision & Pack Missing Firmware-Free Sysroot / Etnaviv / Slim-Radio Overlays (Parallel)
         if: steps.lookup_sysroot.outputs.cache-hit != 'true' || steps.lookup_etnaviv.outputs.cache-hit != 'true' || steps.lookup_slim_radio.outputs.cache-hit != 'true'
         env:
@@ -304,7 +287,6 @@ jobs:
 
           # Strictly omit --blobs-dir so proprietary firmware is NEVER baked into cached overlays.
           if [ "$NEED_SYSROOT" = "true" ]; then
-            MZD_CHECK_BIN="${GITHUB_WORKSPACE}/target/debug/mzd-check" \
             ./bsp/scripts/build-bookworm-sysroot.sh \
               --image mzd-kernel-builder:release \
               --out "${WORK_ROOT}/sysroot" \
@@ -324,7 +306,6 @@ jobs:
           fi
 
           if [ "$NEED_SLIM_RADIO" = "true" ]; then
-            MZD_CHECK_BIN="${GITHUB_WORKSPACE}/target/debug/mzd-check" \
             ./bsp/scripts/build-slim-radio-userspace.sh \
               --image mzd-kernel-builder:release \
               --out "${WORK_ROOT}/slim-radio-overlay" \
@@ -534,20 +515,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Pinned Rust Toolchain for Host Pack & Check Tools
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-
-      - name: Cache Cargo Build Artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci
-          save-if: "false"
-
-      - name: Prebuild Host Pure-Rust mzd-pack, mzd-check & xtask Binaries
-        run: cargo build --locked -p mzd-pack --bin mzd-pack -p mzd-check --bin mzd-check -p xtask --bin xtask
-
       - name: Install Host Packaging & Verification Dependencies
         run: |
           set -euo pipefail
@@ -555,12 +522,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             busybox-static \
             curl \
-            jq \
             lz4 \
+            python3 \
             xz-utils \
             zstd
           command -v lz4 >/dev/null
-          command -v jq >/dev/null
 
       - name: Restore Cached Bookworm ARMv7 Docker Builders
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -855,9 +821,6 @@ jobs:
 
           common_env=(
             "REPO_DIR=${PASS_DIR}/src"
-            "MZD_PACK_BIN=${GITHUB_WORKSPACE}/target/debug/mzd-pack"
-            "MZD_CHECK_BIN=${GITHUB_WORKSPACE}/target/debug/mzd-check"
-            "MZD_XTASK_BIN=${GITHUB_WORKSPACE}/target/debug/xtask"
             "GREENLIGHT_RUST_IMAGE=mzd-rust-armhf:release"
             "GREENLIGHT_KERNEL_IMAGE=mzd-kernel-builder:release"
             "GREENLIGHT_CARGO_REG_VOL=${WORK_ROOT}/cargo-reg"
@@ -881,7 +844,6 @@ jobs:
             # Always built & cmp-verified across passes even on NO_PROP_FW=1 dry-runs.
             # shellcheck disable=SC1091
             source "${PASS_DIR}/src/boot/stage1/uboot-version.env"
-            MZD_PACK_BIN="${GITHUB_WORKSPACE}/target/debug/mzd-pack" \
             "${PASS_DIR}/src/bsp/scripts/build-stage1-uboot.sh" \
               --docker-image mzd-kernel-builder:release \
               --tarball "${WORK_ROOT}/${UBOOT_TARBALL_NAME}" \
@@ -912,8 +874,6 @@ jobs:
 
             if [ "$PASS_ID" = "1" ]; then
               echo "=== Running 20/20 Strict Artifact Safety Gate on Fast-Boot Profile ==="
-              MZD_XTASK_BIN="${GITHUB_WORKSPACE}/target/debug/xtask" \
-              MZD_CHECK_BIN="${GITHUB_WORKSPACE}/target/debug/mzd-check" \
               "${PASS_DIR}/src/scripts/check-safety-invariants.sh" \
                 --strict --fastboot-emmc-boot1 --skip-cargo \
                 --zimage "${PASS_DIR}/out-fastboot/zImage-${LINUX_VERSION}-greenlight-hw11-fastboot-lz4-dtb" \
@@ -921,14 +881,9 @@ jobs:
 
               if [ "$NO_PROP_FW" = "0" ]; then
                 echo "=== Verifying Two-Stage Stage 1 / Stage 2 Payloads in ${DIST_DIR}/mzd-kit-base-${RELEASE_VERSION}.tar.zst ==="
-                MANIFEST_JSON="$(zstd -dc "${DIST_DIR}/mzd-kit-base-${RELEASE_VERSION}.tar.zst" | tar -xOf - "mzd-kit-base-${RELEASE_VERSION}/manifest.json")"
-                printf '%s\n' "$MANIFEST_JSON" | jq -e '
-                  .components as $c
-                  | ($c.stage1_bin.path | type == "string" and length > 0)
-                  and ($c.stage2_overlay.path | type == "string" and length > 0)
-                  and ($c.slot_initramfs.path | type == "string" and endswith(".cpio.lz4"))
-                ' >/dev/null
-                printf '%s\n' "$MANIFEST_JSON" | jq -r '"TWO_STAGE_BASE_MANIFEST_OK: stage1=\(.components.stage1_bin.path) stage2=\(.components.stage2_overlay.path) slot=\(.components.slot_initramfs.path)"'
+                zstd -dc "${DIST_DIR}/mzd-kit-base-${RELEASE_VERSION}.tar.zst" \
+                  | tar -xOf - "mzd-kit-base-${RELEASE_VERSION}/manifest.json" \
+                  | python3 -c 'import json, sys; c = json.load(sys.stdin)["components"]; assert "stage1_bin" in c and "stage2_overlay" in c and c.get("slot_initramfs", {}).get("path", "").endswith(".cpio.lz4"), f"missing Two-Stage components: {sorted(c)}"; print("TWO_STAGE_BASE_MANIFEST_OK:", {k: c[k]["path"] for k in ("stage1_bin", "stage2_overlay", "slot_initramfs")})'
               else
                 echo "DRY-RUN ONLY (NO_PROP_FW=1): skipping base-tarball Two-Stage slot-initramfs manifest gate (standalone mzd-stage1.bin verified)."
               fi
@@ -949,14 +904,10 @@ jobs:
 
             if [ "$PASS_ID" = "1" ]; then
               echo "=== Running 20/20 Strict Artifact Safety Gate on SD-Only Profile ==="
-              MZD_XTASK_BIN="${GITHUB_WORKSPACE}/target/debug/xtask" \
-              MZD_CHECK_BIN="${GITHUB_WORKSPACE}/target/debug/mzd-check" \
               "${PASS_DIR}/src/scripts/check-safety-invariants.sh" \
                 --strict --skip-cargo \
                 --zimage "${PASS_DIR}/out-sd-only/zImage-${LINUX_VERSION}-greenlight-hw11"
 
-              MZD_XTASK_BIN="${GITHUB_WORKSPACE}/target/debug/xtask" \
-              MZD_CHECK_BIN="${GITHUB_WORKSPACE}/target/debug/mzd-check" \
               "${PASS_DIR}/src/scripts/check-safety-invariants.sh" \
                 --strict --skip-cargo \
                 --initrd "${PASS_DIR}/out-sd-only/initramfs-hw11.cpio.gz"

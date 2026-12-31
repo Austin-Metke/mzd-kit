@@ -30,13 +30,13 @@ mzd-pack pack --guest mzd-guest.toml --lock mzd-kit.lock \
   --binary target/armv7-unknown-linux-gnueabihf/release/<your-guest> \
   --format live-usb --out dist/live-usb
 
-# 3. Verify SHA-256 checksums, cmu-boot.toml, and Two-Stage consumer invariants before copying to FAT32
-mzd-pack verify --dir dist/live-usb --strict-consumer
+# 3. Verify SHA-256 checksums and cmu-boot.toml before copying to a FAT32 thumb drive
+mzd-pack verify --dir dist/live-usb
 ```
 
 ## Safety & Versioning
 
-- `#![forbid(unsafe_code)]`, zero external crate bloat beyond `mzd-boot-kexec`, `mzd-boot-layout`, `mzd-option-a2-ffx00`, and pure-Rust `ruzstd`.
+- `#![forbid(unsafe_code)]`, zero external crate bloat beyond `mzd-boot-kexec` & `mzd-option-a2-ffx00`.
 - Rejects symlinks, path traversal, non-ARM32 ELFs, protected Layer-1 overwrites, and `p4` / IBC size-ceiling overflows fail-closed.
 - Emits `MZD_COMPAT_WARN` diagnostics when `mzd-kit.lock`, `mzd-kit-base` `manifest.json`, and Guest Cargo SDK crates drift out of the [`PROTOCOL_V1` compatibility matrix](../../../docs/VERSIONING.md).
 

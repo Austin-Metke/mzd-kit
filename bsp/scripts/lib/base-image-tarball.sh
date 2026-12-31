@@ -56,24 +56,137 @@ pack_mzd_kit_base_tarball() {
   fi
   mkdir -p "$(dirname "$out_bundle")"
 
-  local mzd_pack
-  mzd_pack="$(resolve_mzd_pack_bin "$REPO_DIR")"
-  local args=(
-    base-bundle
-    --kit-version "$kit_ver"
-    --profile "$profile"
-    --zimage "$zimage"
-    --dtb "$dtb"
-    --initramfs "$initramfs"
-    --out "$out_bundle"
-  )
-  [ -n "$kexec_ko" ] && args+=(--kexec-ko "$kexec_ko")
-  [ -n "$stage1_bin" ] && args+=(--stage1-bin "$stage1_bin")
-  [ -n "$stage2_overlay" ] && args+=(--stage2-overlay "$stage2_overlay")
-  [ -n "$slot_initramfs" ] && args+=(--slot-initramfs "$slot_initramfs")
-  [ "${MZD_ALLOW_NO_PROPRIETARY_FIRMWARE:-0}" = "1" ] && args+=(--no-proprietary-firmware)
+  local tmp_tar=""
+  local use_zstd=0
+  local use_gzip=0
+  case "$out_bundle" in
+    *.tar.zst)
+      if ! command -v zstd >/dev/null 2>&1; then
+        echo "ERROR: zstd CLI is required to emit .tar.zst bundles: $out_bundle" >&2
+        return 1
+      fi
+      use_zstd=1
+      tmp_tar="${out_bundle}.tmp.$$.tar"
+      ;;
+    *.tar.gz)
+      use_gzip=1
+      tmp_tar="${out_bundle}.tmp.$$.tar"
+      ;;
+    *.tar)
+      tmp_tar="${out_bundle}.tmp.$$.tar"
+      ;;
+    *)
+      echo "ERROR: --out-bundle must end with .tar.zst, .tar.gz, or .tar: $out_bundle" >&2
+      return 2
+      ;;
+  esac
 
-  "$mzd_pack" "${args[@]}"
+  python3 - "$kit_ver" "$profile" "$zimage" "$dtb" "$initramfs" "$kexec_ko" "$tmp_tar" "${MZD_ALLOW_NO_PROPRIETARY_FIRMWARE:-0}" "$stage1_bin" "$stage2_overlay" "$slot_initramfs" << 'PACK_BASE_PYEOF'
+import hashlib, io, json, os, struct, sys, tarfile, zlib
+
+kit_ver, profile, zimage, dtb, initramfs, kexec_ko, out_tar, no_prop_fw, stage1_bin, stage2_overlay, slot_initramfs = sys.argv[1:12]
+prefix = f"mzd-kit-base-{kit_ver}"
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+def load_file(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+def verify_mzd1_stage1(data: bytes):
+    n = len(data)
+    if n < 0x240 or n > 256 * 1024 or (n % 4) != 0:
+        raise SystemExit(f"ERROR: stage1_bin invalid MZD1 length {n}")
+    zmagic, zstart, zend = struct.unpack_from("<III", data, 0x24)
+    if zmagic != 0x016F2818 or zstart != 0 or zend != n:
+        raise SystemExit("ERROR: stage1_bin invalid ARM32 zImage preamble")
+    hdr = data[0x40:0x80]
+    if hdr[:4] != b"MZD1":
+        raise SystemExit("ERROR: stage1_bin missing MZD1 magic at 0x40")
+    abi_ver, hdr_len, _, _, _, _, _, payload_len, payload_crc = struct.unpack_from("<HHHHHHIII", hdr, 4)
+    hdr_crc = struct.unpack_from("<I", hdr, 60)[0]
+    if hdr_len != 64 or abi_ver == 0 or payload_len != n:
+        raise SystemExit("ERROR: stage1_bin invalid MZD1 header fields")
+    if (zlib.crc32(hdr[:60]) & 0xFFFFFFFF) != hdr_crc:
+        raise SystemExit("ERROR: stage1_bin MZD1 hdr_crc32 mismatch")
+    if (zlib.crc32(data[0x80:]) & 0xFFFFFFFF) != payload_crc:
+        raise SystemExit("ERROR: stage1_bin MZD1 payload_crc32 mismatch")
+
+entries = []
+components = {}
+
+def add_component(key: str, rel_subpath: str, src_path: str):
+    data = load_file(src_path)
+    if key == "stage1_bin":
+        verify_mzd1_stage1(data)
+    digest = sha256_bytes(data)
+    components[key] = {
+        "path": rel_subpath,
+        "bytes": len(data),
+        "sha256": digest,
+    }
+    entries.append((rel_subpath, data, 0o644))
+
+add_component("zimage", "zImage", zimage)
+add_component("dtb", f"dtb/{os.path.basename(dtb)}", dtb)
+add_component("initramfs", f"initramfs/{os.path.basename(initramfs)}", initramfs)
+if kexec_ko:
+    add_component("kexec_ko", f"kexec/{os.path.basename(kexec_ko)}", kexec_ko)
+if stage1_bin:
+    add_component("stage1_bin", "stage1/mzd-stage1.bin", stage1_bin)
+if stage2_overlay:
+    ov_name = "stage2-overlay.cpio.gz" if stage2_overlay.endswith(".gz") else "stage2-overlay.cpio"
+    add_component("stage2_overlay", f"stage2/{ov_name}", stage2_overlay)
+if slot_initramfs:
+    add_component("slot_initramfs", f"stage2/{os.path.basename(slot_initramfs)}", slot_initramfs)
+
+manifest = {
+    "schema_version": 1,
+    "kit_version": kit_ver,
+    "board": "mazda-gen1",
+    "arch": "armv7-unknown-linux-gnueabihf",
+    "profile": profile,
+    "proprietary_firmware_included": (no_prop_fw != "1"),
+    "kexec_initrd_addr": "0x1C000000",
+    "runtime_dir": "/run/mzd",
+    "guest_persist_root": "/var/lib/mzd/guest",
+    "components": components,
+}
+manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+entries.append(("manifest.json", manifest_bytes, 0o644))
+
+sums_lines = []
+for rel, data, _ in sorted(entries, key=lambda item: item[0]):
+    sums_lines.append(f"{sha256_bytes(data)}  {rel}\n")
+sums_bytes = "".join(sums_lines).encode("utf-8")
+entries.append(("SHA256SUMS", sums_bytes, 0o644))
+
+with tarfile.open(out_tar, "w", format=tarfile.PAX_FORMAT) as tf:
+    for rel, data, mode in sorted(entries, key=lambda item: item[0]):
+        ti = tarfile.TarInfo(name=f"{prefix}/{rel}")
+        ti.size = len(data)
+        ti.mode = mode
+        ti.mtime = 0
+        ti.uid = 0
+        ti.gid = 0
+        ti.uname = "root"
+        ti.gname = "root"
+        tf.addfile(ti, io.BytesIO(data))
+PACK_BASE_PYEOF
+
+  if [ "$use_zstd" -eq 1 ]; then
+    zstd -19 -T1 -q -f "$tmp_tar" -o "${out_bundle}.tmp.$$"
+    rm -f "$tmp_tar"
+    mv -f "${out_bundle}.tmp.$$" "$out_bundle"
+  elif [ "$use_gzip" -eq 1 ]; then
+    gzip -n -9 -c "$tmp_tar" > "${out_bundle}.tmp.$$"
+    rm -f "$tmp_tar"
+    mv -f "${out_bundle}.tmp.$$" "$out_bundle"
+  else
+    mv -f "$tmp_tar" "$out_bundle"
+  fi
+  echo "MZD_KIT_BASE_BUNDLE_OK: out=${out_bundle} ver=${kit_ver} profile=${profile}"
 }
 
 # Fail-loud Mesa shader-cache contract gate (`AGENTS.md §5`):
@@ -216,35 +329,25 @@ if [ "$GREENLIGHT_FASTBOOT_PROFILE" = "1" ]; then
     rm -f "$RAW_FB_CPIO"
   fi
   ZIMG_FB="$GREENLIGHT_OUT_DIR/zImage-7.3.7-greenlight-${IMAGE_TAG}-fastboot-${GREENLIGHT_KERNEL_COMP}-dtb"
-  local zsz isz s1sz s2sz comp_upper
-  zsz="$(wc -c < "$ZIMG_FB" | tr -d '[:space:]')"
-  isz="$(wc -c < "$ZST_FB_CPIO" | tr -d '[:space:]')"
-  s1sz=0
-  s2sz=0
-  [ -n "${MZD_STAGE1_BIN:-}" ] && [ -f "${MZD_STAGE1_BIN}" ] && s1sz="$(wc -c < "${MZD_STAGE1_BIN}" | tr -d '[:space:]')"
-  [ -n "${MZD_STAGE2_OVERLAY:-}" ] && [ -f "${MZD_STAGE2_OVERLAY}" ] && s2sz="$(wc -c < "${MZD_STAGE2_OVERLAY}" | tr -d '[:space:]')"
-  comp_upper="$(printf '%s' "$GREENLIGHT_KERNEL_COMP" | tr '[:lower:]' '[:upper:]')"
-  awk -v comp="$comp_upper" \
-      -v zname="$(basename "$ZIMG_FB")" -v zsz="$zsz" \
-      -v iname="$(basename "$ZST_FB_CPIO")" -v isz="$isz" \
-      -v s1name="$(basename "${MZD_STAGE1_BIN:-none}")" -v s1sz="$s1sz" \
-      -v s2name="$(basename "${MZD_STAGE2_OVERLAY:-none}")" -v s2sz="$s2sz" '
-    BEGIN {
-      max_kernel = 16 * 1024 * 1024
-      max_initrd = 64 * 1024 * 1024
-      max_stage1 = 256 * 1024
-      max_stage2 = 12 * 1024 * 1024
-      printf "=== Two-Stage Fast-Boot Footprint (%s kernel + ZSTD-19 initramfs) ===\n", comp
-      printf "  OS zImage+DTB   (%s): %10d B (%6.3f MiB / 16.000 MiB cap, headroom=%+.3f MiB)\n", zname, zsz, zsz/1048576, (max_kernel - zsz)/1048576
-      printf "  OS initramfs    (%s): %10d B (%6.3f MiB / 64.000 MiB cap, headroom=%+.3f MiB)\n", iname, isz, isz/1048576, (max_initrd - isz)/1048576
-      if (s1sz > 0) {
-        printf "  Stage 1 MZD1    (%s): %10d B (%6.1f KiB / 256.0 KiB cap, headroom=%+.1f KiB)\n", s1name, s1sz, s1sz/1024, (max_stage1 - s1sz)/1024
-      }
-      if (s2sz > 0) {
-        printf "  Stage 2 overlay (%s): %10d B (%6.3f MiB / 12.000 MiB cap on 16 MiB p3, headroom=%+.3f MiB)\n", s2name, s2sz, s2sz/1048576, (max_stage2 - s2sz)/1048576
-      }
-    }
-  '
+  python3 - "$ZIMG_FB" "$ZST_FB_CPIO" "$GREENLIGHT_KERNEL_COMP" "${MZD_STAGE1_BIN:-}" "${MZD_STAGE2_OVERLAY:-}" << 'FB_SUM_PYEOF'
+import os, sys
+zimg, initrd, comp, stage1_bin, stage2_ov = sys.argv[1:6]
+zsz = os.path.getsize(zimg)
+isz = os.path.getsize(initrd)
+max_kernel = 16 * 1024 * 1024   # 16 MiB Two-Stage / Live-USB zImage+DTB cap (on p4 / USB)
+max_initrd = 64 * 1024 * 1024   # 64 MiB Two-Stage / Live-USB initramfs cap (on p4 / USB)
+max_stage1 = 256 * 1024         # 256 KiB MZD1_MAX_BYTES (tiny Stage 1 SPL in /dev/ffx00 tail)
+max_stage2 = 12 * 1024 * 1024   # 12 MiB stage2-overlay cap (on 16 MiB kernel-RO p3)
+print(f"=== Two-Stage Fast-Boot Footprint ({comp.upper()} kernel + ZSTD-19 initramfs) ===")
+print(f"  OS zImage+DTB   ({os.path.basename(zimg)}): {zsz:>10,d} B ({zsz/1048576:6.3f} MiB / 16.000 MiB cap, headroom={(max_kernel - zsz)/1048576:+.3f} MiB)")
+print(f"  OS initramfs    ({os.path.basename(initrd)}): {isz:>10,d} B ({isz/1048576:6.3f} MiB / 64.000 MiB cap, headroom={(max_initrd - isz)/1048576:+.3f} MiB)")
+if stage1_bin and os.path.isfile(stage1_bin):
+    s1sz = os.path.getsize(stage1_bin)
+    print(f"  Stage 1 MZD1    ({os.path.basename(stage1_bin)}): {s1sz:>10,d} B ({s1sz/1024:6.1f} KiB / 256.0 KiB cap, headroom={(max_stage1 - s1sz)/1024:+.1f} KiB)")
+if stage2_ov and os.path.isfile(stage2_ov):
+    s2sz = os.path.getsize(stage2_ov)
+    print(f"  Stage 2 overlay ({os.path.basename(stage2_ov)}): {s2sz:>10,d} B ({s2sz/1048576:6.3f} MiB / 12.000 MiB cap on 16 MiB p3, headroom={(max_stage2 - s2sz)/1048576:+.3f} MiB)")
+FB_SUM_PYEOF
 fi
 
 # Emit reproducible mzd-kit-base-<ver>.tar.zst (or --emit-base-tarball) when requested or zstd is available

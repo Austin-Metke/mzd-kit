@@ -14,8 +14,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
     CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUSTFLAGS="-C target-cpu=cortex-a9 -C debuginfo=0 -C target-feature=+crt-static -C link-arg=-static"
 
-RUN dpkg --add-architecture armhf \
-    && apt-get update -qq \
+RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         binutils-arm-linux-gnueabihf \
         ca-certificates \
@@ -24,10 +23,10 @@ RUN dpkg --add-architecture armhf \
         gcc-arm-linux-gnueabihf \
         libc6-dev \
         libc6-dev-armhf-cross \
-        libdbus-1-dev:armhf \
         libstdc++-12-dev-armhf-cross \
         make \
         pkg-config \
+        python3 \
         zstd \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add \

@@ -3,24 +3,216 @@
 # Step 2B-2 (Container): ELF DT_NEEDED closure, strip, VERNEED gate, /etc/mzd/init & CPIO pack.
 
 # Populate transitive DT_NEEDED shared library closure for ALL RAM-resident initramfs ELFs,
-# strip unneeded symbol/debug tables, and run fail-closed DT_NEEDED + VERNEED + slim/retired/prod gates.
-CLOSURE_ARGS=(
-  --stage "$STAGE"
-  --overlay-lib-dir "$OVL/lib/arm-linux-gnueabihf"
-  --overlay-lib-dir "$OVL/usr/lib/arm-linux-gnueabihf"
-  --sysroot "$ROOT"
-  --copy-libs
-  --strip-cmd arm-linux-gnueabihf-strip
-  --verify-verneed
-  --retired-gate
-)
-if [ "${INCLUDE_SLIM_RADIO:-1}" = "1" ]; then
-  CLOSURE_ARGS+=(--slim-radio-gate)
-fi
-if [ "${GREENLIGHT_BENCH_MODE:-0}" != "1" ]; then
-  CLOSURE_ARGS+=(--production-gate)
-fi
-"$HOST_MZD_CHECK" sysroot-closure "${CLOSURE_ARGS[@]}"
+# strip unneeded symbol/debug tables, and run fail-closed DT_NEEDED + VERNEED verification!
+python3 - "$STAGE" "$OVL" "$ROOT" << "PYEOF"
+import os, re, shutil, subprocess, sys
+
+stage, ovl, root = sys.argv[1], sys.argv[2], sys.argv[3]
+root_real = os.path.realpath(root)
+stage_lib_dir = os.path.join(stage, "lib/arm-linux-gnueabihf")
+lib_dirs = [stage_lib_dir, os.path.join(stage, "usr/lib/arm-linux-gnueabihf")]
+src_lib_dirs = [
+    os.path.join(ovl, "lib/arm-linux-gnueabihf"),
+    os.path.join(ovl, "usr/lib/arm-linux-gnueabihf"),
+    os.path.join(root, "lib/arm-linux-gnueabihf"),
+    os.path.join(root, "usr/lib/arm-linux-gnueabihf"),
+]
+
+def is_elf(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+def collect_stage_elfs():
+    found = []
+    for rel_dir in ("bin", "sbin", "usr/bin", "usr/sbin", "usr/libexec/bluetooth", "usr/libexec/openssh"):
+        d = os.path.join(stage, rel_dir)
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            p = os.path.join(d, name)
+            if os.path.isfile(p) and not os.path.islink(p) and is_elf(p):
+                found.append(p)
+    for d in lib_dirs:
+        if not os.path.isdir(d):
+            continue
+        for dp, _, files in os.walk(d):
+            for name in sorted(files):
+                if ".so" in name:
+                    p = os.path.join(dp, name)
+                    if os.path.isfile(p) and not os.path.islink(p) and is_elf(p):
+                        found.append(p)
+    return found
+
+def find_staged_lib(soname):
+    for d in lib_dirs:
+        p = os.path.join(d, soname)
+        if os.path.exists(p):
+            return p
+    return None
+
+def resolve_src_lib(soname):
+    for d in src_lib_dirs:
+        cand = os.path.join(d, soname)
+        if not (os.path.exists(cand) or os.path.islink(cand)):
+            continue
+        if d.startswith(ovl):
+            real_c = os.path.realpath(cand)
+            if os.path.isfile(real_c):
+                return real_c
+        else:
+            cur = cand
+            for _ in range(16):
+                if not os.path.islink(cur):
+                    real_c = os.path.realpath(cur)
+                    if (real_c == root_real or real_c.startswith(root_real + os.sep)) and os.path.isfile(real_c):
+                        return real_c
+                    break
+                target = os.readlink(cur)
+                if os.path.isabs(target):
+                    cur = os.path.normpath(os.path.join(root, target.lstrip("/")))
+                else:
+                    cur = os.path.normpath(os.path.join(os.path.dirname(cur), target))
+    return None
+
+def get_needed(path):
+    try:
+        out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-d", path], text=True, stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        return []
+    return [line.split("[")[1].split("]")[0] for line in out.splitlines() if "(NEEDED)" in line and "[" in line]
+
+# 1. Transitive DT_NEEDED library closure into $STAGE/lib/arm-linux-gnueabihf
+queue = collect_stage_elfs()
+copied_libs = 0
+seen = set(queue)
+while queue:
+    cur = queue.pop()
+    for soname in get_needed(cur):
+        if soname.startswith("ld-linux"):
+            continue
+        if find_staged_lib(soname) is not None:
+            continue
+        src = resolve_src_lib(soname)
+        if src is None:
+            continue
+        dst = os.path.join(stage_lib_dir, soname)
+        shutil.copy2(src, dst)
+        os.chmod(dst, 0o755)
+        copied_libs += 1
+        if dst not in seen:
+            seen.add(dst)
+            queue.append(dst)
+
+# 2. Strip unneeded debug/symbol sections from all staged ELFs (preserve ld-linux*, busybox, & hardlink inodes)
+elfs = collect_stage_elfs()
+stripped_count = 0
+saved_bytes = 0
+seen_inodes = set()
+for elf in elfs:
+    base = os.path.basename(elf)
+    if base == "busybox" or base.startswith("ld-linux"):
+        continue
+    st = os.stat(elf)
+    ino_key = (st.st_dev, st.st_ino)
+    if ino_key in seen_inodes:
+        continue
+    seen_inodes.add(ino_key)
+    before = st.st_size
+    rc = subprocess.run(["arm-linux-gnueabihf-strip", "--strip-unneeded", elf], stderr=subprocess.DEVNULL).returncode
+    if rc == 0:
+        stripped_count += 1
+        saved_bytes += max(0, before - os.path.getsize(elf))
+
+# 3. Fail-closed DT_NEEDED + VERNEED verification AFTER stripping
+def get_verdef(path):
+    out = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--version-info", path], text=True, stderr=subprocess.DEVNULL)
+    in_def, defs = False, set()
+    for line in out.splitlines():
+        if "Version definition section" in line: in_def = True; continue
+        if "Version needs section" in line or "Version symbols section" in line: in_def = False; continue
+        if in_def:
+            m = re.search(r"Name:\s+([A-Za-z0-9_.+-]+)", line)
+            if m: defs.add(m.group(1))
+    return defs
+
+verdef_cache = {}
+missing_libs = []
+missing_vers = []
+for elf in elfs:
+    for need in get_needed(elf):
+        if find_staged_lib(need) is None:
+            missing_libs.append(f"{need}(by {os.path.basename(elf)})")
+    out_v = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-W", "--version-info", elf], text=True, stderr=subprocess.DEVNULL)
+    in_need, cur_file = False, None
+    for line in out_v.splitlines():
+        if "Version needs section" in line: in_need = True; continue
+        if "Version definition section" in line or "Version symbols section" in line: in_need = False; continue
+        if not in_need: continue
+        fm = re.search(r"File:\s+(\S+)", line)
+        if fm: cur_file = fm.group(1); continue
+        nm = re.search(r"Name:\s+([A-Za-z0-9_.+-]+)", line)
+        if nm and cur_file:
+            lp = find_staged_lib(cur_file)
+            if lp is not None:
+                if cur_file not in verdef_cache:
+                    verdef_cache[cur_file] = get_verdef(lp)
+                if nm.group(1) not in verdef_cache[cur_file]:
+                    missing_vers.append(f"{cur_file}:{nm.group(1)}(by {os.path.basename(elf)})")
+
+if missing_libs:
+    raise SystemExit("ERROR: Unresolved DT_NEEDED in single-stage initramfs: " + " ".join(sorted(set(missing_libs))))
+if missing_vers:
+    raise SystemExit("ERROR: Unresolved ELF VERNEED symbol versions in single-stage initramfs: " + " ".join(sorted(set(missing_vers))))
+if os.environ.get("INCLUDE_SLIM_RADIO", "1") == "1":
+    forbidden_slim = (
+        "libsystemd",
+        "libgcrypt",
+        "libgpg-error",
+        "libzstd",
+        "liblz4",
+        "libdw",
+        "libelf",
+        "libnl-route",
+        "libcrypto",
+        "libssl",
+        "libcurl",
+        "libgnutls",
+        "libkrb5",
+        "libunistring",
+        "libtomcrypt",
+        "libtommath",
+        "libgmp",
+        "libpam",
+        "libnftnl",
+        "libmnl",
+        "xtables-nft-multi",
+        "curl",
+        "dropbear",
+    )
+    leaked = [
+        os.path.basename(e) for e in elfs
+        if any(os.path.basename(e).startswith(pfx) for pfx in forbidden_slim)
+    ]
+    if leaked:
+        raise SystemExit("ERROR: Slim radio gate violated: bloated tools/libs leaked into initramfs: " + " ".join(sorted(set(leaked))))
+# bluetoothctl was replaced by pure-Rust `mzdctl bt info`; option-a2-ffx00 lives strictly in
+# stage2-overlay.cpio.gz (/mzd-boot) and never in the runtime OS initramfs.
+always_forbidden = ("bluetoothctl", "libreadline", "libtinfo", "option-a2-ffx00")
+retired_leaked = [
+    os.path.basename(e) for e in elfs
+    if any(os.path.basename(e).startswith(pfx) for pfx in always_forbidden)
+]
+if retired_leaked:
+    raise SystemExit("ERROR: Retired/Stage-2-only binaries or libs leaked into runtime initramfs: " + " ".join(sorted(set(retired_leaked))))
+if os.environ.get("GREENLIGHT_BENCH_MODE", "0") != "1":
+    bench_leaked = [os.path.basename(e) for e in elfs if os.path.basename(e) == "mzd-check"]
+    if bench_leaked:
+        raise SystemExit("ERROR: Production initramfs gate violated: bench-only binary leaked into initramfs: " + " ".join(sorted(set(bench_leaked))))
+print(f"T=0 RAM initramfs ELF closure PASS ({len(elfs)} ELFs, +{copied_libs} transitive libs, stripped={stripped_count}, saved={saved_bytes // 1024} KiB, 0 missing DT_NEEDED, 0 VERNEED mismatches)")
+PYEOF
 
 cat > "$STAGE/etc/passwd" << "EOF"
 root:x:0:0:root:/:/bin/sh

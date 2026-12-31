@@ -172,8 +172,7 @@ if [ "$W8B_STG_OK_RC" -eq 0 ] \
     && ! printf '%s\n' "$W8B_STAGE_BODY" | grep -Fq '_file_size_bytes' \
     && ! printf '%s\n' "$W8B_STAGE_BODY" | grep -Fq 'basename' \
     && grep -Fq 'renice switch_root sha256sum' "${BUILD_ALL[@]}" \
-    && grep -Fq -- '--link-nice-dir "$STAGE/bin"' "${BUILD_ALL[@]}" \
-    && grep -Fq 'b"\0[\0[[\0"' "${REPO_DIR}/sdk/crates/mzd-pack/src/elf/static_musl.rs" \
+    && grep -Fq 'b"\x00[\x00[[\x00"' "${BUILD_ALL[@]}" \
     && ! grep -Fq 'b"\x00nice\x00" in data' "${BUILD_ALL[@]}" \
     && grep -Fq '/bin/renice' "${FAST_ALL[@]}" \
     && ! grep -Fq 'usleep 650000' "${INIT_ALL[@]}" \

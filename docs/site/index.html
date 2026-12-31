@@ -3742,7 +3742,7 @@ cargo run --release --bin mzd-pack -- pack \
           </div>
           <div class="card">
             <h4><span class="badge b-purple">MITIGATION</span> 7-Stage Cryptographic USB Gate</h4>
-            <p><code>mzd-pack verify --strict-consumer</code> audits <code>SHA256SUMS</code>, <code>MZD1 abi_ver &ge; 2</code>, zero bench flags in TOML &amp; raw DTB, static ARMv7 ELF ABI, <code>cprxd</code> BlueZ-DBus, and retired-key bans.</p>
+            <p><code>verify-consumer-stick.sh</code> audits <code>SHA256SUMS</code>, <code>MZD1 abi_ver &ge; 2</code>, zero bench flags in TOML &amp; raw DTB, static ARMv7 ELF ABI, <code>cprxd</code> BlueZ-DBus, and retired-key bans.</p>
           </div>
         </div>
 
@@ -3831,7 +3831,7 @@ cargo run --release --bin mzd-pack -- pack \
               <tr>
                 <td><strong>Direct Stage&nbsp;2 Install (<code>17c31ca</code>)</strong></td>
                 <td>Zero-manual cold-boot Stock popup (<code>T+48.72 s</code>) &rarr; direct 1-hop Pure-Stock-<code>3.0.35</code> Stage&nbsp;2 installing NA <code>877 MiB</code> <code>p1</code> + <code>p3</code> + <code>p4</code> + <code>77.11 KiB</code> Stage&nbsp;1</td>
-                <td><span class="badge b-green">PASS</span> <strong><code>5m 43.7s</code></strong> (<code>343.70 s</code>) total &middot; <strong><code>1.85 s</code></strong> Stage&nbsp;1 flash (<strong><code>19.2&times;</code></strong> faster than retired <code>35.55 s</code>) &middot; <strong>0&nbsp;ms snow</strong> &middot; consumer-stick gate <strong>29/29 + 2/2 PASS</strong></td>
+                <td><span class="badge b-green">PASS</span> <strong><code>5m 43.7s</code></strong> (<code>343.70 s</code>) total &middot; <strong><code>1.85 s</code></strong> Stage&nbsp;1 flash (<strong><code>19.2&times;</code></strong> faster than retired <code>35.55 s</code>) &middot; <strong>0&nbsp;ms snow</strong> &middot; <code>verify-consumer-stick.sh</code> <strong>29/29 + 2/2 PASS</strong></td>
               </tr>
               <tr>
                 <td><strong>Cold Boot, <code>0010</code> RO &amp; Dual-Boot Stock</strong></td>

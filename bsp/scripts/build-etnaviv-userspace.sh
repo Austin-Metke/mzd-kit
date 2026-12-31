@@ -1,15 +1,36 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# mzd-kit: ARMv7 Vivante GC2000 (etnaviv + kmsro) Mesa GBM/EGL/GLES2 Userspace Stager
+# Greenlight OS — ARMv7 Vivante GC2000 (etnaviv + kmsro) Mesa GBM/EGL/GLES2 Userspace Stager
 #
-# Cross-compiles lean upstream Mesa 24.0.9 inside `mazda-linux6-builder:latest`
-# against Debian Bookworm armhf (glibc 2.36, libdrm 2.4.114) with `etnaviv,kmsro`
-# Gallium DRI (`dri/etnaviv_dri.so` + `dri/imx-drm_dri.so`), GLES2-only (`-Dopengl=false`),
-# zero `xmlconfig`/`libexpat.so.1`, and on-disk `etnaviv` shader cache (`-Dshader-cache=enabled`,
-# SHA-1 build-id).
+# Stages a minimal, stripped ARMv7 hard-float Mesa + libdrm runtime into a standalone
+# overlay directory + `.cpio.gz` (and optional `.cpio.xz`) so the fast-boot initramfs
+# stays slim while Kodo Obsidian gets hardware GLES2 on imx-drm KMS + etnaviv Vivante GC2000.
+#
+# Two supported sysroot profiles:
+#   --profile bookworm   (DEFAULT — Debian Bookworm armhf production baseline)
+#                        Cross-compiles lean upstream Mesa 24.0.9 inside `mazda-linux6-builder:latest`
+#                        against Debian Bookworm armhf (`glibc 2.36`, `libdrm 2.4.114`) with
+#                        `etnaviv,kmsro` Gallium DRI (`dri/etnaviv_dri.so` + `dri/imx-drm_dri.so`),
+#                        GLES2-only (`-Dopengl=false`), zero `xmlconfig`/`libexpat.so.1`, and
+#                        on-disk `etnaviv` shader cache (`-Dshader-cache=enabled`, SHA-1 build-id).
+#   --profile trixie     (OPT-IN evergreen preview — Issue #34, Post-1.0!)
+#                        Cross-compiles lean upstream Mesa 26.3.1 (or any `MESA_VER=25.*`/`26.*`)
+#                        inside `debian:trixie-slim` against Debian Trixie (13) armhf (`glibc 2.41`,
+#                        `libstdc++6 14.2`, `libdrm 2.4.124`), staging Mesa's direct-Gallium runtime
+#                        (`libgallium-*.so`, `libEGL.so.1`, `libGLESv2.so.2`, `libgbm.so.1`,
+#                        `gbm/dri_gbm.so`) with ZERO LLVM, ZERO Z3, ZERO ICU, ZERO expat,
+#                        ZERO X11/Wayland, on-disk shader cache, and fail-closed `DT_NEEDED` +
+#                        `VERNEED` (`GLIBC_*`/`GLIBCXX_*`) verification!
+#
+# Modes:
+#   --mode lean          (DEFAULT) Cross-compiles minimal etnaviv+kmsro GBM/EGL/GLES2 runtime.
+#   --mode bookworm-deb  Fast (~10s) zero-compile staging from Bookworm armhf .debs (~162 MiB bloat).
+#   --mode trixie-deb    Fast (~15s) zero-compile staging from Trixie armhf .debs (bench comparison).
 #
 # Usage:
-#   ./bsp/scripts/build-etnaviv-userspace.sh [--out DIR] [--cpio PATH] [--image IMAGE]
+#   ./scripts/build-etnaviv-userspace.sh                                    # Default (Bookworm + Mesa 24.0.9 GLES2-only)
+#   ./scripts/build-etnaviv-userspace.sh --profile trixie                   # Evergreen opt-in (Trixie + Mesa 26.3.1)
+#   MESA_VER=25.0.7 ./scripts/build-etnaviv-userspace.sh --profile trixie   # Evergreen opt-in (Trixie + Mesa 25.0.7)
 #
 # All builds run cleanly inside Docker; host OS is untouched.
 
@@ -31,26 +52,30 @@ usage() {
 Usage: $(basename "$0") [OPTIONS]
 
 Options:
-  --profile bookworm   Target sysroot profile (default: bookworm)
-  --mode lean          Cross-compile minimal etnaviv+kmsro GBM/EGL/GLES2 runtime (default: lean)
-  --mesa-ver VER       Override Mesa version (default: 24.0.9)
-  --out DIR            Staging overlay root directory (default: ./build/etnaviv-overlay-lean)
-  --cpio PATH          Output .cpio.gz archive path
-  --image IMAGE        Docker builder image override (default: mazda-linux6-builder:latest)
-  --jobs N             Parallel build jobs inside Docker (default: nproc)
-  --print-config       Print resolved profile/version/image/paths and exit 0 (no Docker)
-  -h, --help           Show this help
+  --profile bookworm|trixie          Target sysroot profile (default: bookworm)
+  --mode lean|bookworm-deb|trixie-deb  Build/staging strategy (default: lean)
+  --mesa-ver VER                     Override Mesa version (default: 24.0.9 for bookworm, 26.3.1 for trixie)
+  --out DIR                          Staging overlay root directory
+                                       (default: ./build/etnaviv-overlay-<mode> for bookworm,
+                                                 ./build/etnaviv-overlay-trixie-<mode> for trixie)
+  --cpio PATH                        Output .cpio.gz archive path
+  --image IMAGE                      Docker builder image override
+                                       (default: mazda-linux6-builder:latest for bookworm,
+                                                 debian:trixie-slim for trixie)
+  --jobs N                           Parallel build jobs inside Docker (default: nproc)
+  --print-config                     Print resolved profile/version/image/paths and exit 0 (no Docker)
+  -h, --help                         Show this help
 EOF
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile)
-      PROFILE="${2:?--profile requires bookworm}"
+      PROFILE="${2:?--profile requires bookworm or trixie}"
       shift 2
       ;;
     --mode)
-      MODE="${2:?--mode requires lean}"
+      MODE="${2:?--mode requires lean, bookworm-deb, or trixie-deb}"
       shift 2
       ;;
     --mesa-ver)
@@ -89,12 +114,28 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ "$PROFILE" != "bookworm" ]; then
-  echo "ERROR: unsupported --profile '$PROFILE' (expected 'bookworm')" >&2
+case "$PROFILE" in
+  bookworm|trixie) ;;
+  *)
+    echo "ERROR: unsupported --profile '$PROFILE' (expected 'bookworm' or 'trixie')" >&2
+    exit 2
+    ;;
+esac
+
+case "$MODE" in
+  lean|bookworm-deb|trixie-deb) ;;
+  *)
+    echo "ERROR: unsupported --mode '$MODE' (expected 'lean', 'bookworm-deb', or 'trixie-deb')" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$MODE" = "bookworm-deb" ] && [ "$PROFILE" != "bookworm" ]; then
+  echo "ERROR: --mode bookworm-deb requires --profile bookworm" >&2
   exit 2
 fi
-if [ "$MODE" != "lean" ]; then
-  echo "ERROR: unsupported --mode '$MODE' (expected 'lean')" >&2
+if [ "$MODE" = "trixie-deb" ] && [ "$PROFILE" != "trixie" ]; then
+  echo "ERROR: --mode trixie-deb requires --profile trixie" >&2
   exit 2
 fi
 
@@ -111,15 +152,23 @@ if [ -n "$JOBS" ]; then
   fi
 fi
 
-: "${DOCKER_IMAGE:=mazda-linux6-builder:latest}"
-: "${MESA_VER:=24.0.9}"
-if [ -z "$MESA_TARBALL_URL" ]; then
-  MESA_TARBALL_URL="https://archive.mesa3d.org/mesa-${MESA_VER}.tar.xz"
-  if [ "$MESA_VER" = "24.0.9" ] && [ -z "$MESA_TARBALL_SHA256" ]; then
-    MESA_TARBALL_SHA256="51aa686ca4060e38711a9e8f60c8f1efaa516baf411946ed7f2c265cd582ca4c"
+# Resolve profile-specific defaults
+if [ "$PROFILE" = "bookworm" ]; then
+  : "${DOCKER_IMAGE:=mazda-linux6-builder:latest}"
+  : "${MESA_VER:=24.0.9}"
+  if [ -z "$MESA_TARBALL_URL" ]; then
+    MESA_TARBALL_URL="https://archive.mesa3d.org/mesa-${MESA_VER}.tar.xz"
+    if [ "$MESA_VER" = "24.0.9" ] && [ -z "$MESA_TARBALL_SHA256" ]; then
+      MESA_TARBALL_SHA256="51aa686ca4060e38711a9e8f60c8f1efaa516baf411946ed7f2c265cd582ca4c"
+    fi
   fi
+else
+  : "${DOCKER_IMAGE:=debian:trixie-slim}"
+  : "${MESA_VER:=26.3.1}"
+  : "${MESA_TARBALL_URL:=https://archive.mesa3d.org/mesa-${MESA_VER}.tar.xz}"
 fi
 
+# Validate MESA_VER format (prevent injection into URLs/filenames)
 case "$MESA_VER" in
   ''|*[!A-Za-z0-9._+-]*)
     echo "ERROR: invalid MESA_VER '$MESA_VER'" >&2
@@ -127,6 +176,7 @@ case "$MESA_VER" in
     ;;
 esac
 
+# Zero-Brick host path guard: strip trailing '/', refuse symlinks & protected system directories
 check_safe_host_path() {
   local cand="$1" flag="$2" walk parent probe canon check
   case "$cand" in
@@ -171,7 +221,11 @@ check_safe_host_path() {
 
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 if [ -z "$OUT_DIR" ]; then
-  OUT_DIR="$REPO_DIR/build/etnaviv-overlay-${MODE}"
+  if [ "$PROFILE" = "bookworm" ]; then
+    OUT_DIR="$REPO_DIR/build/etnaviv-overlay-${MODE}"
+  else
+    OUT_DIR="$REPO_DIR/build/etnaviv-overlay-${PROFILE}-${MODE}"
+  fi
 fi
 while [ "$OUT_DIR" != "/" ] && [ "${OUT_DIR%/}" != "$OUT_DIR" ]; do
   OUT_DIR="${OUT_DIR%/}"
@@ -179,7 +233,11 @@ done
 check_safe_host_path "$OUT_DIR" "--out"
 
 if [ -z "$CPIO_OUT" ]; then
-  CPIO_OUT="$(dirname "$OUT_DIR")/greenlight-etnaviv-overlay-${MODE}.cpio.gz"
+  if [ "$PROFILE" = "bookworm" ]; then
+    CPIO_OUT="$(dirname "$OUT_DIR")/greenlight-etnaviv-overlay-${MODE}.cpio.gz"
+  else
+    CPIO_OUT="$(dirname "$OUT_DIR")/greenlight-etnaviv-overlay-${PROFILE}-${MODE}.cpio.gz"
+  fi
 fi
 check_safe_host_path "$CPIO_OUT" "--cpio"
 if [ -L "${CPIO_OUT%.gz}.xz" ]; then
@@ -204,7 +262,7 @@ mkdir -p "$(dirname "$CPIO_OUT")"
 CPIO_DIR="$(cd -- "$(dirname "$CPIO_OUT")" && pwd -P)"
 CPIO_NAME="$(basename "$CPIO_OUT")"
 
-echo "=== mzd-kit Etnaviv ARMv7 Userspace Stager ==="
+echo "=== Greenlight Etnaviv ARMv7 Userspace Stager ==="
 echo "  profile   : ${PROFILE}"
 echo "  mode      : ${MODE}"
 echo "  mesa_ver  : ${MESA_VER}"
@@ -212,19 +270,62 @@ echo "  image     : ${DOCKER_IMAGE}"
 echo "  overlay   : ${OUT_DIR}"
 echo "  cpio.gz   : ${CPIO_DIR}/${CPIO_NAME}"
 
+# Base runtime libraries guaranteed present in initramfs + greenlight-overlay.cpio.gz
+# (never duplicated; libdrm.so.2 and libz.so.1 ARE staged so the etnaviv overlay is
+# self-contained; libexpat.so.1 is NOT required when xmlconfig=disabled + expat=disabled!).
 BASE_ROOTFS_LIBS="ld-linux-armhf.so.3 libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libgcc_s.so.1 libstdc++.so.6"
+
+
 ETNAVIV_LIB_DIR="$(cd "$(dirname "$0")/lib" && pwd)"
 
-docker run --rm \
-  -v "${OUT_DIR}:/out" \
-  -v "${CPIO_DIR}:/cpio_out" \
-  -v "${ETNAVIV_LIB_DIR}:/etnaviv-lib:ro" \
-  -e MESA_VER="${MESA_VER}" \
-  -e MESA_TARBALL_URL="${MESA_TARBALL_URL}" \
-  -e MESA_TARBALL_SHA256="${MESA_TARBALL_SHA256}" \
-  -e CPIO_NAME="${CPIO_NAME}" \
-  -e JOBS="${JOBS}" \
-  -e BASE_ROOTFS_LIBS="${BASE_ROOTFS_LIBS}" \
-  "${DOCKER_IMAGE}" bash /etnaviv-lib/etnaviv-bookworm-lean.sh
+if [ "$MODE" = "lean" ] && [ "$PROFILE" = "bookworm" ]; then
+  docker run --rm \
+    -v "${OUT_DIR}:/out" \
+    -v "${CPIO_DIR}:/cpio_out" \
+    -v "${ETNAVIV_LIB_DIR}:/etnaviv-lib:ro" \
+    -e MESA_VER="${MESA_VER}" \
+    -e MESA_TARBALL_URL="${MESA_TARBALL_URL}" \
+    -e MESA_TARBALL_SHA256="${MESA_TARBALL_SHA256}" \
+    -e CPIO_NAME="${CPIO_NAME}" \
+    -e JOBS="${JOBS}" \
+    -e BASE_ROOTFS_LIBS="${BASE_ROOTFS_LIBS}" \
+    "${DOCKER_IMAGE}" bash /etnaviv-lib/etnaviv-bookworm-lean.sh
+
+elif [ "$MODE" = "lean" ] && [ "$PROFILE" = "trixie" ]; then
+  docker run --rm \
+    -v "${OUT_DIR}:/out" \
+    -v "${CPIO_DIR}:/cpio_out" \
+    -v "${ETNAVIV_LIB_DIR}:/etnaviv-lib:ro" \
+    -e MESA_VER="${MESA_VER}" \
+    -e MESA_TARBALL_URL="${MESA_TARBALL_URL}" \
+    -e MESA_TARBALL_SHA256="${MESA_TARBALL_SHA256}" \
+    -e CPIO_NAME="${CPIO_NAME}" \
+    -e JOBS="${JOBS}" \
+    -e BASE_ROOTFS_LIBS="${BASE_ROOTFS_LIBS}" \
+    "${DOCKER_IMAGE}" bash /etnaviv-lib/etnaviv-trixie-lean.sh
+
+elif [ "$MODE" = "trixie-deb" ]; then
+  echo "WARNING: --mode trixie-deb stages Debian Trixie's full megadriver .debs (includes LLVM)."
+  echo "         Use --profile trixie --mode lean for production CMU builds!"
+  docker run --rm \
+    -v "${OUT_DIR}:/out" \
+    -v "${CPIO_DIR}:/cpio_out" \
+    -v "${ETNAVIV_LIB_DIR}:/etnaviv-lib:ro" \
+    -e CPIO_NAME="${CPIO_NAME}" \
+    -e BASE_ROOTFS_LIBS="${BASE_ROOTFS_LIBS}" \
+    "${DOCKER_IMAGE}" bash /etnaviv-lib/etnaviv-deb.sh trixie
+
+else
+  echo "WARNING: --mode bookworm-deb stages Debian Bookworm's 42-driver Gallium megadriver"
+  echo "         (~162 MiB uncompressed / ~60 MiB .cpio.gz due to libLLVM-15 + libz3 + libicudata)."
+  echo "         Use --mode lean for production CMU builds!"
+  docker run --rm \
+    -v "${OUT_DIR}:/out" \
+    -v "${CPIO_DIR}:/cpio_out" \
+    -v "${ETNAVIV_LIB_DIR}:/etnaviv-lib:ro" \
+    -e CPIO_NAME="${CPIO_NAME}" \
+    -e BASE_ROOTFS_LIBS="${BASE_ROOTFS_LIBS}" \
+    "${DOCKER_IMAGE}" bash /etnaviv-lib/etnaviv-deb.sh bookworm
+fi
 
 echo "=== DONE: staged overlay at ${OUT_DIR} and archive at ${CPIO_DIR}/${CPIO_NAME} ==="

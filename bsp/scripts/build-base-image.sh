@@ -14,7 +14,7 @@
 #   4. Mainline Linux 7.3.7 LZ4 `zImage + DTB` (imx-drm KMS + imx-ldb + panel-lvds + CODA960 + CAAM TRNG + PM/GPC)
 #      and RAM-only `oc_kexec_jump-hw11.ko` soft-kexec module (ZERO flash writes!).
 #
-# Runtime-only proprietary blobs (NXP VPU firmware, TI WL1285 firmware, Bookworm armhf sysroot)
+# Runtime-only proprietary blobs (NXP VPU firmware, TI WL1285 firmware, Bookworm/Trixie armhf sysroot)
 # are supplied from external host paths and NEVER committed to git.
 #
 # Usage:
@@ -140,7 +140,7 @@ while [ $# -gt 0 ]; do
       ;;
     --sysroot-profile)
       if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
-        echo "Error: --sysroot-profile requires 'bookworm'" >&2
+        echo "Error: --sysroot-profile requires 'bookworm' or 'trixie'" >&2
         exit 2
       fi
       GREENLIGHT_SYSROOT_PROFILE="$2"
@@ -353,7 +353,7 @@ while [ $# -gt 0 ]; do
       ;;
     -h|--help)
       cat <<EOF
-Usage: $(basename "$0") [--check-deps] [--bench] [--fastboot-emmc-boot1] [--kernel-comp lz4|gzip] [--sysroot-profile bookworm] [--with-postdrive-sta|--no-postdrive-sta] [--boot-cmdline-extra <STR>]
+Usage: $(basename "$0") [--check-deps] [--bench] [--fastboot-emmc-boot1] [--kernel-comp lz4|gzip] [--sysroot-profile bookworm|trixie] [--with-postdrive-sta|--no-postdrive-sta] [--boot-cmdline-extra <STR>]
 
 Options:
   --check-deps                 Verify all required Docker images, volumes, and host blobs without building.
@@ -385,7 +385,9 @@ Options:
   --stage2-overlay <PATH>      Optional verified Pure-Stock-3.0.35 Stage 2 overlay (.cpio.gz or .cpio).
   --slot-initramfs <PATH>      Optional minimal Stage 1 slot initramfs (.cpio.zst/.gz/.cpio).
   --kernel-comp <COMP>         Kernel piggy compressor: 'lz4' (default) or 'gzip'.
-  --sysroot-profile <PROFILE>  Userspace sysroot & Mesa profile: 'bookworm' (Debian 12 armhf + lean Mesa 24.0.9).
+  --sysroot-profile <PROFILE>  Userspace sysroot & Mesa profile: 'bookworm' (default, v1.0 baseline:
+                               Debian 12 + Mesa 22.3.6) or 'trixie' (opt-in Post-1.0 evergreen:
+                               Debian 13 armhf + lean Mesa 26.x/25.x direct-Gallium; Issue #34).
   --with-postdrive-sta         Stage lean post-drive STA and OpenSSH server tools (default ON):
                                slim 802.1X/WPA3-SAE wpa_supplicant (static lean OpenSSL), iptables-legacy + 5 xtables plugins, ca-certificates.crt,
                                and opt-in static-OpenSSL OpenSSH (sshd, sshd-session, sshd-auth, ssh-keygen,
@@ -395,7 +397,7 @@ Options:
   -h, --help                   Show this help message.
 
 Environment variables (defaults contain zero personal/scratch paths):
-  GREENLIGHT_SYSROOT_PROFILE  bookworm (Debian 12 armhf production baseline)
+  GREENLIGHT_SYSROOT_PROFILE  bookworm (default v1.0) | trixie (opt-in Post-1.0 evergreen; #34)
   GREENLIGHT_SYSROOT_DIR      ARMv7 armhf sysroot + firmware root (default: \$REPO_DIR/work/sysroot)
   GREENLIGHT_KEXEC_DIR     Optional external kexec source dir    (default: \$REPO_DIR/work/kexec; staged mode uses in-repo bsp/mazda-gen1/kexec/)
   GREENLIGHT_KEXEC_MODE    staged | embedded | both              (default: staged -> ~5.1 KiB oc_kexec_jump.ko, breaks 11.86 MiB ceiling)
@@ -434,12 +436,14 @@ EOF
 done
 
 if [ -z "$ETNAVIV_OVERLAY_DIR" ]; then
-  ETNAVIV_OVERLAY_DIR="$REPO_DIR/build/etnaviv-overlay-lean"
+  if [ "$GREENLIGHT_SYSROOT_PROFILE" = "trixie" ]; then
+    ETNAVIV_OVERLAY_DIR="$REPO_DIR/build/etnaviv-overlay-trixie-lean"
+  else
+    ETNAVIV_OVERLAY_DIR="$REPO_DIR/build/etnaviv-overlay-lean"
+  fi
 fi
 
 BASE_IMG_LIB_DIR="$REPO_DIR/bsp/scripts/lib"
-# shellcheck source=bsp/scripts/lib/host-tools.sh
-source "$BASE_IMG_LIB_DIR/host-tools.sh"
 # shellcheck source=bsp/scripts/lib/base-image-stage2.sh
 source "$BASE_IMG_LIB_DIR/base-image-stage2.sh"
 # shellcheck source=bsp/scripts/lib/base-image-slot-initramfs.sh
@@ -493,7 +497,6 @@ docker run --rm \
   -e HOST_GID="$(id -g)" \
   "$GREENLIGHT_KERNEL_IMAGE" bash /gl/bsp/scripts/lib/base-image-container.sh
 
-rm -f "$GREENLIGHT_OUT_DIR/.host-mzd-check"
 finalize_base_image_outputs
 
 echo "=== [3/3] DONE (profile=$([ "$GREENLIGHT_FASTBOOT_PROFILE" = "1" ] && echo fastboot-${GREENLIGHT_KERNEL_COMP} || echo live-usb), kexec_mode=${GREENLIGHT_KEXEC_MODE}, initramfs=${GREENLIGHT_INITRAMFS_COMPRESS}, bench=${GREENLIGHT_BENCH_MODE}): $GREENLIGHT_OUT_DIR ==="

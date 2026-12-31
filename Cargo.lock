@@ -1603,7 +1603,6 @@ dependencies = [
  "mzd-boot-kexec",
  "mzd-boot-layout",
  "mzd-option-a2-ffx00",
- "ruzstd",
 ]
 
 [[package]]

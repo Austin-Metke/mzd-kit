@@ -157,17 +157,16 @@ jobs:
             g++
           command -v shellcheck >/dev/null
 
-      - name: Run Batched ShellCheck Across Scripts & BSP Builders
+      - name: Run Build/Safety Python Unit Tests & Batched ShellCheck
         run: |
+          python3 -B -m unittest discover -s scripts/lib -p 'test_*.py'
           shellcheck -S warning \
             scripts/build-armhf-bins.sh \
+            scripts/patch-base-overlay.sh \
             scripts/check-structure.sh \
-            scripts/check-docs-site.sh \
             scripts/publish-crates.sh \
             scripts/test-offline-init.sh
-          shellcheck -S warning -x -P . -s bash \
-            scripts/check-safety-invariants.sh \
-            scripts/test-slot-init-c.sh
+          shellcheck -S warning -x -P . -s bash scripts/check-safety-invariants.sh
           shellcheck -S warning -e SC2154 -x -P . -s bash scripts/lib/safety_gates/*.sh
           shellcheck -S warning -x -P . -s sh \
             bsp/mazda-gen1/init/init \
@@ -177,20 +176,19 @@ jobs:
           shellcheck -S warning -e SC2034,SC2154 -x -P . -s sh bsp/mazda-gen1/init/lib-*.sh
           shellcheck -S warning -x -P . -s bash \
             bsp/scripts/build-base-image.sh \
-            bsp/scripts/build-bookworm-sysroot.sh \
             bsp/scripts/build-etnaviv-userspace.sh \
-            bsp/scripts/build-slim-radio-userspace.sh \
-            bsp/scripts/build-stage1-uboot.sh \
             bsp/scripts/lib/base-image-container.sh \
             bsp/scripts/lib/etnaviv-bookworm-lean.sh \
-            bsp/scripts/lib/host-tools.sh
+            bsp/scripts/lib/etnaviv-trixie-lean.sh \
+            bsp/scripts/lib/etnaviv-deb.sh
           shopt -s nullglob
           bsp_lib_loose=()
           for f in bsp/scripts/lib/*.sh; do
             case "$f" in
               bsp/scripts/lib/base-image-container.sh|\
               bsp/scripts/lib/etnaviv-bookworm-lean.sh|\
-              bsp/scripts/lib/host-tools.sh)
+              bsp/scripts/lib/etnaviv-trixie-lean.sh|\
+              bsp/scripts/lib/etnaviv-deb.sh)
                 continue
                 ;;
             esac
@@ -210,17 +208,18 @@ jobs:
             busybox sh -n "$f"
           done
 
-      - name: Prebuild Host Carrier, Pack, Check & Stage-2 Revert Binaries (Locked)
+      - name: Prebuild Host Carrier & Stage-2 Revert Binaries (Locked)
         run: >-
           cargo build --locked
-          -p mzd-pack --bin mzd-pack
-          -p mzd-check --bin mzd-check
           -p mzd-carrier --bin mzd-carrier
           -p mzd-option-a2-ffx00 --bin option-a2-ffx00
           -p mzd-boot-cli --bin mzd-boot
 
       - name: Run Offline Init, Settle, Supervisor & Base Bundle Harness (Parallel)
         run: ./scripts/test-offline-init.sh
+
+      - name: Run Offline Consumer USB Stick Verifier Test Suite
+        run: ./scripts/test-verify-consumer-stick.sh
 
       - name: Run Offline Automated HIL Bench Suite Tests & POSIX Lint
         run: ./scripts/test-hil-suite.sh

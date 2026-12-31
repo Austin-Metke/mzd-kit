@@ -11,7 +11,7 @@ use mzd_pack::{
     write_lock_for_bundle, write_lock_for_bundle_and_layers,
 };
 use option_a2_ffx00::cpio::{
-    CPIO_MODE_REG_EXEC, CPIO_MODE_REG_RO, CpioEntry, build_newc_archive, parse_newc_entries,
+    CPIO_MODE_REG_EXEC, CPIO_MODE_REG_RO, CpioEntry, align4, build_newc_archive, parse_newc_entries,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -258,7 +258,6 @@ fn pack_live_usb_fast_and_verifiable() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .unwrap();
 
@@ -275,14 +274,21 @@ fn pack_live_usb_fast_and_verifiable() {
     assert_eq!(verified.name, "Hello CMU");
     assert!(verified.safety.defer_on_reverse);
 
-    // 2. Verify single-pass merged initramfs unpacks BOTH base entry AND guest entries cleanly!
+    // 2. Verify concatenated initramfs unpacks BOTH base entry AND guest overlay CPIO cleanly!
     let ir_bytes = fs::read(usb_dir.join(verified.initramfs.unwrap())).unwrap();
-    let entries = parse_newc_entries(&ir_bytes).unwrap();
-    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    let base_entries = parse_newc_entries(&ir_bytes).unwrap();
     assert!(
-        names.contains(&"etc/mzd/base-marker"),
-        "missing base marker in merged CPIO: {names:?}"
+        base_entries.iter().any(|e| e.name == "etc/mzd/base-marker"),
+        "missing base marker in base CPIO: {:?}",
+        base_entries.iter().map(|e| &e.name).collect::<Vec<_>>()
     );
+    let trailer_pos = ir_bytes
+        .windows(b"TRAILER!!!\0".len())
+        .position(|w| w == b"TRAILER!!!\0")
+        .expect("base TRAILER!!!");
+    let guest_start = align4(trailer_pos + b"TRAILER!!!\0".len());
+    let guest_entries = parse_newc_entries(&ir_bytes[guest_start..]).unwrap();
+    let names: Vec<&str> = guest_entries.iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&"bin/mzd-guest"));
     assert!(names.contains(&"etc/mzd/guest-start.sh"));
     assert!(names.contains(&"etc/mzd/guest.toml"));
@@ -323,7 +329,6 @@ fn pack_fails_closed_on_lock_sha_mismatch_and_non_arm_elf() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .unwrap_err();
     assert!(err.to_string().contains("ARM ELF"), "got: {err}");
@@ -349,7 +354,6 @@ fn pack_fails_closed_on_lock_sha_mismatch_and_non_arm_elf() {
         allow_host_binary: true,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .unwrap_err();
     assert!(err2.to_string().contains("SHA-256 mismatch"), "got: {err2}");
@@ -392,7 +396,6 @@ fn pack_real_hello_cmu_template_manifest_end_to_end() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("pack real hello-cmu template manifest");
 
@@ -401,11 +404,16 @@ fn pack_real_hello_cmu_template_manifest_end_to_end() {
     assert_eq!(verified.name, "Hello CMU");
 
     let ir_bytes = fs::read(out_dir.join(verified.initramfs.unwrap())).unwrap();
-    let merged_entries = parse_newc_entries(&ir_bytes).unwrap();
-    let start_sh = merged_entries
+    let trailer_pos = ir_bytes
+        .windows(b"TRAILER!!!\0".len())
+        .position(|w| w == b"TRAILER!!!\0")
+        .expect("base TRAILER!!!");
+    let guest_start = align4(trailer_pos + b"TRAILER!!!\0".len());
+    let guest_entries = parse_newc_entries(&ir_bytes[guest_start..]).unwrap();
+    let start_sh = guest_entries
         .iter()
         .find(|e| e.name == "etc/mzd/guest-start.sh")
-        .expect("guest-start.sh in merged initramfs");
+        .expect("guest-start.sh in overlay");
     let start_text = std::str::from_utf8(start_sh.data).unwrap();
     assert!(
         start_text.contains("MZD_GUEST_DIR='/var/lib/mzd/guest/hello-cmu'"),
@@ -437,7 +445,6 @@ fn default_pack_opts(
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     }
 }
 
@@ -525,60 +532,66 @@ fn pack_composable_sidecar_layer_and_multi_file_rootfs_under_500ms() {
         report.elapsed
     );
 
-    // Inspect the single-pass deduplicated CPIO stream (base + layers + guest in ONE segment)
+    // Inspect all 3 concatenated CPIO segments: base -> layers -> guest
     let usb_dir = report.live_usb_dir.as_ref().unwrap();
     let verified = verify_live_usb_dir(usb_dir).unwrap();
     let ir_bytes = fs::read(usb_dir.join(verified.initramfs.unwrap())).unwrap();
     let trailers = find_cpio_trailers(&ir_bytes);
     assert_eq!(
         trailers.len(),
-        1,
-        "expected 1 deduplicated CPIO stream (base + layers + guest merged single-pass)"
+        3,
+        "expected 3 CPIO segments (base + layers + guest)"
     );
 
-    let all_entries = parse_newc_entries(&ir_bytes).unwrap();
-    assert!(all_entries.iter().any(|e| e.name == "etc/mzd/base-marker"));
+    let needle_len = b"TRAILER!!!\0".len();
+    let layer_entries = parse_newc_entries(&ir_bytes[align4(trailers[0] + needle_len)..]).unwrap();
     assert_eq!(
-        all_entries
+        layer_entries
             .iter()
             .find(|e| e.name == "usr/bin/cprxd")
-            .unwrap()
+            .expect("cprxd binary in layer CPIO")
             .mode,
         CPIO_MODE_REG_EXEC
     );
     assert_eq!(
-        all_entries
+        layer_entries
             .iter()
             .find(|e| e.name == "etc/mzd/services.d/cprxd.sh")
-            .unwrap()
+            .expect("cprxd service hook in layer CPIO")
             .mode,
         CPIO_MODE_REG_EXEC
     );
     assert!(
-        all_entries
+        layer_entries
             .iter()
             .any(|e| e.name == "etc/mzd/wifi-ssid" && e.mode == CPIO_MODE_REG_RO)
     );
+
+    let guest_entries = parse_newc_entries(&ir_bytes[align4(trailers[1] + needle_len)..]).unwrap();
     assert!(
-        all_entries
+        guest_entries
             .iter()
             .any(|e| e.name == "usr/bin/demo-guest" && e.mode == CPIO_MODE_REG_EXEC)
     );
     assert!(
-        all_entries
+        guest_entries
             .iter()
             .any(|e| e.name == "usr/share/demo-guest/shaders/ui.frag")
     );
-    let start_sh = all_entries
+    let start_sh = guest_entries
         .iter()
         .find(|e| e.name == "etc/mzd/guest-start.sh")
         .unwrap();
     let start_text = std::str::from_utf8(start_sh.data).unwrap();
     assert!(
         start_text
-            .contains("export MZD_GUEST_LOG_DIR=\"${MZD_GUEST_LOG_DIR:-/tmp/mzd-guest-logs}\"")
+            .contains("export MZD_GUEST_LOG_DIR=\"${MZD_GUEST_LOG_DIR:-/tmp/mzd-guest-logs}\""),
+        "expected MZD_GUEST_LOG_DIR export in guest-start.sh, got: {start_text}"
     );
-    assert!(start_text.contains("exec '/usr/bin/demo-guest' '--cmu'"));
+    assert!(
+        start_text.contains("exec '/usr/bin/demo-guest' '--cmu'"),
+        "expected single-quoted direct rootfs entrypoint exec, got: {start_text}"
+    );
 }
 
 #[test]
@@ -1273,7 +1286,6 @@ fn p1_6_pack_live_usb_emits_kexec_module_version_and_canonical_board() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("pack_guest with kexec_ko");
 
@@ -1348,7 +1360,6 @@ fn pack_guest_and_verify_single_fat32_rootfs_tar_dir_and_tar_modes() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("pack_guest with rootfs_dir");
     let live1 = rep1.live_usb_dir.expect("live_usb_dir");
@@ -1379,7 +1390,6 @@ fn pack_guest_and_verify_single_fat32_rootfs_tar_dir_and_tar_modes() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("pack_guest with rootfs_tar");
     assert_eq!(rep2.rootfs_tar_sha256, Some(tar_sha));
@@ -1412,7 +1422,6 @@ fn pack_guest_and_verify_single_fat32_rootfs_tar_dir_and_tar_modes() {
             allow_host_binary: false,
             allow_bench_cmdline: false,
             allow_live_only_no_rootfs: false,
-            ..PackOptions::default()
         })
         .is_err()
     );
@@ -1457,7 +1466,6 @@ fn pack_guest_never_emits_retired_mzd_boot_initramfs_and_cli_rejects_retired_fla
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("pack_guest with rootfs_dir");
     let live = rep.live_usb_dir.expect("live_usb_dir");
@@ -1752,7 +1760,6 @@ protocol_version = 1
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("pack_guest with multi-line install_tips");
 
@@ -1903,7 +1910,6 @@ fn crate_base_minor_drift_warns_for_040_protocol_against_pre_040_base_and_missin
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect_err("missing layer archive must fail");
     let msg = err.to_string();
@@ -2051,7 +2057,6 @@ fn two_stage_unified_newc_packs_and_verifies_without_rootfs_tar() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("unified newc Two-Stage pack without rootfs.tar must succeed");
     assert!(rep_unified.rootfs_tar_sha256.is_none());
@@ -2127,24 +2132,22 @@ fn two_stage_zero_gap_multiframe_zstd_packs_verifies_and_extracts() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("unified zstd Two-Stage pack must succeed");
     assert!(rep_zst.rootfs_tar_sha256.is_none());
     assert!(!out_zst.join("rootfs.tar").exists());
     let guest_ir_path = out_zst.join("guest-initramfs-hw11-fastboot.cpio.zst");
     let guest_ir = fs::read(&guest_ir_path).unwrap();
+    assert!(guest_ir.starts_with(&base_zst));
+    // Strictly ZERO gap bytes between Frame 1 end and Frame 2 RFC 8878 Zstd magic!
     assert_eq!(
-        &guest_ir[..4],
+        &guest_ir[base_zst.len()..base_zst.len() + 4],
         &[0x28, 0xB5, 0x2F, 0xFD],
-        "merged unified initramfs must start with RFC 8878 Zstd magic"
+        "overlay frame must start immediately at base_zst.len() with zero NUL gap"
     );
     verify_live_usb_dir(&out_zst).expect("unified zstd Two-Stage verify must succeed");
     let vrep = verify_cpio_zst_file(&guest_ir_path, None).unwrap();
-    assert_eq!(
-        vrep.frame_count, 1,
-        "single-pass deduplicated CPIO pack must emit exactly 1 clean RFC 8878 Zstd frame"
-    );
+    assert_eq!(vrep.frame_count, 2);
     let extract_dir = tmp.path().join("extracted-zst");
     extract_cpio_zst_to_dir_with_writeback(
         &guest_ir_path,
@@ -2176,13 +2179,8 @@ fn two_stage_non_extractable_gzip_base_requires_rootfs_tar_or_opt_out() {
     let tmp = TempDir::new("two-stage-gz-optout");
     let (guest_dir, guest_toml, s1_path, ov_path, _, _, _) = setup_two_stage_fixture(tmp.path());
 
-    let base_cpio = build_newc_archive(&[CpioEntry {
-        name: "etc/mzd/base-marker",
-        mode: CPIO_MODE_REG_RO,
-        data: &[0x33u8; 256],
-    }])
-    .unwrap();
-    let fake_gz = mzd_pack::tar::compress_gzip_deterministic(&base_cpio).unwrap();
+    let mut fake_gz = vec![0x1f, 0x8b, 0x08, 0x00];
+    fake_gz.extend_from_slice(&[0x33u8; 256]);
     let base_ts_gz = make_mock_two_stage_base_tar_with_initramfs(
         tmp.path(),
         "mzd-kit-base-0.4.5-gz.tar",
@@ -2212,7 +2210,6 @@ fn two_stage_non_extractable_gzip_base_requires_rootfs_tar_or_opt_out() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect_err("non-zstd/non-newc Two-Stage pack without rootfs must fail closed");
     assert!(
@@ -2239,7 +2236,6 @@ fn two_stage_non_extractable_gzip_base_requires_rootfs_tar_or_opt_out() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: true,
-        ..PackOptions::default()
     })
     .expect("live-only opt-in pack must succeed");
     assert!(rep_live.rootfs_tar_sha256.is_none());
@@ -2281,7 +2277,6 @@ fn two_stage_verify_requires_rootfs_tar_and_sha256sums() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("Two-Stage pack with rootfs_dir must succeed");
     let rf_sha = rep_dir.rootfs_tar_sha256.expect("rootfs_tar_sha256");
@@ -2306,7 +2301,6 @@ fn two_stage_verify_requires_rootfs_tar_and_sha256sums() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("Two-Stage pack with rootfs_tar must succeed");
     assert_eq!(rep_tar.rootfs_tar_sha256, Some(rf_sha));
@@ -2341,13 +2335,8 @@ fn two_stage_cli_live_only_opt_out_round_trip() {
     let tmp = TempDir::new("two-stage-cli-optout");
     let (_, guest_toml, s1_path, ov_path, _, _, _) = setup_two_stage_fixture(tmp.path());
 
-    let base_cpio = build_newc_archive(&[CpioEntry {
-        name: "etc/mzd/base-marker",
-        mode: CPIO_MODE_REG_RO,
-        data: &[0x44u8; 128],
-    }])
-    .unwrap();
-    let fake_gz = mzd_pack::tar::compress_gzip_deterministic(&base_cpio).unwrap();
+    let mut fake_gz = vec![0x1f, 0x8b, 0x08, 0x00];
+    fake_gz.extend_from_slice(&[0x44u8; 128]);
     let base_ts_gz = make_mock_two_stage_base_tar_with_initramfs(
         tmp.path(),
         "mzd-kit-base-0.4.5-cli-gz.tar",
@@ -2476,7 +2465,6 @@ fn unified_rootfs_tar_less_bundle_passes_v045_usb_reexec_upgrade_contract() {
         allow_host_binary: false,
         allow_bench_cmdline: false,
         allow_live_only_no_rootfs: false,
-        ..PackOptions::default()
     })
     .expect("pack unified rootfs.tar-less Two-Stage bundle");
 

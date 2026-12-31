@@ -211,10 +211,10 @@ Rather than hoping unseen firmware trims or hardware revisions look like a North
 
    *(OS authors targeting worldwide Gen-1 compatibility should keep their installed OS `<= 192 MiB` so both live `os/` and atomic-update staging `os.next/` fit cleanly on EU units as well as NA/4A.)*
 
-7. **Car-Specific Stock Backups, Pure-Stock-`3.0.35` Stage 2 & `mzd-pack verify --strict-consumer`:**
+7. **Car-Specific Stock Backups, Pure-Stock-`3.0.35` Stage 2 & `verify-consumer-stick.sh`:**
    - Extracts each car's *own* Stock `3.0.35` `stock-zimage`, `stock-initrd`, `stock-cmdline`, `mbr-factory.bin`, and `ffx00-sector0.bin` into both synced USB `MZD_RECOVERY/` and kernel-RO `mmcblk0p3:/mzd-boot/factory/` (plus mirrored write-once `MZF1` anchors in `mmcblk0boot1`).
    - Runs Stage 2 install, rescue, and Restore Factory on the car's **own native Stock `3.0.35` kernel & OEM drivers** (with RCU-safe `umount2` kicker `957537f`), eliminating Linux-7 eMMC/NAND/RelFS driver mismatch risk on unseen cars.
-   - `mzd-pack verify --dir <USB_DIR> --strict-consumer` runs a pure-Rust read-only cryptographic gate enforcing `cmu-boot.toml` + `SHA256SUMS`, `MZD1 abi_ver >= 2`, rejection of retired `mzd_boot_initramfs`, zero bench/telnet cmdline tokens in BOTH TOML and raw DTB, stripped static ARMv7 LE ELF ABI (`0 PT_INTERP`, `0 DT_NEEDED`, `0 __atomic_*_8`), Kenatia `.up` trigger integrity, `cprxd` BlueZ-DBus readiness, and `mzd-boot verify-bundle` parity.
+   - `scripts/verify-consumer-stick.sh` runs a read-only 7-stage cryptographic gate enforcing `cmu-boot.toml` + `SHA256SUMS`, `MZD1 abi_ver >= 2`, rejection of retired `mzd_boot_initramfs`, zero bench/telnet cmdline tokens in BOTH TOML and raw DTB, stripped static ARMv7 LE ELF ABI (`0 PT_INTERP`, `0 DT_NEEDED`, `0 __atomic_*_8`), Kenatia `.up` trigger integrity, `cprxd` BlueZ-DBus readiness, and `mzd-pack verify` + `mzd-boot verify-bundle`.
 
 ---
 

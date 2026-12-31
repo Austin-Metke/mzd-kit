@@ -62,7 +62,7 @@ mzd-boot verify-bundle --boot-dir /path/to/cmuboot [--json]
 And checked against all release-readiness gates (including static musl ELF ABI and zero bench/telnet tokens in both TOML and raw DTB) via:
 
 ```bash
-mzd-pack verify --dir /path/to/cmuboot --strict-consumer
+./scripts/verify-consumer-stick.sh /path/to/cmuboot --mzd-pack <BIN> --mzd-boot <BIN>
 ```
 
 ### Runtime Live-USB Boot, Settle & Escape Semantics

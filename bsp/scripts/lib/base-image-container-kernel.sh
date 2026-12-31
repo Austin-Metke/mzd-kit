@@ -285,12 +285,59 @@ printf "%s\n" "$CUR_KPROFILE" > /build/.gl-last-kprofile
 trap - ERR
 rm -f /tmp/gl-prev.config
 
-# Require native lz4 CLI (provided by liblz4-tool in Dockerfile.kernel-builder) for legacy LZ4 (-l -9).
-if ! command -v lz4 >/dev/null 2>&1; then
-  echo "ERROR: lz4 CLI is required inside kernel-builder container (install liblz4-tool)" >&2
-  exit 1
+# Provide exact Linux legacy LZ4 (-l -9) host compressor via liblz4.so.1 when /usr/bin/lz4 is absent.
+if command -v lz4 >/dev/null 2>&1; then
+  LZ4_BIN="$(command -v lz4)"
+else
+  cat > /tmp/gl-lz4 << "LZ4_PYEOF"
+#!/usr/bin/env python3
+import ctypes, ctypes.util, struct, sys
+
+# Linux scripts/Makefile.lib invokes: $(LZ4) -l -9 - -
+# Exact framing verified against lib/decompress_unlz4.c (PREBOOT):
+#   4B LE magic 0x184C2102 + repeated (4B LE csize + LZ4 HC block of up to 8 MiB uncompressed)
+lib_path = ctypes.util.find_library("lz4") or "liblz4.so.1"
+lib = ctypes.CDLL(lib_path)
+lib.LZ4_compressBound.argtypes = [ctypes.c_int]
+lib.LZ4_compressBound.restype = ctypes.c_int
+lib.LZ4_compress_HC.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+lib.LZ4_compress_HC.restype = ctypes.c_int
+lib.LZ4_decompress_fast.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+lib.LZ4_decompress_fast.restype = ctypes.c_int
+
+CHUNK = 8 << 20
+MAGIC = 0x184C2102
+level = 9
+for arg in sys.argv[1:]:
+    if len(arg) == 2 and arg[0] == "-" and arg[1].isdigit():
+        level = int(arg[1])
+
+in_f = sys.stdin.buffer
+out_f = sys.stdout.buffer
+out_f.write(struct.pack("<I", MAGIC))
+max_dst = lib.LZ4_compressBound(CHUNK)
+dst_buf = ctypes.create_string_buffer(max_dst)
+verify_buf = ctypes.create_string_buffer(CHUNK)
+
+while True:
+    chunk = in_f.read(CHUNK)
+    if not chunk:
+        break
+    n = len(chunk)
+    csize = lib.LZ4_compress_HC(chunk, dst_buf, n, max_dst, level)
+    if csize <= 0:
+        raise SystemExit(f"ERROR: LZ4_compress_HC failed (rc={csize})")
+    # Fail-closed round-trip check using the exact LZ4_decompress_fast contract of lib/decompress_unlz4.c
+    rc = lib.LZ4_decompress_fast(dst_buf, verify_buf, n)
+    if rc != csize or verify_buf.raw[:n] != chunk:
+        raise SystemExit(f"ERROR: LZ4 round-trip verification failed (rc={rc}, expected={csize})")
+    out_f.write(struct.pack("<I", csize))
+    out_f.write(dst_buf.raw[:csize])
+out_f.flush()
+LZ4_PYEOF
+  chmod 755 /tmp/gl-lz4
+  LZ4_BIN=/tmp/gl-lz4
 fi
-LZ4_BIN="$(command -v lz4)"
 
 if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
   DTB_TARGET="nxp/imx/imx6q-mazda-cmu-fastboot.dtb"

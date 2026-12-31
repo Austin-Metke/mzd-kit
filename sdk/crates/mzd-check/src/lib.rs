@@ -7,18 +7,11 @@
 pub mod elf;
 pub mod glsl;
 pub mod runtime;
-pub mod structure;
-mod structure_ratchet;
-mod structure_scan;
-pub mod sysroot;
-pub mod sysroot_slim;
-pub mod sysroot_stage;
 
 pub use elf::{
-    BusyboxCheckReport, ElfCheckOptions, ElfCheckReport, ElfMeta, GlibcVersion, StaticMuslReport,
-    check_elf_bytes, check_elf_bytes_abi_only, check_elf_bytes_with_options, check_elf_file,
-    check_elf_file_abi_only, check_elf_file_with_options, check_static_busybox_bytes,
-    check_static_busybox_file, check_static_musl_elf_bytes, check_static_musl_elf_file,
+    ElfCheckOptions, ElfCheckReport, GlibcVersion, check_elf_bytes, check_elf_bytes_abi_only,
+    check_elf_bytes_with_options, check_elf_file, check_elf_file_abi_only,
+    check_elf_file_with_options,
 };
 pub use glsl::{
     GC2000_MAX_FRAG_SAMPLERS, GC2000_MAX_FRAG_UNIFORM_VECS, GC2000_MAX_VARYINGS,

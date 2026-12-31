@@ -177,19 +177,78 @@ if [ "${GREENLIGHT_KEXEC_MODE:-staged}" = "embedded" ] || [ "${GREENLIGHT_KEXEC_
   BUILT_ARTIFACTS=("/preview/oc_kexec_greenlight-${IMAGE_TAG}.ko" "${BUILT_ARTIFACTS[@]}")
 fi
 
-# Emit per-component size treemap via pure-Rust `mzd-check sysroot-closure --footprint`.
-FP_ARGS=(
-  --footprint
-  --stage "$STAGE"
-  --image /build/linux/arch/arm/boot/Image
-  --initramfs-obj /build/linux/usr/initramfs_data.o
-  --zimage-dtb "/preview/${ZIMG_PREFIX}-dtb"
-)
-if [ "${GREENLIGHT_FASTBOOT_PROFILE:-0}" = "1" ]; then
-  FP_ARGS+=(--fastboot)
-fi
-"$HOST_MZD_CHECK" sysroot-closure "${FP_ARGS[@]}"
-rm -f "$HOST_MZD_CHECK"
+# Emit per-component size treemap (Kernel raw + Initramfs raw by subsystem + compressed zImage-dtb vs 17.0 MiB target)
+python3 - "$STAGE" /build/linux/arch/arm/boot/Image /build/linux/usr/initramfs_data.o "/preview/${ZIMG_PREFIX}-dtb" << "TREEMAP_PYEOF"
+import os, sys
+from collections import defaultdict
+
+stage, img_path, ir_obj, zimg_path = sys.argv[1:5]
+img_sz = os.path.getsize(img_path)
+ir_obj_sz = os.path.getsize(ir_obj) if os.path.exists(ir_obj) else 0
+kern_raw = max(0, img_sz - ir_obj_sz)
+zimg_sz = os.path.getsize(zimg_path)
+
+buckets = defaultdict(int)
+seen_inodes = set()
+top_files = []
+for dp, _, files in os.walk(stage):
+    for fn in files:
+        p = os.path.join(dp, fn)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        st = os.stat(p)
+        ino = (st.st_dev, st.st_ino)
+        if ino in seen_inodes:
+            continue
+        seen_inodes.add(ino)
+        sz = st.st_size
+        rel = os.path.relpath(p, stage)
+        top_files.append((sz, rel))
+        if rel.startswith("usr/lib/arm-linux-gnueabihf/dri/") or any(k in fn for k in ("libEGL", "libGLES", "libgbm", "libglapi", "libgallium", "libdrm", "libexpat")):
+            buckets["Mesa + DRM (etnaviv)"] += sz
+        elif fn == "mzdd":
+            buckets["mzdd"] += sz
+        elif fn in ("libcrypto.so.3", "libssl.so.3"):
+            buckets["OpenSSL (crypto+ssl)"] += sz
+        elif fn in ("hostapd", "iw") or fn.startswith("libnl-"):
+            buckets["Wi-Fi AP (hostapd+iw+libnl)"] += sz
+        elif fn in ("wpa_supplicant", "sshd", "sshd-session", "sshd-auth", "ssh-keygen", "sftp-server", "scp", "xtables-legacy-multi", "ca-certificates.crt") or fn.startswith(("libxt_", "libip4tc", "libip6tc", "libxtables", "libcrypt.so")):
+            buckets["Post-Drive STA + SSH"] += sz
+        elif fn in ("dbus-daemon", "bluetoothd") or any(fn.startswith(k) for k in ("libdbus", "libglib", "libpcre2", "libsystemd", "libgcrypt", "libgpg-error", "libzstd", "liblz4", "libdw", "libelf", "libcap", "liblzma")):
+            buckets["BT + D-Bus (+transitive)"] += sz
+        elif fn.startswith("libstdc++"):
+            buckets["libstdc++"] += sz
+        elif fn == "busybox":
+            buckets["BusyBox"] += sz
+        elif fn in ("mzd-carrier", "mzd-boot", "mzd-vpu", "mzd-cam", "mzd-persist", "mzdctl", "mzd-check"):
+            buckets["mzd-kit tools + daemons"] += sz
+        elif rel.startswith("lib/firmware/"):
+            buckets["Firmware (WL1285/VPU/SDMA)"] += sz
+        elif fn in ("amixer", "aplay", "arecord") or fn.startswith("libasound") or rel.startswith("usr/share/alsa"):
+            buckets["Audio (ALSA)"] += sz
+        elif fn.startswith(("libc.so", "libm.so", "ld-linux", "libgcc_s", "libnss_", "libresolv", "libpthread", "libdl", "librt")):
+            buckets["glibc + runtime"] += sz
+        else:
+            buckets["Other"] += sz
+
+ir_raw = sum(buckets.values())
+print("=== Phase 1.5 Per-Component Footprint Breakdown ===")
+print(f"  Kernel raw (Image - initramfs):   {kern_raw/1048576:6.2f} MiB")
+print(f"  Initramfs raw (unique inodes):    {ir_raw/1048576:6.2f} MiB")
+for name, sz in sorted(buckets.items(), key=lambda x: -x[1]):
+    print(f"    - {name:28s}  {sz/1048576:6.2f} MiB ({sz/1024:7.1f} KiB)")
+top_files.sort(reverse=True)
+print("  Top 10 largest initramfs files:")
+for sz, rel in top_files[:10]:
+    print(f"    * {sz/1024:7.1f} KiB  {rel}")
+if os.environ.get("GREENLIGHT_FASTBOOT_PROFILE") == "1":
+    cap_mib = 16.0
+    cap_label = "Two-Stage/Live-USB kernel+DTB cap"
+else:
+    cap_mib = 64.0
+    cap_label = "SD-only DDR3 staging cap"
+print(f"  FINAL zImage-dtb (compressed):    {zimg_sz/1048576:6.2f} MiB  (vs {cap_mib:.2f} MiB {cap_label}: headroom {(cap_mib*1048576 - zimg_sz)/1048576:+.2f} MiB)")
+TREEMAP_PYEOF
 
 ls -lh "${BUILT_ARTIFACTS[@]}"
 if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
