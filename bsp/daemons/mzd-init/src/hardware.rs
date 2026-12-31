@@ -210,10 +210,12 @@ fn is_usb_wifi_driver(name: &str) -> bool {
 }
 
 /// Installed boots only: a USB Wi-Fi dongle plugged in at power-on can enumerate while `/` is still
-/// the Stage 1 `slot-initramfs`, so its driver finds no firmware and gives up. `/lib/firmware` is
-/// complete by now, so probe such interfaces once more. Live-USB boots don't need it (the kernel's
-/// firmware loader waits for the initramfs). Touches only vendor-class interfaces that have no
-/// network device and no driver (or a dongle driver). Returns the interfaces it probed.
+/// the Stage 1 `slot-initramfs`, so its driver finds no firmware. `/lib/firmware` is complete by now,
+/// so probe such interfaces once more. Live-USB boots don't need it (the kernel's firmware loader
+/// waits for the initramfs). A dongle that already has a network device is probed again too: rtw88
+/// loads firmware in the background and keeps `wlan1` registered, but unusable, when that fails.
+/// Touches only vendor-class interfaces that have a dongle driver, or no driver and no network
+/// device. Returns the interfaces it probed.
 pub fn reprobe_early_usb_wifi(usb_root: &Path, p3_booted: &Path) -> Vec<String> {
     let mut probed = Vec::new();
     if !is_regular(p3_booted) {
@@ -226,18 +228,19 @@ pub fn reprobe_early_usb_wifi(usb_root: &Path, p3_booted: &Path) -> Vec<String> 
         let (dev, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
         if !name.contains(':')
             || read_first_line(&dev.join("bInterfaceClass"), 8).as_deref() != Some("ff")
-            || dev.join("net").is_dir()
         {
             continue;
         }
         let driver = fs::read_link(dev.join("driver"))
             .ok()
             .and_then(|t| Some(t.file_name()?.to_string_lossy().into_owned()));
-        if let Some(d) = &driver {
-            if !is_usb_wifi_driver(d) {
-                continue;
+        match driver.as_deref() {
+            Some(d) if is_usb_wifi_driver(d) => {
+                let _ = write_sysctl(&dev.join("driver/unbind"), &name);
             }
-            let _ = write_sysctl(&dev.join("driver/unbind"), &name);
+            Some(_) => continue,
+            None if dev.join("net").is_dir() => continue,
+            None => {}
         }
         let _ = write_sysctl(&usb_root.join("drivers_probe"), &name);
         init_log(&format!(

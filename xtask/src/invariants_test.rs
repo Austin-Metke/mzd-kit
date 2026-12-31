@@ -119,28 +119,53 @@ fn dts_and_kconfig_enforce_zero_brick_hardware_locks() {
 #[test]
 fn usb_wifi_drivers_and_firmware_pins_stay_consistent() {
     let kfrag = fs::read_to_string(repo_root().join("bsp/mazda-gen1/kernel.fragment")).unwrap();
-    for drv in [
-        "RTW88_8812AU",
-        "RTW88_8814AU",
-        "RTW88_8821AU",
-        "RTW88_8821CU",
-        "RTW88_8822BU",
-        "RTW88_8822CU",
-        "RTW89_8851BU",
-        "RTW89_8852AU",
-        "RTW89_8852BU",
-        "RTW89_8852CU",
-        "RTW89_8922AU",
-        "MT76x0U",
-        "MT76x2U",
-        "MT7921U",
-        "MT7925U",
+    let shipped: BTreeSet<&str> = USB_WIFI_FW.iter().map(|&(_, _, dst)| dst).collect();
+    let mut used = BTreeSet::new();
+    // Every firmware file each driver needs in Linux 7.3.7 with CONFIG_PM=y.
+    for (drv, fw) in [
+        ("RTW88_8812AU", &["rtw88/rtw8812a_fw.bin"][..]),
+        ("RTW88_8814AU", &["rtw88/rtw8814a_fw.bin"]),
+        ("RTW88_8821AU", &["rtw88/rtw8821a_fw.bin"]),
+        ("RTW88_8821CU", &["rtw88/rtw8821c_fw.bin"]),
+        ("RTW88_8822BU", &["rtw88/rtw8822b_fw.bin"]),
+        (
+            "RTW88_8822CU",
+            &["rtw88/rtw8822c_fw.bin", "rtw88/rtw8822c_wow_fw.bin"],
+        ),
+        ("RTW89_8851BU", &["rtw89/rtw8851b_fw-1.bin"]),
+        ("RTW89_8852AU", &["rtw89/rtw8852a_fw-1.bin"]),
+        ("RTW89_8852BU", &["rtw89/rtw8852b_fw-2.bin"]),
+        ("RTW89_8852CU", &["rtw89/rtw8852c_fw-2.bin"]),
+        ("RTW89_8922AU", &["rtw89/rtw8922a_fw-4.bin"]),
+        ("MT76x0U", &["mediatek/mt7610e.bin"]),
+        ("MT76x2U", &["mt7662.bin", "mt7662_rom_patch.bin"]),
+        (
+            "MT7921U",
+            &[
+                "mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin",
+                "mediatek/WIFI_RAM_CODE_MT7961_1.bin",
+            ],
+        ),
+        (
+            "MT7925U",
+            &[
+                "mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin",
+                "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin",
+            ],
+        ),
     ] {
         let want = format!("CONFIG_{drv}=y");
         assert!(
             kfrag.lines().any(|l| l == want),
             "kernel.fragment missing `{want}`"
         );
+        for f in fw {
+            assert!(shipped.contains(f), "{drv} needs {f}, not in USB_WIFI_FW");
+            used.insert(*f);
+        }
+    }
+    for f in shipped.iter().filter(|f| !f.starts_with("LICENCE.")) {
+        assert!(used.contains(f), "no enabled driver loads {f}");
     }
     let mut seen = BTreeSet::new();
     for &(sha, src, dst) in USB_WIFI_FW {

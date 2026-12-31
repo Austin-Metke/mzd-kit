@@ -59,6 +59,12 @@ pub const USB_WIFI_FW: &[(&str, &str, &str)] = &[
         "rtw88/rtw8822c_fw.bin",
         "rtw88/rtw8822c_fw.bin",
     ),
+    // With CONFIG_PM=y the RTL8822C driver refuses to bring the link up without this one too.
+    (
+        "6717fc6ff426a74571ac4f04cd9698fb2f356012c05c58aa64cf21ceb6b958a2",
+        "rtw88/rtw8822c_wow_fw.bin",
+        "rtw88/rtw8822c_wow_fw.bin",
+    ),
     // Realtek rtw89 (802.11ax/be), newest format Linux 7.3.7 loads
     (
         "1c4ccb5fa06bf5649146025e95993db66876a1fbc0bd766ec05686587f69c1b7",

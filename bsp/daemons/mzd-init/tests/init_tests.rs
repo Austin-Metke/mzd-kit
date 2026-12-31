@@ -107,7 +107,7 @@ fn gnss_strap_selection_and_failsafe() {
 }
 
 #[test]
-fn usb_wifi_reprobe_touches_only_stuck_dongles_on_installed_boots() {
+fn usb_wifi_reprobe_touches_only_dongles_on_installed_boots() {
     let d = tmp_dir("usb-wifi");
     let usb = d.join("usb");
     for drv in ["rtw88_8821au", "mt7921u", "asix"] {
@@ -120,9 +120,10 @@ fn usb_wifi_reprobe_touches_only_stuck_dongles_on_installed_boots() {
         ("1-1.1:1.0", "ff", None, false),
         ("1-1.2:1.0", "ff", Some("mt7921u"), false),
         ("1-1.3:1.0", "ff", Some("rtw88_8821au"), true),
-        ("1-1.4:1.0", "ff", Some("asix"), false),
+        ("1-1.4:1.0", "ff", Some("asix"), true),
         ("1-1.5:1.0", "08", None, false),
         ("1-1.6", "ff", None, false),
+        ("1-1.7:1.0", "ff", None, true),
     ] {
         let dev = usb.join("devices").join(name);
         fs::create_dir_all(&dev).unwrap();
@@ -144,10 +145,11 @@ fn usb_wifi_reprobe_touches_only_stuck_dongles_on_installed_boots() {
     fs::write(&stamp, "").unwrap();
     let mut probed = reprobe_early_usb_wifi(&usb, &stamp);
     probed.sort();
-    assert_eq!(probed, ["1-1.1:1.0", "1-1.2:1.0"]);
+    // rtw88 keeps its network device when firmware loading fails, so `net/` must not hide it.
+    assert_eq!(probed, ["1-1.1:1.0", "1-1.2:1.0", "1-1.3:1.0"]);
     assert_eq!(read("drivers/mt7921u/unbind"), "1-1.2:1.0\n");
     assert!(read("drivers_probe").contains(":1.0\n"));
-    assert_eq!(read("drivers/rtw88_8821au/unbind"), "");
+    assert_eq!(read("drivers/rtw88_8821au/unbind"), "1-1.3:1.0\n");
     assert_eq!(read("drivers/asix/unbind"), "");
     let _ = fs::remove_dir_all(&d);
 }
