@@ -8,8 +8,8 @@ use crate::power::{evaluate_lifecycle_interlock, evaluate_usb_try_interlock};
 use crate::settings::{is_persisted_hud_key, SettingWriteContext};
 use mzd_protocol::{
     AckStatus, CapabilitySupport, HalAck, HalEvent, HudGuidanceSource, IgnitionState,
-    InterlockBlock, MaintenanceAction, MaintenanceActionKind, UsbUpdateMode, VehicleSettingKey,
-    VehicleSettingValue,
+    InterlockBlock, MaintenanceAction, MaintenanceActionKind, UsbBundleInfo, UsbUpdateMode,
+    VehicleSettingKey, VehicleSettingValue,
 };
 
 pub(super) struct HudNavUpdate<'a> {
@@ -369,42 +369,63 @@ impl MzdCoreEngine {
         now_ms: u64,
         out: &mut EngineStepOutput,
     ) -> HalAck {
-        let Some(bundle) = self
-            .guest
-            .usb_bundle()
-            .cloned()
-            .filter(|b| b.present && !b.bundle_dir.is_empty())
-        else {
-            return err_ack(AckStatus::BadRequest, "no verified usb bundle present");
-        };
-        if mode == UsbUpdateMode::Install {
-            if !self.can_two_stage_flash() {
-                let detail = if self.cfg.boot.live_usb {
-                    "usb install unavailable in Live-USB Try mode"
-                } else {
-                    "usb install unavailable: Two-Stage /dev/mmcblk0p4 not installed"
+        let bundle = match mode {
+            UsbUpdateMode::ApplyStaged => {
+                if !self.can_two_stage_flash() {
+                    let detail = if self.cfg.boot.live_usb {
+                        "staged update unavailable in Live-USB Try mode"
+                    } else {
+                        "staged update unavailable: Two-Stage /dev/mmcblk0p4 not installed"
+                    };
+                    self.flight.record(
+                        now_ms,
+                        "lifecycle",
+                        &format!("CmdUsbUpdate(ApplyStaged) unsupported ({detail})"),
+                    );
+                    return err_ack(AckStatus::Unsupported, detail);
+                }
+                UsbBundleInfo::absent()
+            }
+            UsbUpdateMode::Install | UsbUpdateMode::Try => {
+                let Some(bundle) = self
+                    .guest
+                    .usb_bundle()
+                    .cloned()
+                    .filter(|b| b.present && !b.bundle_dir.is_empty())
+                else {
+                    return err_ack(AckStatus::BadRequest, "no verified usb bundle present");
                 };
-                self.flight.record(
-                    now_ms,
-                    "lifecycle",
-                    &format!("CmdUsbUpdate(Install) unsupported ({detail})"),
-                );
-                return err_ack(AckStatus::Unsupported, detail);
+                if mode == UsbUpdateMode::Install {
+                    if !self.can_two_stage_flash() {
+                        let detail = if self.cfg.boot.live_usb {
+                            "usb install unavailable in Live-USB Try mode"
+                        } else {
+                            "usb install unavailable: Two-Stage /dev/mmcblk0p4 not installed"
+                        };
+                        self.flight.record(
+                            now_ms,
+                            "lifecycle",
+                            &format!("CmdUsbUpdate(Install) unsupported ({detail})"),
+                        );
+                        return err_ack(AckStatus::Unsupported, detail);
+                    }
+                    if !bundle.can_install {
+                        self.flight.record(
+                            now_ms,
+                            "lifecycle",
+                            "CmdUsbUpdate(Install) unsupported (bundle can_install=false)",
+                        );
+                        return err_ack(
+                            AckStatus::Unsupported,
+                            "usb bundle does not support install (try-only)",
+                        );
+                    }
+                }
+                bundle
             }
-            if !bundle.can_install {
-                self.flight.record(
-                    now_ms,
-                    "lifecycle",
-                    "CmdUsbUpdate(Install) unsupported (bundle can_install=false)",
-                );
-                return err_ack(
-                    AckStatus::Unsupported,
-                    "usb bundle does not support install (try-only)",
-                );
-            }
-        }
+        };
         let block = match mode {
-            UsbUpdateMode::Install => {
+            UsbUpdateMode::Install | UsbUpdateMode::ApplyStaged => {
                 evaluate_lifecycle_interlock(self.interlock_inputs(now_ms), true)
             }
             UsbUpdateMode::Try => evaluate_usb_try_interlock(self.interlock_inputs(now_ms)),

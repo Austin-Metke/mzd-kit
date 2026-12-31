@@ -502,6 +502,13 @@ fn roundtrip_hal_commands_bluetooth_power_and_lifecycle() {
                 mode: UsbUpdateMode::Try,
             },
         ),
+        cmd_frame(
+            135,
+            true,
+            HalCommand::UsbUpdate {
+                mode: UsbUpdateMode::ApplyStaged,
+            },
+        ),
         cmd_frame(133, true, HalCommand::DumpFlightRecorder),
         cmd_frame(134, true, HalCommand::Ping),
         cmd_frame(34, true, HalCommand::CameraTestPattern { enabled: true }),

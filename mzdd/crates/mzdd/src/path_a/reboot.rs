@@ -243,7 +243,7 @@ pub(super) fn request_path_a_next_action<F: FnMut()>(
     Err("Path A next-action reboot requires Linux".to_owned())
 }
 
-pub(super) fn prepare_and_hardware_reboot<F: FnMut()>(
+pub(crate) fn prepare_and_hardware_reboot<F: FnMut()>(
     reason: &str,
     flight: &mut mzdd_core::flight::FlightRecorder,
     now_ms: u64,

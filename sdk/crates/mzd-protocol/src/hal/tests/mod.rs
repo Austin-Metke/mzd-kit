@@ -431,11 +431,34 @@ fn radio_grids_brightness_power_phase_and_usb_update_decode() {
         }
     );
 
+    let mut staged_mode = Vec::new();
+    staged_mode.extend_from_slice(
+        &MzdHalHdr::new(
+            HalOpcode::CmdUsbUpdate as u16,
+            HalFlags::CMD | HalFlags::WANT_ACK,
+            0,
+            98,
+            1,
+        )
+        .to_le_bytes(),
+    );
+    staged_mode.push(2);
+    assert_eq!(
+        HalFrame::decode(&staged_mode).unwrap(),
+        HalFrame::Command {
+            id: 98,
+            want_ack: true,
+            cmd: HalCommand::UsbUpdate {
+                mode: UsbUpdateMode::ApplyStaged,
+            },
+        }
+    );
+
     let mut bad_mode = Vec::new();
     bad_mode.extend_from_slice(
         &MzdHalHdr::new(HalOpcode::CmdUsbUpdate as u16, HalFlags::CMD, 0, 100, 1).to_le_bytes(),
     );
-    bad_mode.push(2);
+    bad_mode.push(3);
     assert!(matches!(
         HalFrame::decode(&bad_mode),
         Err(ProtocolError::InvalidField("usb_update.mode"))

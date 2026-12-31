@@ -476,21 +476,24 @@ fn pid_file_usb_mount_parser_flight_dump_and_diag_flush_wait() {
     assert!(wait_drive_diag_flushed(None, &flushed, 800));
     std::fs::write(&flushed, b"stale\n").unwrap();
 
+    let ready = base.join("child.ready");
     let mut child = Command::new("/bin/sh")
         .args([
             "-c",
             "stop=0; fl=0; sp=''; \
              trap 'fl=1; [ -n \"$sp\" ] && kill $sp 2>/dev/null' USR1; \
              trap 'stop=1; [ -n \"$sp\" ] && kill $sp 2>/dev/null' TERM; \
+             : > \"$2\"; \
              while [ \"$stop\" -eq 0 ]; do \
-               sleep 10 & sp=$!; wait $sp 2>/dev/null || true; sp=''; \
+               if [ \"$fl\" -eq 0 ]; then sleep 0.1 & sp=$!; wait $sp 2>/dev/null || true; sp=''; fi; \
                if [ \"$fl\" -eq 1 ] && [ \"$stop\" -eq 0 ]; then \
-                 fl=0; printf usr1 > \"$1\"; \
+                 fl=0; printf usr1 > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; \
                fi; \
              done; \
-             printf term > \"$1\"; exit 0",
+             printf term > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exit 0",
             "sh",
             flushed.to_str().unwrap(),
+            ready.to_str().unwrap(),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -500,8 +503,11 @@ fn pid_file_usb_mount_parser_flight_dump_and_diag_flush_wait() {
     let cpid = child.id() as libc::pid_t;
     let child_pid_file = base.join("child.pid");
     std::fs::write(&child_pid_file, format!("{cpid}\n")).unwrap();
-    // Give sh ~40 ms to install traps before SIGUSR1
-    std::thread::sleep(Duration::from_millis(40));
+    let ready_deadline = Instant::now() + Duration::from_secs(2);
+    while !ready.is_file() && Instant::now() < ready_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(ready.is_file(), "mock diag child did not install traps");
 
     let usr1_pid = signal_drive_diag_for_quiesce(&child_pid_file, &flushed);
     assert_eq!(usr1_pid, Some(cpid));

@@ -97,8 +97,12 @@ pub(crate) fn write_path_a_next_action_atomic(
             .map_err(|e| format!("create {}: {e}", tmp.display()))?;
         f.write_all(format!("{valid}\n").as_bytes())
             .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        #[cfg(target_os = "linux")]
         f.sync_all()
             .map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
+        #[cfg(not(target_os = "linux"))]
+        f.flush()
+            .map_err(|e| format!("flush {}: {e}", tmp.display()))?;
     }
     if let Err(e) = std::fs::rename(&tmp, &dst) {
         let _ = std::fs::remove_file(&tmp);
@@ -108,6 +112,7 @@ pub(crate) fn write_path_a_next_action_atomic(
             dst.display()
         ));
     }
+    #[cfg(target_os = "linux")]
     if let Ok(dir_f) = std::fs::File::open(&mzd_boot_dir) {
         let _ = dir_f.sync_all();
     }

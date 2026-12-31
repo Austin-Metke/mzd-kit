@@ -154,6 +154,7 @@ pub enum UsbUpdateMode {
     #[default]
     Install = 0,
     Try = 1,
+    ApplyStaged = 2,
 }
 
 impl TryFrom<u8> for UsbUpdateMode {
@@ -162,6 +163,7 @@ impl TryFrom<u8> for UsbUpdateMode {
         match v {
             0 => Ok(Self::Install),
             1 => Ok(Self::Try),
+            2 => Ok(Self::ApplyStaged),
             other => Err(other),
         }
     }

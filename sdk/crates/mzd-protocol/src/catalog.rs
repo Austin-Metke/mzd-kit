@@ -1235,7 +1235,7 @@ pub const fn capability_entry(id: CapabilityId) -> CapabilityEntry {
             direction: CapabilityDirection::Bidirectional,
             status: VerificationStatus::VerifiedOnBench,
             notes: "Reboot back to Stock Mazda Connect, try or install a verified OS bundle from a USB drive, or uninstall back to factory, automatically gated so it only runs when parked, powered, and backed up.",
-            tech_note: "`EvtLifecycle` (`0x0010`), `EvtUsbBundleReady` (`0x0015`), and `CmdRebootStock`/`CmdUninstall`/`CmdUsbUpdate`/`CmdEnterBootMenu` (`0x0165..0x0167`, `0x0169`; `CmdUsbUpdate` `0`=Install / `1`=Try) enforce parked, `ACC_ON`, `>= 11.0 V` (flash), non-Reverse, and backup interlocks; default Guests (`GUEST_CAP_BOOT_UI=0`) yield non-lethally (`500 ms`) for hosted `mzd-boot usb-prompt`, while `GUEST_CAP_BOOT_UI=1` opts out with zero DRM interference.",
+            tech_note: "`EvtLifecycle` (`0x0010`), `EvtUsbBundleReady` (`0x0015`), and `CmdRebootStock`/`CmdUninstall`/`CmdUsbUpdate`/`CmdEnterBootMenu` (`0x0165..0x0167`, `0x0169`; `CmdUsbUpdate` `0`=Install / `1`=Try / `2`=ApplyStaged) enforce parked, `ACC_ON`, `>= 11.0 V` (flash), non-Reverse, and backup interlocks; default Guests (`GUEST_CAP_BOOT_UI=0`) yield non-lethally (`500 ms`) for hosted `mzd-boot usb-prompt`, while `GUEST_CAP_BOOT_UI=1` opts out with zero DRM interference.",
             wire_ref: WireRef::Protocol {
                 label: "PROTOCOL_V1 §6.9 & §6.3 (0x0165..69)",
                 protocol_anchor: "69-usb-os-bundle-prompt--boot-ui",
@@ -2861,8 +2861,8 @@ pub const fn hal_opcode_meta(op: HalOpcode) -> HalOpcodeMeta {
             wire_name: "CmdUsbUpdate",
             is_command: true,
             payload_spec: "`0..=1 B`: `[mode:u8]`",
-            wire_details: "`0`=Install Fast-Boot (default on empty `0 B` payload; requires full flash interlock), `1`=Try Live (stationary, `ACC ON`, non-Reverse)",
-            site_brief: "interlock-guarded USB OS install (0) or try-live (1)",
+            wire_details: "`0`=Install Fast-Boot (default on empty `0 B` payload; requires full flash interlock), `1`=Try Live (stationary, `ACC ON`, non-Reverse), `2`=Apply Staged OTA from `p4` (requires full flash interlock; no USB required)",
+            site_brief: "interlock-guarded USB OS install (0), try-live (1), or staged OTA apply (2)",
             capability: CapabilityId::LifecycleStockRevertAndUpdate,
         },
         HalOpcode::CmdDumpFlightRecorder => HalOpcodeMeta {

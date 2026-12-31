@@ -19,6 +19,7 @@ mod clients;
 mod outbound;
 mod persistence;
 mod sim_hook;
+mod staged_ack;
 mod wakeup;
 
 #[cfg(test)]
@@ -80,7 +81,9 @@ pub struct MzdRuntimeServer {
     pub(super) guest_dir: PathBuf,
     pub(super) prefs_writer: AsyncHwPrefsWriter,
     defer_hw_prefs: bool,
+    pub(super) defer_apply_staged_ack: bool,
     pending_camera: Option<clients::CameraWrite>,
+    pub(super) pending_apply_staged_ack: Option<(u64, u32, bool)>,
     pub(super) pending_deferred_hw_prefs: bool,
     guest_ready_marker_written: bool,
     pub(super) hal_sock_buf_bytes: libc::c_int,
@@ -178,7 +181,9 @@ impl MzdRuntimeServer {
             guest_dir,
             prefs_writer: AsyncHwPrefsWriter::new(),
             defer_hw_prefs: false,
+            defer_apply_staged_ack: false,
             pending_camera: None,
+            pending_apply_staged_ack: None,
             pending_deferred_hw_prefs: false,
             guest_ready_marker_written: false,
             hal_sock_buf_bytes: HAL_SOCK_BUF_BYTES,

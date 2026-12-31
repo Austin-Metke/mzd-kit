@@ -4,14 +4,19 @@
 
 use crate::lvds_sync::{compute_lvds_sleep_dark, pre_dispatch_lvds_blank};
 use crate::path_a::{
-    invoke_boot_menu, invoke_reboot_stock, invoke_uninstall, invoke_usb_update,
-    is_p3_persist_rw_ready, PATH_A_P4_RW_READY_MARKER,
+    commit_verified_staged_update, invoke_boot_menu, invoke_reboot_stock, invoke_uninstall,
+    invoke_usb_update, is_p3_persist_rw_ready, prepare_and_hardware_reboot,
+    prepare_and_quarantine_staged_update, restore_staged_update_dir_to_src,
+    rollback_committed_staged_update, StagedUpdateError, PATH_A_P4_RW_READY_MARKER,
 };
 use crate::reactor::ReactorCtx;
 use crate::runtime_workers::WorkerSpawnContext;
+use crate::usb_probe::VerifiedUsbBundle;
+use mzd_protocol::{AckStatus, HalAck, InterlockBlock, UsbUpdateMode};
 use mzdd_core::bus::HwBusCommand;
 use mzdd_core::engine::{BootPromptOutcome, DrmFailoverMode, EngineStepOutput, LifecycleRequest};
 use mzdd_core::power::PowerAction;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const P3_DEFERRED_HW_PREFS_TIMEOUT_MS: u64 = 10_000;
@@ -263,6 +268,21 @@ impl ReactorCtx {
         req: LifecycleRequest,
         shutdown_flag: &AtomicBool,
     ) {
+        if let LifecycleRequest::UsbUpdate(ref usb_req) = req {
+            if usb_req.mode == UsbUpdateMode::ApplyStaged {
+                self.start_apply_staged_update_request();
+                return;
+            }
+        }
+        let _ = self.staged_update_worker.cancel_and_restore();
+        if self.server.has_pending_apply_staged_ack() {
+            self.server.complete_apply_staged_ack(HalAck {
+                status: AckStatus::BlockedByInterlock,
+                detail: "staged update superseded by higher-priority lifecycle action".to_owned(),
+                persisted: false,
+            });
+        }
+
         if self.server.has_deferred_hw_prefs() && is_p3_persist_rw_ready() {
             self.p3_rw_ready = true;
             self.server.set_defer_hw_prefs(false);
@@ -327,6 +347,217 @@ impl ReactorCtx {
             }
         }
 
+        self.restore_workers_and_lvds_after_lifecycle(shutdown_flag);
+    }
+
+    /// Re-verify live flash safety interlocks after `drain_hw_inbox()` (strictly checking live
+    /// `hw_inbox.reverse_pending()`, `dual_rev`, Two-Stage capability, and full flash interlocks).
+    pub(crate) fn is_staged_update_interlock_clear(&self, now_ms: u64) -> bool {
+        !self.hw_inbox.reverse_pending()
+            && !self.server.engine.dual_rev.is_effective_reverse()
+            && self.server.engine.can_two_stage_flash()
+            && self.server.engine.flash_interlock_block(now_ms) == InterlockBlock::None
+    }
+
+    pub(crate) fn cancel_staged_update_for_shutdown(&mut self) {
+        let _ = self.staged_update_worker.cancel_and_restore();
+        if self.server.has_pending_apply_staged_ack() {
+            self.server.complete_apply_staged_ack(
+                StagedUpdateError::unsupported("mzdd shutting down").into_ack(),
+            );
+        }
+    }
+
+    pub(crate) fn poll_staged_update_worker(&mut self, shutdown_flag: &AtomicBool) {
+        if !self.staged_update_worker.is_running() {
+            return;
+        }
+        if shutdown_flag.load(Ordering::Relaxed) {
+            self.cancel_staged_update_for_shutdown();
+            return;
+        }
+        let now_ms = self.server.monotonic_ms();
+        if !self.is_staged_update_interlock_clear(now_ms) {
+            self.staged_update_worker.cancel_and_restore();
+            self.server.engine.flight.record(
+                now_ms,
+                "lifecycle",
+                "staged_update preempted by safety interlock during verification",
+            );
+            self.server.complete_apply_staged_ack(
+                StagedUpdateError::blocked("staged update preempted by safety interlock")
+                    .into_ack(),
+            );
+            return;
+        }
+        let Some(outcome) = self.staged_update_worker.poll_completed() else {
+            return;
+        };
+        let done_ms = self.server.monotonic_ms();
+        if !self.is_staged_update_interlock_clear(done_ms) {
+            restore_staged_update_dir_to_src(&outcome.p4_root, &outcome.verifying_dir);
+            self.server.engine.flight.record(
+                done_ms,
+                "lifecycle",
+                "staged_update preempted by safety interlock after verification",
+            );
+            self.server.complete_apply_staged_ack(
+                StagedUpdateError::blocked("staged update preempted by safety interlock")
+                    .into_ack(),
+            );
+            return;
+        }
+        match outcome.result {
+            Ok(verified) => {
+                self.finish_verified_staged_update(
+                    &outcome.p4_root,
+                    &outcome.verifying_dir,
+                    &verified,
+                    shutdown_flag,
+                );
+            }
+            Err(err) => {
+                restore_staged_update_dir_to_src(&outcome.p4_root, &outcome.verifying_dir);
+                eprintln!("mzdd: ApplyStaged rejected before reboot: {err}");
+                self.server.engine.flight.record(
+                    done_ms,
+                    "lifecycle",
+                    &format!("staged_update rejected ({err})"),
+                );
+                self.server.complete_apply_staged_ack(err.into_ack());
+            }
+        }
+    }
+
+    fn start_apply_staged_update_request(&mut self) {
+        let ts_ms = self.server.monotonic_ms();
+        if !self.is_staged_update_interlock_clear(ts_ms) {
+            self.server.engine.flight.record(
+                ts_ms,
+                "lifecycle",
+                "staged_update preempted by safety interlock before launch",
+            );
+            self.server.complete_apply_staged_ack(
+                StagedUpdateError::blocked("staged update blocked by safety interlock").into_ack(),
+            );
+            return;
+        }
+        let quarantined = match prepare_and_quarantine_staged_update() {
+            Ok(q) => q,
+            Err(err) => {
+                eprintln!("mzdd: ApplyStaged quarantine rejected: {err}");
+                self.server.engine.flight.record(
+                    ts_ms,
+                    "lifecycle",
+                    &format!("staged_update rejected ({err})"),
+                );
+                self.server.complete_apply_staged_ack(err.into_ack());
+                return;
+            }
+        };
+        if let Err(err) = self
+            .staged_update_worker
+            .start_linux(quarantined, self.wake.clone())
+        {
+            eprintln!("mzdd: ApplyStaged worker launch failed: {err}");
+            self.server.engine.flight.record(
+                ts_ms,
+                "lifecycle",
+                &format!("staged_update worker launch failed ({err})"),
+            );
+            self.server.complete_apply_staged_ack(err.into_ack());
+            return;
+        }
+        self.server.engine.flight.record(
+            ts_ms,
+            "lifecycle",
+            "staged_update quarantined and async verification started",
+        );
+    }
+
+    fn finish_verified_staged_update(
+        &mut self,
+        p4_root: &Path,
+        verifying_dir: &Path,
+        verified: &VerifiedUsbBundle,
+        shutdown_flag: &AtomicBool,
+    ) {
+        let ts_ms = self.server.monotonic_ms();
+        let promoted = match commit_verified_staged_update(
+            p4_root,
+            verifying_dir,
+            verified,
+            &mut self.server.engine.flight,
+            ts_ms,
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("mzdd: ApplyStaged commit failed before reboot: {err}");
+                self.server.engine.flight.record(
+                    ts_ms,
+                    "lifecycle",
+                    &format!("staged_update commit failed ({err})"),
+                );
+                self.server.complete_apply_staged_ack(err.into_ack());
+                return;
+            }
+        };
+
+        if !self.is_staged_update_interlock_clear(self.server.monotonic_ms()) {
+            rollback_committed_staged_update(p4_root, &promoted);
+            self.server.engine.flight.record(
+                ts_ms,
+                "lifecycle",
+                "staged_update rolled back (preempted right before reboot)",
+            );
+            self.server.complete_apply_staged_ack(
+                StagedUpdateError::blocked("staged update preempted by safety interlock")
+                    .into_ack(),
+            );
+            return;
+        }
+
+        if self.server.has_deferred_hw_prefs() && is_p3_persist_rw_ready() {
+            self.p3_rw_ready = true;
+            self.server.set_defer_hw_prefs(false);
+        }
+        self.server.flush_hw_prefs_blocking();
+        self.server.complete_apply_staged_ack(HalAck {
+            status: AckStatus::Ok,
+            detail: "staged update verified and armed; rebooting".to_owned(),
+            persisted: true,
+        });
+        self.boot_prompt.preempt_now();
+        self.drm_failover.stop();
+
+        let lvds = &self.lvds;
+        let stop_workers = &self.stop_workers;
+        let workers = &mut self.workers;
+        let mut sleep_lvds_before_reboot = || {
+            lvds.stealth_dark.store(true, Ordering::Release);
+            lvds.desired_pwm.store(0, Ordering::Release);
+            lvds.sleep_on_stop.store(true, Ordering::Release);
+            stop_workers.store(true, Ordering::Release);
+            workers.join_core_workers();
+        };
+
+        if let Err(e) = prepare_and_hardware_reboot(
+            "apply-staged-update",
+            &mut self.server.engine.flight,
+            ts_ms,
+            &mut sleep_lvds_before_reboot,
+        ) {
+            eprintln!("mzdd: staged update hardware reboot failed: {e}");
+            self.server.engine.flight.record(
+                ts_ms,
+                "lifecycle",
+                &format!("staged_update reboot failed ({e})"),
+            );
+        }
+        self.restore_workers_and_lvds_after_lifecycle(shutdown_flag);
+    }
+
+    fn restore_workers_and_lvds_after_lifecycle(&mut self, shutdown_flag: &AtomicBool) {
         // If a reboot returned (e.g. error or inline non-Path-A boot menu), restore worker
         // threads & LVDS brightness state cleanly so the UI never stays stranded dark.
         self.lvds.sleep_on_stop.store(false, Ordering::Release);

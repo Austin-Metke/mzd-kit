@@ -128,6 +128,26 @@ fn cli_parses_bt_lifecycle_and_validation_rejections() {
             mode: mzd_protocol::UsbUpdateMode::Try,
         },
     );
+    assert_cmd(
+        &["usb-update", "staged"],
+        HalCommand::UsbUpdate {
+            mode: mzd_protocol::UsbUpdateMode::ApplyStaged,
+        },
+    );
+    assert_cmd(
+        &["apply-staged-update"],
+        HalCommand::UsbUpdate {
+            mode: mzd_protocol::UsbUpdateMode::ApplyStaged,
+        },
+    );
+    assert!(parse_args(&svec(&["apply-staged-update", "extra"])).is_err());
+    let staged_default = parse_args(&svec(&["apply-staged-update"])).unwrap();
+    assert_eq!(
+        staged_default.timeout_ms,
+        crate::cli::APPLY_STAGED_DEFAULT_TIMEOUT_MS
+    );
+    let staged_custom = parse_args(&svec(&["-t", "5000", "apply-staged-update"])).unwrap();
+    assert_eq!(staged_custom.timeout_ms, 5_000);
 
     // Validation rejections
     assert!(parse_args(&svec(&["vol", "101"])).is_err());

@@ -11,10 +11,11 @@ use commands::{
     parse_watch,
 };
 use inject::parse_inject;
-use mzd_protocol::{AudioStream, CarKey, HalCommand, VehicleGear};
+use mzd_protocol::{AudioStream, CarKey, HalCommand, UsbUpdateMode, VehicleGear};
 use std::path::PathBuf;
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 3_000;
+pub const APPLY_STAGED_DEFAULT_TIMEOUT_MS: u64 = 15_000;
 
 /// Parsed top-level CLI invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +68,7 @@ USAGE:
 
 GLOBAL OPTIONS:
   -r, --run-dir <DIR>       Override $MZD_RUN_DIR (default: /run/mzd)
-  -t, --timeout-ms <MS>     ACK wait timeout in ms (default: 3000)
+  -t, --timeout-ms <MS>     ACK wait timeout in ms (default: 3000; 15000 for apply-staged-update / usb-update staged)
       --json                Emit machine-readable JSON (CLI-side only)
   -h, --help                Show this help text
   -V, --version             Show version
@@ -96,7 +97,8 @@ COMMANDS:
   reboot-stock                        Request safe reboot to Stock OS
   enter-boot-menu                     Request safe entry into standalone mzd-boot menu
   uninstall                           Request interlock-guarded uninstall to Stock OS
-  usb-update [install|try]            Request USB OS install (default) or try-live
+  usb-update [install|try|staged]     Request USB OS install (default), try-live, or staged OTA
+  apply-staged-update                 Verify, promote, and apply staged OTA on p4 into Stage 2
   inject <target> [args...]           Simulator injection (0x0F00, mzd-vm / simulator only):
     inject reverse <on|off> [--source gpio|vip|sim]
     inject acc <on|off> [off|acc|run|start]
@@ -176,6 +178,12 @@ fn dispatch_subcommand(cmd: &str, sub: &[&str]) -> Result<Action, ParseError> {
             Ok(Action::Commands(vec![HalCommand::Uninstall]))
         }
         "usb-update" => Ok(Action::Commands(vec![parse_usb_update(sub)?])),
+        "apply-staged-update" => {
+            require_no_args("apply-staged-update", sub)?;
+            Ok(Action::Commands(vec![HalCommand::UsbUpdate {
+                mode: UsbUpdateMode::ApplyStaged,
+            }]))
+        }
         "inject" => Ok(Action::Commands(parse_inject(sub)?)),
         other => Err(err(format!("unknown command '{other}' (see --help)"))),
     }
@@ -183,7 +191,7 @@ fn dispatch_subcommand(cmd: &str, sub: &[&str]) -> Result<Action, ParseError> {
 
 pub fn parse_args(args: &[String]) -> Result<ParsedCli, ParseError> {
     let mut run_dir: Option<PathBuf> = None;
-    let mut timeout_ms: u64 = DEFAULT_TIMEOUT_MS;
+    let mut timeout_ms: Option<u64> = None;
     let mut json = false;
     let mut rest: Vec<&str> = Vec::with_capacity(args.len());
 
@@ -195,7 +203,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, ParseError> {
             "-h" | "--help" => {
                 return Ok(ParsedCli {
                     run_dir,
-                    timeout_ms,
+                    timeout_ms: timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
                     json,
                     action: Action::Help,
                 });
@@ -203,7 +211,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, ParseError> {
             "-V" | "--version" => {
                 return Ok(ParsedCli {
                     run_dir,
-                    timeout_ms,
+                    timeout_ms: timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
                     json,
                     action: Action::Version,
                 });
@@ -232,7 +240,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, ParseError> {
                 if ms == 0 || ms > 60_000 {
                     return Err(err("--timeout-ms must be in 1..=60000"));
                 }
-                timeout_ms = ms;
+                timeout_ms = Some(ms);
                 i += 2;
             }
             _ => {
@@ -247,9 +255,24 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, ParseError> {
     }
 
     let action = dispatch_subcommand(rest[0], &rest[1..])?;
+    let default_timeout = match &action {
+        Action::Commands(cmds)
+            if cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    HalCommand::UsbUpdate {
+                        mode: UsbUpdateMode::ApplyStaged
+                    }
+                )
+            }) =>
+        {
+            APPLY_STAGED_DEFAULT_TIMEOUT_MS
+        }
+        _ => DEFAULT_TIMEOUT_MS,
+    };
     Ok(ParsedCli {
         run_dir,
-        timeout_ms,
+        timeout_ms: timeout_ms.unwrap_or(default_timeout),
         json,
         action,
     })

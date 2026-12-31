@@ -249,10 +249,17 @@ impl MzdCoreEngine {
         }
     }
 
-    /// True when Two-Stage `/dev/mmcblk0p4` flash actions (`CmdUninstall`, `CmdUsbUpdate(Install)`)
-    /// can actually execute on this boot (`!live_usb` and `two_stage_installed != Some(false)`).
-    pub(super) fn can_two_stage_flash(&self) -> bool {
+    /// True when Two-Stage `/dev/mmcblk0p4` flash actions (`CmdUninstall`, `CmdUsbUpdate(Install)`,
+    /// `CmdUsbUpdate(ApplyStaged)`) can execute on this boot (`!live_usb` and
+    /// `two_stage_installed != Some(false)`).
+    pub fn can_two_stage_flash(&self) -> bool {
         !self.cfg.boot.live_usb && self.cfg.boot.two_stage_installed.unwrap_or(true)
+    }
+
+    /// Evaluate the full flash-write safety interlock (`Reverse`, `ACC_ON`, live VIP, `speed == 0`,
+    /// `>= 11.0 V` battery, verified stock backup) at `now_ms`.
+    pub fn flash_interlock_block(&self, now_ms: u64) -> mzd_protocol::InterlockBlock {
+        crate::power::evaluate_lifecycle_interlock(self.interlock_inputs(now_ms), true)
     }
 
     /// True if `mzd-boot usb-prompt` may offer the Install Fast-Boot option for the active bundle.

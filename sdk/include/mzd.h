@@ -575,8 +575,9 @@ struct mzd_cmd_set_camera_mode { uint8_t mode, reserved[3]; };
 #define MZD_USB_BUNDLE_FLAG_CAN_INSTALL   (1u << 1)
 #define MZD_USB_BUNDLE_FLAG_HAS_INITRAMFS (1u << 2)
 
-#define MZD_USB_UPDATE_INSTALL 0u
-#define MZD_USB_UPDATE_TRY     1u
+#define MZD_USB_UPDATE_INSTALL      0u
+#define MZD_USB_UPDATE_TRY          1u
+#define MZD_USB_UPDATE_APPLY_STAGED 2u
 
 /* EvtVolumeUi origins */
 #define MZD_VOL_ORIGIN_USER_KNOB 0u
@@ -1327,7 +1328,7 @@ struct mzd_cmd_maintenance_action {
 };
 
 struct mzd_cmd_usb_update {
-    uint8_t mode; /* 0 = MZD_USB_UPDATE_INSTALL, 1 = MZD_USB_UPDATE_TRY (0 B payload -> Install) */
+    uint8_t mode; /* 0 = MZD_USB_UPDATE_INSTALL, 1 = MZD_USB_UPDATE_TRY, 2 = MZD_USB_UPDATE_APPLY_STAGED (0 B payload -> Install) */
 };
 
 struct mzd_cmd_set_volume {

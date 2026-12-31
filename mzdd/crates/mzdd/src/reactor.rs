@@ -10,7 +10,7 @@ use crate::lvds_sync::{
     clear_runtime_marker_if_regular, compute_lvds_sleep_dark, post_dispatch_lvds_sync,
     write_runtime_marker_atomic, REVERSE_EARLY_MARKER_NAME,
 };
-use crate::path_a::is_p3_persist_rw_ready;
+use crate::path_a::{is_p3_persist_rw_ready, StagedUpdateWorker};
 use crate::runtime_workers::{LinuxWorkers, WorkerSpawnContext};
 use crate::startup::{
     build_engine_config, export_bt_alias_before_bind, init_engine_with_rtc, probe_boot_hardware,
@@ -49,6 +49,7 @@ pub(crate) struct ReactorCtx {
     cam_demand: CamDemandDriver,
     pub(crate) drm_failover: DrmFailoverController,
     pub(crate) boot_prompt: BootPromptHost,
+    pub(crate) staged_update_worker: StagedUpdateWorker,
 }
 
 impl ReactorCtx {
@@ -117,6 +118,7 @@ impl ReactorCtx {
             Arc::new(Mutex::new(VecDeque::with_capacity(VIP_TX_QUEUE_CAP)));
         let p3_rw_ready = !mode.p3_persist_active || is_p3_persist_rw_ready();
         server.set_defer_hw_prefs(!p3_rw_ready);
+        server.set_defer_apply_staged_ack(true);
         // Note: `/run/mzd/guest-ready` is cleared in `MzdRuntimeServer::bind()` and stamped strictly
         // BEFORE `/run/mzd/healthy` inside `MzdRuntimeServer` on `CmdGuestReady`.
         clear_runtime_marker_if_regular(&cli.run_dir, REVERSE_EARLY_MARKER_NAME);
@@ -179,6 +181,7 @@ impl ReactorCtx {
             cam_demand,
             drm_failover,
             boot_prompt: BootPromptHost::default(),
+            staged_update_worker: StagedUpdateWorker::default(),
         }
     }
 
@@ -190,6 +193,7 @@ impl ReactorCtx {
             .next_poll_timeout_ms(self.server.monotonic_ms());
         if (rev_now && !self.cam_demand.is_synced(true))
             || self.boot_prompt.is_running()
+            || self.staged_update_worker.is_running()
             || (!self.p3_rw_ready && self.server.has_deferred_hw_prefs())
         {
             // Wake promptly for late-boot `camera.shm`, hosted `mzd-boot usb-prompt` exit codes,
@@ -282,8 +286,17 @@ impl ReactorCtx {
             );
         }
 
+        self.poll_staged_update_worker(shutdown_flag);
+
         if let Some(req) = agg.lifecycle_request.take() {
             self.handle_lifecycle_request(req, shutdown_flag);
+        }
+        if self.server.has_pending_apply_staged_ack() && !self.staged_update_worker.is_running() {
+            self.server.complete_apply_staged_ack(mzd_protocol::HalAck {
+                status: mzd_protocol::AckStatus::Unsupported,
+                detail: "staged update dispatch cancelled".to_owned(),
+                persisted: false,
+            });
         }
     }
 
@@ -492,6 +505,7 @@ impl ReactorCtx {
     }
 
     fn shutdown(mut self) {
+        self.cancel_staged_update_for_shutdown();
         if self.server.has_deferred_hw_prefs() && is_p3_persist_rw_ready() {
             self.server.set_defer_hw_prefs(false);
         }

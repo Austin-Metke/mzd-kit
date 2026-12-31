@@ -914,6 +914,7 @@ static void emit_constants_and_layouts(void) {
     ADD_U64("MZD_USB_BUNDLE_FLAG_HAS_INITRAMFS", MZD_USB_BUNDLE_FLAG_HAS_INITRAMFS);
     ADD_U64("MZD_USB_UPDATE_INSTALL", MZD_USB_UPDATE_INSTALL);
     ADD_U64("MZD_USB_UPDATE_TRY", MZD_USB_UPDATE_TRY);
+    ADD_U64("MZD_USB_UPDATE_APPLY_STAGED", MZD_USB_UPDATE_APPLY_STAGED);
     ADD_U64("MZD_SIM_INJECT_USB_BUNDLE", MZD_SIM_INJECT_USB_BUNDLE);
     ADD_U64("MZD_VOL_ORIGIN_USER_KNOB", MZD_VOL_ORIGIN_USER_KNOB);
     ADD_U64("MZD_VOL_ORIGIN_USER_SWC", MZD_VOL_ORIGIN_USER_SWC);
@@ -2162,6 +2163,9 @@ static void emit_hal_commands(void) {
     struct mzd_cmd_usb_update u_try = { MZD_USB_UPDATE_TRY };
     emit_hal_frame("cmd_usb_update_try", MZD_OP_CMD_USB_UPDATE, cack, 0u, 44u,
                    (const uint8_t *)&u_try, sizeof(u_try));
+    struct mzd_cmd_usb_update u_staged = { MZD_USB_UPDATE_APPLY_STAGED };
+    emit_hal_frame("cmd_usb_update_apply_staged", MZD_OP_CMD_USB_UPDATE, cack, 0u, 63u,
+                   (const uint8_t *)&u_staged, sizeof(u_staged));
     emit_hal_frame("cmd_usb_update_legacy_0b", MZD_OP_CMD_USB_UPDATE, cack, 0u, 45u, NULL, 0u);
     emit_hal_frame("cmd_dump_flight_rec", MZD_OP_CMD_DUMP_FLIGHT_REC, cack, 0u, 39u, NULL, 0u);
     emit_hal_frame("cmd_enter_boot_menu", MZD_OP_CMD_ENTER_BOOT_MENU, cack, 0u, 46u, NULL, 0u);
@@ -3860,6 +3864,10 @@ const EXPECTED_CONSTANTS: &[(&str, u64)] = &[
     ),
     ("MZD_USB_UPDATE_INSTALL", UsbUpdateMode::Install as u64),
     ("MZD_USB_UPDATE_TRY", UsbUpdateMode::Try as u64),
+    (
+        "MZD_USB_UPDATE_APPLY_STAGED",
+        UsbUpdateMode::ApplyStaged as u64,
+    ),
     ("MZD_SIM_INJECT_USB_BUNDLE", 12),
     (
         "MZD_VOL_ORIGIN_USER_KNOB",
@@ -5411,6 +5419,14 @@ fn assert_command_frames_part3(records: &mut HashMap<String, Vec<u8>>) {
             true,
             HalCommand::UsbUpdate {
                 mode: UsbUpdateMode::Try,
+            },
+        ),
+        (
+            "cmd_usb_update_apply_staged",
+            63,
+            true,
+            HalCommand::UsbUpdate {
+                mode: UsbUpdateMode::ApplyStaged,
             },
         ),
         (

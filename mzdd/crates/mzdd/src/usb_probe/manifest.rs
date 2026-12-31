@@ -27,7 +27,6 @@ pub struct VerifiedUsbBundle {
     pub dtb_rel_path: String,
     #[cfg_attr(not(test), allow(dead_code))]
     pub dtb_sha256: String,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub initramfs_rel_path: Option<String>,
     pub initramfs_sha256: Option<String>,
     #[cfg_attr(not(test), allow(dead_code))]

@@ -15,7 +15,6 @@ mod manifest;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
 pub(crate) use manifest::parse_verify_bundle_json;
 pub use manifest::{verify_bundle_dir, BootedOsIdentity, VerifiedUsbBundle};
 

@@ -1800,3 +1800,121 @@ fn tuner_state_capability_gating_shields_legacy_guest_on_replay_and_live_transit
     drop(srv);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn deferred_apply_staged_ack_delivers_honest_failure_and_success_and_rejects_duplicate() {
+    use mzd_protocol::{HalAck, SimInject, UsbUpdateMode};
+
+    let base = unique_tmp_dir("deferred-apply-staged");
+    let run_dir = base.join("run");
+    let guest_dir = base.join("guest");
+    let mut cfg = EngineConfig {
+        allow_sim_inject: true,
+        ..Default::default()
+    };
+    cfg.boot.two_stage_installed = Some(true);
+    cfg.boot.live_usb = false;
+    let mut eng = MzdCoreEngine::new(cfg, Arc::new(DualSourceReverse::new()));
+    eng.set_stock_backup_verified(true);
+    let _ = eng.handle_command(
+        HalCommand::SimInject(SimInject::BatteryMv { mv: 13_200 }),
+        100,
+    );
+    let mut srv = MzdRuntimeServer::bind(&run_dir, guest_dir, eng).expect("bind");
+    srv.set_defer_apply_staged_ack(true);
+
+    let drain = |c: &mut HalClient| {
+        let mut out = Vec::new();
+        while let Ok(Some(f)) = c.try_recv() {
+            out.push(f);
+        }
+        out
+    };
+    let mut c1 = HalClient::connect(&run_dir.join(HAL_SOCK_FILE)).unwrap();
+    c1.set_nonblocking(true).unwrap();
+    let mut c2 = HalClient::connect(&run_dir.join(HAL_SOCK_FILE)).unwrap();
+    c2.set_nonblocking(true).unwrap();
+    let _ = srv.poll_sockets();
+    let _ = drain(&mut c1);
+    let _ = drain(&mut c2);
+
+    // First client requests ApplyStaged -> deferred (no premature Ack::Ok!).
+    c1.send_cmd(
+        71,
+        true,
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+    )
+    .unwrap();
+    let out = srv.poll_sockets();
+    assert!(matches!(
+        out.lifecycle_request,
+        Some(crate::engine::LifecycleRequest::UsbUpdate(ref req))
+            if req.mode == UsbUpdateMode::ApplyStaged
+    ));
+    assert!(srv.has_pending_apply_staged_ack());
+    assert!(
+        drain(&mut c1).is_empty(),
+        "ApplyStaged must NOT send Ack::Ok before host verification"
+    );
+
+    // Concurrent second ApplyStaged while first is pending fails closed immediately.
+    c2.send_cmd(
+        72,
+        true,
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+    )
+    .unwrap();
+    let dup_out = srv.poll_sockets();
+    assert!(dup_out.lifecycle_request.is_none());
+    let dup_frames = drain(&mut c2);
+    assert!(dup_frames.iter().any(|f| matches!(
+        f,
+        HalFrame::Ack { id: 72, ack } if ack.status == AckStatus::BlockedByInterlock
+    )));
+
+    // Completing with honest non-OK Ack delivers exact failure to c1 and clears pending state.
+    srv.complete_apply_staged_ack(HalAck {
+        status: AckStatus::BadRequest,
+        detail: "staged bundle verification failed".to_owned(),
+        persisted: false,
+    });
+    assert!(!srv.has_pending_apply_staged_ack());
+    let c1_err = drain(&mut c1);
+    assert!(c1_err.iter().any(|f| matches!(
+        f,
+        HalFrame::Ack { id: 71, ack }
+            if ack.status == AckStatus::BadRequest
+                && ack.detail == "staged bundle verification failed"
+                && !ack.persisted
+    )));
+
+    // Second request succeeds and delivers honest Ok with persisted=true.
+    c1.send_cmd(
+        73,
+        true,
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+    )
+    .unwrap();
+    let _ = srv.poll_sockets();
+    assert!(srv.has_pending_apply_staged_ack());
+    srv.complete_apply_staged_ack(HalAck {
+        status: AckStatus::Ok,
+        detail: "staged update verified and armed; rebooting".to_owned(),
+        persisted: true,
+    });
+    assert!(!srv.has_pending_apply_staged_ack());
+    let c1_ok = drain(&mut c1);
+    assert!(c1_ok.iter().any(|f| matches!(
+        f,
+        HalFrame::Ack { id: 73, ack } if ack.status == AckStatus::Ok && ack.persisted
+    )));
+
+    drop(srv);
+    let _ = fs::remove_dir_all(&base);
+}

@@ -1517,6 +1517,7 @@ impl UsbBundleInfo {
 pub enum UsbUpdateMode {
     Install = 0,
     Try = 1,
+    ApplyStaged = 2,
 }
 // impl TryFrom<u8> for UsbUpdateMode
 ```

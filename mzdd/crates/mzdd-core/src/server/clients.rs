@@ -11,6 +11,7 @@ use super::{merge_step, sync_healthy_sentinel, MzdRuntimeServer};
 use crate::engine::EngineStepOutput;
 use mzd_protocol::{
     AckStatus, CameraMode, HalAck, HalCommand, HalConn, HalEvent, HalFrame, ProtocolError,
+    UsbUpdateMode,
 };
 
 /// Single outstanding camera save. Identify the caller by stable connection
@@ -154,7 +155,7 @@ impl MzdRuntimeServer {
         }
     }
 
-    fn send_frame_to_slot(&mut self, idx: usize, frame: &HalFrame, now_ms: u64) -> bool {
+    pub(super) fn send_frame_to_slot(&mut self, idx: usize, frame: &HalFrame, now_ms: u64) -> bool {
         match frame.encode() {
             Ok(raw) => self.send_encoded_to_slot(idx, raw, now_ms),
             Err(_) => false,
@@ -392,6 +393,12 @@ impl MzdRuntimeServer {
         let IncomingCommand { id, want_ack, cmd } = incoming;
         let is_lifecycle = is_guest_lifecycle_command(&cmd);
         let is_sync_cmd = matches!(cmd, HalCommand::SyncGuestStorage);
+        let is_apply_staged = matches!(
+            cmd,
+            HalCommand::UsbUpdate {
+                mode: UsbUpdateMode::ApplyStaged
+            }
+        );
         let guest_ready_caps = match cmd {
             HalCommand::GuestReady { caps } => Some(caps),
             _ => None,
@@ -464,6 +471,8 @@ impl MzdRuntimeServer {
                 Err(failure) => ack = failure,
             }
         }
+        let defer_ack = is_apply_staged
+            && self.defer_apply_staged_ack_if_needed(cid, id, want_ack, &mut ack, &mut step);
         sim_hook.before_shm_publish(&self.engine, now_ms);
         self.publish_shm_at(now_ms);
         sim_hook.after_shm_publish(&self.engine, now_ms);
@@ -474,7 +483,10 @@ impl MzdRuntimeServer {
                 break;
             }
         }
-        if send_ok && want_ack && !self.send_frame_to_slot(idx, &HalFrame::Ack { id, ack }, now_ms)
+        if send_ok
+            && want_ack
+            && !defer_ack
+            && !self.send_frame_to_slot(idx, &HalFrame::Ack { id, ack }, now_ms)
         {
             send_ok = false;
         }

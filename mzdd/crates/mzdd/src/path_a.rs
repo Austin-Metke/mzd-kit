@@ -7,6 +7,12 @@ mod next_action;
 mod persist_mount;
 mod reboot;
 #[cfg(test)]
+mod staged_fs_tests;
+mod staged_update;
+mod staged_worker;
+#[cfg(test)]
+mod staged_worker_tests;
+#[cfg(test)]
 mod tests;
 mod wifi_ap;
 
@@ -15,6 +21,8 @@ pub(crate) use diag::*;
 pub(crate) use next_action::*;
 pub(crate) use persist_mount::*;
 pub(crate) use reboot::*;
+pub(crate) use staged_update::*;
+pub(crate) use staged_worker::*;
 pub(crate) use wifi_ap::*;
 
 use mzd_protocol::UsbUpdateMode;
@@ -320,6 +328,10 @@ pub(crate) fn invoke_usb_update<F: FnMut()>(
     now_ms: u64,
     before_reboot: F,
 ) {
+    if req.mode == UsbUpdateMode::ApplyStaged {
+        // Handled exclusively by the cancellable async staged-update flow in `lifecycle.rs`.
+        return;
+    }
     if req.bundle.bundle_dir.is_empty() {
         eprintln!(
             "mzdd: WARNING: refusing USB update ({:?}) with empty bundle_dir",
@@ -358,8 +370,9 @@ pub(crate) fn invoke_usb_update<F: FnMut()>(
                 return;
             }
             eprintln!(
-                "mzdd: refusing USB Install — Two-Stage /dev/mmcblk0p4 not installed (install from Stock Mazda Connect)"
+                "mzdd: refusing USB Install: Two-Stage /dev/mmcblk0p4 not installed (install from Stock Mazda Connect)"
             );
         }
+        UsbUpdateMode::ApplyStaged => unreachable!("handled above"),
     }
 }

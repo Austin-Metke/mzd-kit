@@ -355,14 +355,15 @@ pub(super) fn parse_usb_update(args: &[&str]) -> Result<HalCommand, ParseError> 
         });
     }
     if args.len() != 1 {
-        return Err(err("usage: mzdctl usb-update [install|try]"));
+        return Err(err("usage: mzdctl usb-update [install|try|staged]"));
     }
     let mode = match args[0].to_ascii_lowercase().as_str() {
         "install" => UsbUpdateMode::Install,
         "try" | "live" | "try-live" => UsbUpdateMode::Try,
+        "staged" | "apply-staged" | "apply-staged-update" => UsbUpdateMode::ApplyStaged,
         other => {
             return Err(err(format!(
-                "invalid usb-update mode '{other}' (expected install|try)"
+                "invalid usb-update mode '{other}' (expected install|try|staged)"
             )));
         }
     };

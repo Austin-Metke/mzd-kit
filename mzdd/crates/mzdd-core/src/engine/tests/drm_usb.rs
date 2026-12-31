@@ -1596,3 +1596,141 @@ fn lifecycle_request_merge_into_enforces_strict_precedence_and_usb_tiebreak() {
         Some(LifecycleRequest::RebootStock)
     );
 }
+
+#[test]
+fn apply_staged_interlock_matrix_passes_without_usb_and_fails_closed() {
+    let make_engine = |path_a_installed: bool, live_usb: bool| {
+        let rev = Arc::new(DualSourceReverse::new());
+        let mut cfg = EngineConfig {
+            allow_sim_inject: true,
+            ..Default::default()
+        };
+        cfg.boot.two_stage_installed = Some(path_a_installed);
+        cfg.boot.live_usb = live_usb;
+        let mut eng = MzdCoreEngine::new(cfg, Arc::clone(&rev));
+        eng.set_stock_backup_verified(true);
+        let _ = eng.handle_command(
+            HalCommand::SimInject(SimInject::BatteryMv { mv: 13_400 }),
+            100,
+        );
+        (eng, rev)
+    };
+
+    // 1. Installed Two-Stage, parked, ACC_ON, >= 11.0 V, !Reverse, NO USB bundle attached -> Ok!
+    let (mut eng, rev) = make_engine(true, false);
+    assert!(eng.current_usb_bundle().is_none());
+    let (ok_ack, ok_out) = eng.handle_command(
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+        200,
+    );
+    assert_eq!(ok_ack.status, AckStatus::Ok);
+    match ok_out.lifecycle_request {
+        Some(LifecycleRequest::UsbUpdate(ref req)) => {
+            assert_eq!(req.mode, UsbUpdateMode::ApplyStaged);
+            assert!(req.bundle.bundle_dir.is_empty());
+            assert!(!req.bundle.present);
+        }
+        other => panic!("expected UsbUpdate(ApplyStaged), got {other:?}"),
+    }
+
+    // 2. Moving (speed > 0) -> BlockedByInterlock
+    let _ = eng.handle_command(
+        HalCommand::SimInject(SimInject::Vehicle {
+            speed_kph_x10: 50,
+            gear: VehicleGear::Drive,
+            steering_deg_x10: 0,
+            parking_brake: false,
+        }),
+        250,
+    );
+    let (moving_ack, moving_out) = eng.handle_command(
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+        260,
+    );
+    assert_eq!(moving_ack.status, AckStatus::BlockedByInterlock);
+    assert!(moving_out.lifecycle_request.is_none());
+    let _ = eng.handle_command(
+        HalCommand::SimInject(SimInject::Vehicle {
+            speed_kph_x10: 0,
+            gear: VehicleGear::Park,
+            steering_deg_x10: 0,
+            parking_brake: false,
+        }),
+        270,
+    );
+
+    // 3. Reverse engaged -> BlockedByInterlock
+    rev.set_gpio(true);
+    let _ = eng.on_gpio43_edge(true, 300);
+    let (rev_ack, rev_out) = eng.handle_command(
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+        310,
+    );
+    assert_eq!(rev_ack.status, AckStatus::BlockedByInterlock);
+    assert!(rev_out.lifecycle_request.is_none());
+    rev.set_gpio(false);
+    let _ = eng.on_gpio43_edge(false, 320);
+
+    // 4. Low battery (< 11.0 V) -> BlockedByInterlock
+    let _ = eng.handle_command(
+        HalCommand::SimInject(SimInject::BatteryMv { mv: 10_900 }),
+        350,
+    );
+    let (low_ack, low_out) = eng.handle_command(
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+        360,
+    );
+    assert_eq!(low_ack.status, AckStatus::BlockedByInterlock);
+    assert!(low_out.lifecycle_request.is_none());
+    let _ = eng.handle_command(
+        HalCommand::SimInject(SimInject::BatteryMv { mv: 12_600 }),
+        370,
+    );
+
+    // 5. ACC_OFF -> BlockedByInterlock
+    let _ = eng.handle_command(
+        HalCommand::SimInject(SimInject::Acc {
+            on: false,
+            ignition: IgnitionState::Off,
+        }),
+        400,
+    );
+    let (acc_ack, acc_out) = eng.handle_command(
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+        410,
+    );
+    assert_eq!(acc_ack.status, AckStatus::BlockedByInterlock);
+    assert!(acc_out.lifecycle_request.is_none());
+
+    // 6. Live-USB Try mode -> Unsupported (even when path_a_installed == true)
+    let (mut live_eng, _) = make_engine(true, true);
+    let (live_ack, live_out) = live_eng.handle_command(
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+        200,
+    );
+    assert_eq!(live_ack.status, AckStatus::Unsupported);
+    assert!(live_out.lifecycle_request.is_none());
+
+    // 7. Non-Two-Stage (path_a_installed == false) -> Unsupported
+    let (mut bone_eng, _) = make_engine(false, false);
+    let (bone_ack, bone_out) = bone_eng.handle_command(
+        HalCommand::UsbUpdate {
+            mode: UsbUpdateMode::ApplyStaged,
+        },
+        200,
+    );
+    assert_eq!(bone_ack.status, AckStatus::Unsupported);
+    assert!(bone_out.lifecycle_request.is_none());
+}
